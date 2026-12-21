@@ -1,0 +1,9 @@
+/bridge
+bridge.prev
+/dist
+/open-bsp-gotd
+*.db
+*.db-shm
+*.db-wal
+*.db.lock
+.env

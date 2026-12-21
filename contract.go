@@ -1,0 +1,140 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+)
+
+// The bridge serves contract 2.1 (API.md), and only contract 2: a bridge born
+// on contract 2 serves no contract 1. Every response says the contract served;
+// a request may name the major it speaks with the same header, and one naming
+// another is refused before anything reads it.
+const (
+	contractHeader = "Bridge-Contract"
+	// What every response says: the highest contract the bridge serves.
+	contractServed = "2.1"
+	// What GET /capabilities' bridge says, the same in a binary, an image or a
+	// go build. A release's tag must name it (.github/workflows/release.yml).
+	bridgeVersion = "0.1.0-dev"
+)
+
+// contractsServed are the majors a request may name.
+var contractsServed = []string{"2"}
+
+// contractMajor reads the header's value, `<major>` or `<major>.<minor>`, and
+// answers whether it names a major the bridge serves. A minor only adds, so any
+// minor of a served major is served.
+func contractMajor(raw string) bool {
+	major, _, _ := strings.Cut(strings.TrimSpace(raw), ".")
+	for _, served := range contractsServed {
+		if major == served {
+			return true
+		}
+	}
+	return false
+}
+
+// withContract is the outermost layer: every response says the contract the
+// bridge serves, and a request that names one it does not is refused.
+func withContract(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(contractHeader, contractServed)
+		if raw := r.Header.Get(contractHeader); raw != "" && !contractMajor(raw) {
+			apiError(w, http.StatusBadRequest, "contract_unsupported",
+				fmt.Sprintf("this bridge serves contract %s, not %q", strings.Join(contractsServed, " and "), raw),
+				map[string]any{"supported": contractsServed})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// apiError answers a refusal in contract 2's words: JSON, with the code that
+// says what it is and a message for people. An empty code is the one the status
+// stands for (statusCode). extra adds its fields.
+func apiError(w http.ResponseWriter, status int, code, message string, extra map[string]any) {
+	if code == "" {
+		code = statusCode(status)
+	}
+	body := make(map[string]any, len(extra)+2)
+	for key, value := range extra {
+		body[key] = value
+	}
+	body["code"] = code
+	body["message"] = message
+	w.Header().Del("Content-Length")
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// statusCode is the code a refusal carries when its caller names none: the one
+// API.md gives the status, or a plain word for a status it gives none.
+func statusCode(status int) string {
+	switch status {
+	case http.StatusBadRequest:
+		return "bad_request"
+	case http.StatusUnauthorized:
+		return "unauthorized"
+	case http.StatusForbidden:
+		return "forbidden"
+	case http.StatusNotFound:
+		return "not_found"
+	case http.StatusConflict:
+		return "conflict"
+	case http.StatusNotAcceptable:
+		return "refused"
+	case http.StatusUnprocessableEntity:
+		return "invalid"
+	case http.StatusTooManyRequests:
+		return "rate_limited"
+	case http.StatusInternalServerError:
+		return "internal"
+	case http.StatusNotImplemented:
+		return "unsupported"
+	case http.StatusBadGateway:
+		return "upstream"
+	case http.StatusServiceUnavailable:
+		return "unavailable"
+	}
+	return "error"
+}
+
+// capabilities is GET /capabilities: what the bridge does, for every session it
+// holds. A key is declared once what it promises is served, and a missing key
+// means unsupported, so the declaration grows with the bridge until it is
+// API.md's Telegram declaration, which 0.1.0 serves whole.
+func (s *Server) capabilities() map[string]any {
+	return map[string]any{
+		"contract": contractServed,
+		"platform": "telegram",
+		"bridge":   "open-bsp-gotd/" + bridgeVersion,
+	}
+}
+
+// unsupported answers a call no capability this bridge declares serves: 501,
+// naming the capability that would.
+func unsupported(w http.ResponseWriter, capability, message string) {
+	apiError(w, http.StatusNotImplemented, "unsupported", message, map[string]any{"capability": capability})
+}
+
+// notYet answers a route of API.md this build does not serve yet, naming the
+// capability whose declaration will come with it.
+func notYet(capability string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		unsupported(w, capability, fmt.Sprintf("open-bsp-gotd %s does not serve %s yet: its capability %q is not declared",
+			bridgeVersion, r.Pattern, capability))
+	}
+}
+
+func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.capabilities())
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}
