@@ -1,0 +1,140 @@
+# open-bsp-gotd
+
+Self-hosted Telegram bridge, the Telegram twin of
+[open-bsp-whatsmeow](https://github.com/matiasbattocchia/open-bsp-whatsmeow). A
+wrapper around [gotd](https://github.com/gotd/td) that holds Telegram accounts
+and serves them to its consumers over HTTP, in the same contract as its
+WhatsApp twin: [bridge contract 2](API.md), where what the two platforms do
+differently is declared, never forked.
+
+> **A user account, not a bot.** The bridge signs in as the person, through
+> MTProto, the API Telegram's own apps use, under an application the operator
+> registers at my.telegram.org. Telegram's terms for third-party clients apply,
+> and an account that writes to many strangers gets restricted.
+
+## Status
+
+The contract comes first, then the code. What is here:
+
+- [API.md](API.md): bridge contract 2.1, the HTTP API both bridges serve, with
+  the provisional choices it makes at its end.
+- [CONTRACT.md](CONTRACT.md): what each Telegram update becomes on the wire,
+  row by row, with the choices this mapping makes at its end.
+- The bridge's frame: `GET /capabilities`, a JSON `501` naming the capability
+  for every other route of API.md, the hold on its store (below), the sealer,
+  the sealed storage gotd keeps each session in, and the
+  [`mapping`](mapping) package's chat addresses.
+
+What is not, yet: pairing, the Telegram sessions themselves, the stream, the
+filter, the reads and dispatch. `GET /capabilities` declares only what is
+served, and grows to API.md's Telegram declaration by the first release.
+
+## Architecture
+
+- **One process holds every account**, each a gotd client with its own auth
+  key and update state, in the store `DATABASE_URL` names: an embedded SQLite
+  file, or the `gotd` schema of a Postgres.
+- **One process per store.** Two clients on one auth key earn Telegram's
+  `AUTH_KEY_DUPLICATED`, which revokes the session for good. So before it opens
+  any session the bridge takes an exclusive hold on its store and keeps it for
+  its life: a lock file beside SQLite, a session advisory lock on Postgres. A
+  second process waits, answering `503 standby`, until the first lets go, which
+  it does on `SIGTERM`. A deploy stops the old process before the new one
+  serves.
+- **Pull.** A consumer reads each session's stream and acknowledges what it
+  read; nothing is posted to it. Push, to OpenBSP's receivers, comes in a later
+  release.
+- **Sealed sessions.** With `SEALER` set, each session's keys are sealed at
+  rest, and keys that do not open are never taken for a missing session: a
+  session whose keys do not open is locked, never logged out, its keys never
+  replaced.
+
+## Configuration
+
+| Env | Required | Description |
+| --- | --- | --- |
+| `DATABASE_URL` | yes | The store; the engine follows the scheme. `file:…` / `sqlite:…`: embedded SQLite, no server to run; put the file on a persistent volume, it holds the sessions. `postgres://…`: the `gotd` schema (`search_path` appended if absent); the hold is a session's advisory lock, so connect directly or through a pooler in session mode, never transaction mode |
+| `BRIDGE_TOKEN` | yes | Shared bearer token every call carries |
+| `TELEGRAM_APP_ID`, `TELEGRAM_APP_HASH` | yes | The operator's Telegram application (my.telegram.org): its number and its 32 hex digits. Every session runs under it |
+| `LISTEN_ADDR` | no | Default `:$PORT` (PaaS convention) or `127.0.0.1:8082`, one port above open-bsp-whatsmeow's so both run on one machine. `unix:<path>` listens on a Unix socket only the bridge's own user may open |
+| `EXIT_WITH_STDIN` | no | Set: the bridge exits when its stdin closes, so a parent holding the other end takes it along |
+| `LOG_LEVEL` | no | `DEBUG`, `INFO` (default), `WARN` or `ERROR` |
+| `WINDOW_HOURS` | no | How long an unread item stays owed, for a session that asks no `window_hours` of its own. Default `12` |
+| `WINDOW_MAX_HOURS` | no | The longest window a session may ask. Default `168` |
+| `ALLOW_IMPORT` | no | Set: `POST /sessions/import` takes sessions moved from another holder (API.md, Moving a session). Unset, it answers `403` |
+| `SEALER` | no | What seals each session's keys: `kms`, `file`, or unset for none |
+| `SEALER_KMS_KEY` | with `kms` | The Cloud KMS key's resource name, `projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>`, called with the process's application default credentials |
+| `SEALER_KEY_FILE` | with `file` | A file holding a 32-byte key: raw, 64 hex digits or base64 (`openssl rand -base64 32`). Keep it off the store's disk |
+
+### Sealing
+
+A Telegram session is its auth keys: whoever holds them is the account. With
+`SEALER` set, the bridge seals the session gotd keeps as a whole (the auth key
+of each data center the account has reached), bound to its session,
+`<owner>/<address>`. Update state, peers and the stream are not sealed; they
+rely on the disk's own encryption.
+
+- `kms`: Cloud KMS encrypts and decrypts, the session as additional
+  authenticated data. On GKE the pod needs a workload identity allowed to use
+  the key.
+- `file`: AES-256-GCM under the key in `SEALER_KEY_FILE`.
+- **Set on a store that has sessions,** the next start seals them.
+- **Keys that do not open** (the key file missing, the KMS refusing, `SEALER`
+  removed while keys are sealed) lock their session. It is never logged out,
+  and gotd is never told it has no session, which would make it mint a new key
+  over the real one.
+- **To remove a sealer,** stop the bridge and run `bridge unseal` with the same
+  `DATABASE_URL` and `SEALER*`: it writes the keys back in the clear, then
+  start without `SEALER`. It exits 1, keeping them sealed, for any session whose
+  keys do not open.
+
+## Deployment
+
+Run exactly one process per store:
+
+- **Kubernetes:** a StatefulSet of one replica on a `ReadWriteOncePod` volume,
+  updated `OnDelete` or by recreating the pod, so the old pod is gone before
+  the new one mounts the store.
+- **docker compose, a PaaS:** one service, one instance, the SQLite file on a
+  volume; or Postgres, as above.
+
+A release will carry a static binary per platform, `bridge-<os>-<arch>` for
+`linux` and `darwin` on `amd64` and `arm64`, with `SHA256SUMS`, and an image,
+`ghcr.io/matiasbattocchia/open-bsp-gotd:<tag>`, for `linux/amd64` and
+`linux/arm64`. None is published yet.
+
+## HTTP API
+
+[API.md](API.md), bridge contract 2.1, shared with open-bsp-whatsmeow:
+sessions keyed by owner and number, the stream filter and `chat_seen`, pull
+with acknowledgement, the read family, idempotent sends, gaps, sealing, moving
+a session between holders, and the capabilities (`GET /capabilities`) that say
+where the two platforms differ. [CONTRACT.md](CONTRACT.md) maps Telegram onto
+it. Every call carries `Authorization: Bearer <BRIDGE_TOKEN>`.
+
+## The mapping package
+
+`github.com/matiasbattocchia/open-bsp-gotd/mapping` is how the bridge turns
+Telegram into contract items, as a Go module of its own: a consumer that holds
+Telegram sessions itself imports it to build the same addresses, items and keys
+as the bridge, without the bridge's dependencies. Today it spells chat
+addresses.
+
+## Development
+
+```bash
+go build ./...                  # or: docker build .
+go test ./...                   # TEST_POSTGRES_URL=postgres://… runs the store's tests on Postgres too
+(cd mapping && go test ./...)   # the mapping module builds apart
+./dist.sh                       # a release's binaries and SHA256SUMS, in dist/
+```
+
+A release is a tag: pushing `v<version>` runs the tests, publishes `dist.sh`'s
+files as the GitHub release of that tag, then pushes the Dockerfile's image of
+that tag to GHCR. The version a build says it is (`GET /capabilities`'
+`bridge`) is `bridgeVersion` in `contract.go`: set it before tagging, and a tag
+that names another version publishes nothing.
+
+## Credits
+
+Built on [gotd](https://github.com/gotd/td).
