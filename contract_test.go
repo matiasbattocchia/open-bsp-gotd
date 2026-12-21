@@ -21,7 +21,7 @@ func testServer(t *testing.T, standby bool) (*httptest.Server, *Server) {
 	t.Helper()
 	s := NewServer(&Config{BridgeToken: "t"}, quiet)
 	if !standby {
-		store, err := OpenStore(context.Background(), "file::memory:", quiet)
+		store, err := OpenStore(context.Background(), "file::memory:", "", nil, quiet)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -227,7 +227,7 @@ func TestAProcessServesOnlyOnceItHoldsTheStore(t *testing.T) {
 	if r := refusalOf(t, resp, data); resp.StatusCode != http.StatusServiceUnavailable || r.Code != "standby" {
 		t.Errorf("in standby: %d %s", resp.StatusCode, data)
 	}
-	store, err := OpenStore(context.Background(), "file::memory:", quiet)
+	store, err := OpenStore(context.Background(), "file::memory:", "", nil, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,261 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+
+	"github.com/gotd/td/session"
+)
+
+// sessionStorage is gotd's session.Storage for one session: its row of
+// bridge_auth, which holds the session gotd keeps as a whole (the auth key of
+// each data center the account has reached, and what goes with them), sealed
+// when a sealer is set.
+//
+// A row whose keys do not open is the one thing it must never take for no
+// session at all. Told "not found", gotd makes a fresh auth key and saves it over
+// the row, and the account's real authorization is gone for good. So keys that
+// do not open are an error that leaves the session locked, and no save writes
+// over a row it could not read.
+type sessionStorage struct {
+	store   *Store
+	session string // <address>@<owner>
+	aad     []byte
+
+	mu sync.Mutex
+	// read is set once the row has been read; current is what it holds,
+	// opened, nil while there is none; unreadable is set while it holds keys
+	// that do not open, and every load reads the row again until they do.
+	read       bool
+	current    []byte
+	unreadable error
+}
+
+var _ session.Storage = (*sessionStorage)(nil)
+
+// sessionName is a session's name, `<address>@<owner>`, as API.md spells it.
+func sessionName(owner, address string) string {
+	return address + "@" + owner
+}
+
+// Session is the storage for one session's keys.
+func (s *Store) Session(owner, address string) *sessionStorage {
+	return &sessionStorage{store: s, session: sessionName(owner, address), aad: sealAAD(owner, address)}
+}
+
+// LoadSession answers what the row holds, opened; session.ErrNotFound only when
+// there is no row. gotd loads at every connect, so after the first read it is
+// answered from memory.
+func (s *sessionStorage) LoadSession(ctx context.Context) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.readRow(ctx); err != nil {
+		return nil, err
+	}
+	if s.current == nil {
+		return nil, session.ErrNotFound
+	}
+	return bytes.Clone(s.current), nil
+}
+
+// StoreSession writes the session, sealed when a sealer is set. gotd saves at
+// every connect whether or not anything changed: a save of what the row already
+// holds writes nothing. A row that holds keys that do not open, or that cannot
+// be read at all, is never written over.
+func (s *sessionStorage) StoreSession(ctx context.Context, data []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.readRow(ctx); err != nil {
+		return fmt.Errorf("refusing to write session %s over keys it cannot read: %w", s.session, err)
+	}
+	if s.current != nil && bytes.Equal(s.current, data) {
+		return nil
+	}
+	kind, stored, err := s.store.seal(ctx, data, s.aad)
+	if err != nil {
+		return fmt.Errorf("seal session %s: %w", s.session, err)
+	}
+	if err := s.store.writeAuth(ctx, s.session, kind, stored); err != nil {
+		return err
+	}
+	s.current = bytes.Clone(data)
+	return nil
+}
+
+// readRow reads the row once, and again while its keys do not open, since the
+// key that opens them may come back. A store that cannot be read is an error of
+// its own, never remembered and never "not found".
+func (s *sessionStorage) readRow(ctx context.Context) error {
+	if s.read && s.unreadable == nil {
+		return nil
+	}
+	var (
+		kind string
+		data []byte
+	)
+	err := s.store.DB.QueryRowContext(ctx,
+		`select sealer, data from bridge_auth where session = $1`, s.session).Scan(&kind, &data)
+	if errors.Is(err, sql.ErrNoRows) {
+		s.read, s.current, s.unreadable = true, nil, nil
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read session %s: %w", s.session, err)
+	}
+	opened, err := s.store.open(ctx, kind, data, s.aad)
+	if err != nil {
+		s.read, s.current = true, nil
+		s.unreadable = fmt.Errorf("session %s: %w: %w", s.session, errKeysUnavailable, err)
+		return s.unreadable
+	}
+	s.read, s.current, s.unreadable = true, opened, nil
+	return nil
+}
+
+// seal answers what a row keeps of data: sealed, with the sealer's kind, or as
+// it is when no sealer is set.
+func (s *Store) seal(ctx context.Context, data, aad []byte) (string, []byte, error) {
+	if s.sealer == nil {
+		return "", data, nil
+	}
+	sealed, err := s.sealer.Seal(ctx, data, aad)
+	if err != nil {
+		return "", nil, err
+	}
+	return s.sealerKind, sealed, nil
+}
+
+// open answers a row's keys in the clear: as they are when no sealer sealed
+// them, else opened by the sealer, which must be the kind that sealed them.
+func (s *Store) open(ctx context.Context, kind string, data, aad []byte) ([]byte, error) {
+	switch {
+	case kind == "":
+		return data, nil
+	case s.sealer == nil:
+		return nil, fmt.Errorf("sealed with %s, and no SEALER is set", kind)
+	case kind != s.sealerKind:
+		return nil, fmt.Errorf("sealed with %s, and SEALER is %s", kind, s.sealerKind)
+	}
+	return s.sealer.Open(ctx, data, aad)
+}
+
+func (s *Store) writeAuth(ctx context.Context, session, kind string, data []byte) error {
+	_, err := s.DB.ExecContext(ctx, `
+		insert into bridge_auth (session, sealer, data, updated_at) values ($1, $2, $3, $4)
+		on conflict (session) do update
+		set sealer = excluded.sealer, data = excluded.data, updated_at = excluded.updated_at`,
+		session, kind, data, s.now().Unix())
+	if err != nil {
+		return fmt.Errorf("write session %s: %w", session, err)
+	}
+	return nil
+}
+
+// sessionParts splits a session's name, `<address>@<owner>`, at its first @:
+// an address is digits.
+func sessionParts(name string) (owner, address string, ok bool) {
+	address, owner, ok = strings.Cut(name, "@")
+	return owner, address, ok
+}
+
+// SealClear seals every session found in the clear, when a sealer is set: what
+// a start does after SEALER is set on a store that has sessions. A row that
+// changed meanwhile is left for the next start, and so is one whose seal fails:
+// its keys stay in the clear, working.
+func (s *Store) SealClear(ctx context.Context) (sealed int, err error) {
+	if s.sealer == nil {
+		return 0, nil
+	}
+	rows, err := s.authRows(ctx, `select session, data from bridge_auth where sealer = ''`)
+	if err != nil {
+		return 0, err
+	}
+	for _, row := range rows {
+		owner, address, ok := sessionParts(row.session)
+		if !ok {
+			continue
+		}
+		kind, data, err := s.seal(ctx, row.data, sealAAD(owner, address))
+		if err != nil {
+			s.log.Warn("a session's keys stay in the clear until the next start", "session", row.session, "error", err)
+			continue
+		}
+		result, err := s.DB.ExecContext(ctx,
+			`update bridge_auth set sealer = $1, data = $2 where session = $3 and sealer = ''`, kind, data, row.session)
+		if err != nil {
+			return sealed, fmt.Errorf("seal session %s: %w", row.session, err)
+		}
+		if n, _ := result.RowsAffected(); n == 1 {
+			sealed++
+		}
+	}
+	return sealed, nil
+}
+
+// Unseal writes every sealed session back in the clear, before a sealer is
+// removed (`bridge unseal`). A session whose keys do not open stays sealed and
+// is counted in kept.
+func (s *Store) Unseal(ctx context.Context) (opened, kept int, err error) {
+	rows, err := s.authRows(ctx, `select session, sealer, data from bridge_auth where sealer <> ''`)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, row := range rows {
+		owner, address, ok := sessionParts(row.session)
+		if !ok {
+			kept++
+			continue
+		}
+		clear, err := s.open(ctx, row.kind, row.data, sealAAD(owner, address))
+		if err != nil {
+			s.log.Error("a session's keys do not open: it stays sealed", "session", row.session, "error", err)
+			kept++
+			continue
+		}
+		if _, err := s.DB.ExecContext(ctx,
+			`update bridge_auth set sealer = '', data = $1 where session = $2 and sealer = $3`,
+			clear, row.session, row.kind); err != nil {
+			return opened, kept, fmt.Errorf("unseal session %s: %w", row.session, err)
+		}
+		opened++
+	}
+	return opened, kept, nil
+}
+
+type authRow struct {
+	session, kind string
+	data          []byte
+}
+
+// authRows reads bridge_auth rows by query, which selects session and data, and
+// sealer between them when it names three columns.
+func (s *Store) authRows(ctx context.Context, query string) ([]authRow, error) {
+	rows, err := s.DB.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("read sessions: %w", err)
+	}
+	defer rows.Close()
+	columns, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	var out []authRow
+	for rows.Next() {
+		var row authRow
+		if len(columns) == 3 {
+			err = rows.Scan(&row.session, &row.kind, &row.data)
+		} else {
+			err = rows.Scan(&row.session, &row.data)
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}

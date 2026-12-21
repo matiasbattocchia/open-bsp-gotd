@@ -28,6 +28,14 @@ type Store struct {
 	DB      *sql.DB
 	dialect string
 	log     *slog.Logger
+	// The clock rows are stamped with.
+	now func() time.Time
+
+	// What seals the sessions' keys, nil for none, and its kind as SEALER names
+	// it, written with each sealed row: a row sealed by one kind is never handed
+	// to another to open.
+	sealer     Sealer
+	sealerKind string
 
 	// The exclusive hold: release lets it go; lost is closed if it goes while
 	// the process runs, and the process must then stop every session at once.
@@ -50,13 +58,28 @@ func isSQLite(dsn string) bool {
 	return false
 }
 
-// OpenStore opens the store and waits until this process holds it. While another process holds it, OpenStore waits, saying so,
+// OpenStore opens the store, waits until this process holds it, and makes the
+// bridge's tables. While another process holds it, OpenStore waits, saying so,
 // until ctx ends.
-func OpenStore(ctx context.Context, databaseURL string, log *slog.Logger) (*Store, error) {
+func OpenStore(ctx context.Context, databaseURL string, sealerKind string, sealer Sealer, log *slog.Logger) (*Store, error) {
+	var (
+		st  *Store
+		err error
+	)
 	if isSQLite(databaseURL) {
-		return openSQLite(ctx, databaseURL, log)
+		st, err = openSQLite(ctx, databaseURL, log)
+	} else {
+		st, err = openPostgres(ctx, databaseURL, log)
 	}
-	return openPostgres(ctx, databaseURL, log)
+	if err != nil {
+		return nil, err
+	}
+	st.sealer, st.sealerKind = sealer, sealerKind
+	if err := st.createTables(ctx); err != nil {
+		st.Close()
+		return nil, err
+	}
+	return st, nil
 }
 
 // Close lets the hold go and closes the database.
@@ -154,7 +177,7 @@ func openSQLite(ctx context.Context, databaseURL string, log *slog.Logger) (*Sto
 	}
 	// A lock on a file cannot be lost while its descriptor is open: lost never
 	// closes.
-	return &Store{DB: db, dialect: "sqlite", log: log, release: release, lost: make(chan struct{})}, nil
+	return &Store{DB: db, dialect: "sqlite", log: log, now: time.Now, release: release, lost: make(chan struct{})}, nil
 }
 
 // sqlitePath is the file a SQLite DSN names, "" for an in-memory database.
@@ -226,7 +249,7 @@ func openPostgres(ctx context.Context, databaseURL string, log *slog.Logger) (*S
 		db.Close()
 		return nil, fmt.Errorf("create schema: %w", err)
 	}
-	return &Store{DB: db, dialect: "postgres", log: log, release: release, lost: lost}, nil
+	return &Store{DB: db, dialect: "postgres", log: log, now: time.Now, release: release, lost: lost}, nil
 }
 
 // LOCK_CHECK is how often the connection holding a Postgres store is checked.
@@ -279,4 +302,26 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 			`select pg_advisory_unlock(hashtext('open-bsp-gotd'), hashtext(current_setting('search_path')))`)
 		return conn.Close()
 	}, lost, nil
+}
+
+// createTables makes the bridge's tables, the same on both engines but for
+// how each spells bytes.
+func (s *Store) createTables(ctx context.Context) error {
+	bytes := "blob"
+	if s.dialect == "postgres" {
+		bytes = "bytea"
+	}
+	// Each session's keys (session_storage.go): gotd's session as a whole,
+	// sealed by the kind `sealer` names, or in the clear when it names none.
+	_, err := s.DB.ExecContext(ctx, `
+		create table if not exists bridge_auth (
+			session    text primary key,
+			sealer     text not null default '',
+			data       `+bytes+` not null,
+			updated_at bigint not null
+		)`)
+	if err != nil {
+		return fmt.Errorf("create bridge_auth: %w", err)
+	}
+	return nil
 }

@@ -8,10 +8,10 @@ import (
 	"time"
 )
 
-// sqliteStore opens the SQLite store at path.
-func sqliteStore(t *testing.T, path string) *Store {
+// sqliteStore opens the SQLite store at path, sealed by sealer.
+func sqliteStore(t *testing.T, path, kind string, sealer Sealer) *Store {
 	t.Helper()
-	store, err := OpenStore(context.Background(), "file:"+path, quiet)
+	store, err := OpenStore(context.Background(), "file:"+path, kind, sealer, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,10 +27,10 @@ func TestOneProcessHoldsTheStore(t *testing.T) {
 	HOLD_RETRY = 10 * time.Millisecond
 	path := filepath.Join(t.TempDir(), "gotd.db")
 
-	first := sqliteStore(t, path)
+	first := sqliteStore(t, path, "", nil)
 	opened := make(chan *Store, 1)
 	go func() {
-		second, err := OpenStore(context.Background(), "file:"+path, quiet)
+		second, err := OpenStore(context.Background(), "file:"+path, "", nil, quiet)
 		if err != nil {
 			t.Error(err)
 		}
@@ -58,12 +58,12 @@ func TestAStandbyProcessStopsWhenAsked(t *testing.T) {
 	defer func(retry time.Duration) { HOLD_RETRY = retry }(HOLD_RETRY)
 	HOLD_RETRY = 10 * time.Millisecond
 	path := filepath.Join(t.TempDir(), "gotd.db")
-	first := sqliteStore(t, path)
+	first := sqliteStore(t, path, "", nil)
 	defer first.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if store, err := OpenStore(ctx, "file:"+path, quiet); err == nil {
+	if store, err := OpenStore(ctx, "file:"+path, "", nil, quiet); err == nil {
 		store.Close()
 		t.Fatal("held a store another process holds")
 	}
@@ -94,18 +94,18 @@ func TestOneProcessHoldsAPostgresStore(t *testing.T) {
 	}
 	defer func(retry time.Duration) { HOLD_RETRY = retry }(HOLD_RETRY)
 	HOLD_RETRY = 10 * time.Millisecond
-	first, err := OpenStore(context.Background(), url, quiet)
+	first, err := OpenStore(context.Background(), url, "", nil, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	if second, err := OpenStore(ctx, url, quiet); err == nil {
+	if second, err := OpenStore(ctx, url, "", nil, quiet); err == nil {
 		second.Close()
 		t.Fatal("a second process held the store beside the first")
 	}
 	first.Close()
-	second, err := OpenStore(context.Background(), url, quiet)
+	second, err := OpenStore(context.Background(), url, "", nil, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}

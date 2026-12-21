@@ -1,0 +1,202 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/gotd/td/session"
+)
+
+// authRowOf answers a session's row as stored.
+func authRowOf(t *testing.T, store *Store, name string) (kind string, data []byte, updated int64) {
+	t.Helper()
+	if err := store.DB.QueryRow(`select sealer, data, updated_at from bridge_auth where session = $1`, name).
+		Scan(&kind, &data, &updated); err != nil {
+		t.Fatal(err)
+	}
+	return kind, data, updated
+}
+
+func gotdSession() *session.Data {
+	return &session.Data{DC: 2, Addr: "149.154.167.50:443", AuthKey: bytes.Repeat([]byte{7}, 256),
+		AuthKeyID: []byte{1, 2, 3, 4, 5, 6, 7, 8}, Salt: 42}
+}
+
+// A store with no row for a session answers gotd "not found", the one answer on
+// which gotd makes a new auth key: right for a pairing, and for nothing else.
+func TestASessionWithNoRowIsNotFound(t *testing.T) {
+	store := sqliteStore(t, filepath.Join(t.TempDir(), "gotd.db"), "", nil)
+	defer store.Close()
+	if _, err := store.Session("acme", "5491155550100").LoadSession(context.Background()); !errors.Is(err, session.ErrNotFound) {
+		t.Errorf("no row: %v, want session.ErrNotFound", err)
+	}
+}
+
+// A session gotd saves comes back as it saved it, sealed at rest under the
+// sealer's kind: the row holds no auth key in the clear.
+func TestASealedSessionLoadsAsGotdSavedIt(t *testing.T) {
+	ctx := context.Background()
+	sealer := &fileSealer{path: writeKey(t, t.TempDir(), "key")}
+	store := sqliteStore(t, filepath.Join(t.TempDir(), "gotd.db"), sealerFile, sealer)
+	defer store.Close()
+
+	saved := gotdSession()
+	if err := (&session.Loader{Storage: store.Session("acme", "5491155550100")}).Save(ctx, saved); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	kind, data, _ := authRowOf(t, store, "5491155550100@acme")
+	if kind != sealerFile || bytes.Contains(data, saved.AuthKey[:32]) {
+		t.Errorf("the row is %q and holds the auth key in the clear: %v", kind, bytes.Contains(data, saved.AuthKey[:32]))
+	}
+	// a storage that never saw it, as after a restart
+	loaded, err := (&session.Loader{Storage: store.Session("acme", "5491155550100")}).Load(ctx)
+	if err != nil || loaded.DC != saved.DC || !bytes.Equal(loaded.AuthKey, saved.AuthKey) || loaded.Salt != saved.Salt {
+		t.Errorf("Load: %+v %v", loaded, err)
+	}
+}
+
+// Keys that do not open are never taken for no session, and never written over:
+// a sealed row moved onto another owner's session, and a row sealed while the
+// sealer is now unset, each answer an error that is not session.ErrNotFound, and
+// a save over them is refused, the row unchanged. Told "not found", gotd would
+// make a fresh auth key and save it over the account's real one.
+func TestKeysThatDoNotOpenAreNeverReplaced(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "gotd.db")
+	sealer := &fileSealer{path: writeKey(t, t.TempDir(), "key")}
+	store := sqliteStore(t, path, sealerFile, sealer)
+	if err := store.Session("acme", "5491155550100").StoreSession(ctx, []byte(`{"Version":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	kind, sealed, _ := authRowOf(t, store, "5491155550100@acme")
+	if err := store.writeAuth(ctx, "5491155550100@other", kind, sealed); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(store *Store, owner string) {
+		t.Helper()
+		name := "5491155550100@" + owner
+		_, before, _ := authRowOf(t, store, name)
+		storage := store.Session(owner, "5491155550100")
+		_, err := storage.LoadSession(ctx)
+		if !errors.Is(err, errKeysUnavailable) || errors.Is(err, session.ErrNotFound) {
+			t.Errorf("%s: load answered %v, want keys unavailable", name, err)
+		}
+		if err := storage.StoreSession(ctx, []byte(`{"Version":1,"Data":{"DC":4}}`)); err == nil {
+			t.Errorf("%s: a save wrote over keys that do not open", name)
+		}
+		if _, after, _ := authRowOf(t, store, name); !bytes.Equal(before, after) {
+			t.Errorf("%s: the row changed", name)
+		}
+	}
+	check(store, "other") // bound to acme's session, it does not open as other's
+	store.Close()
+
+	unsealed := sqliteStore(t, path, "", nil) // SEALER removed with keys still sealed
+	defer unsealed.Close()
+	check(unsealed, "acme")
+}
+
+// gotd saves at every connect: a save of what the row holds writes nothing, so
+// a reconnect neither calls the sealer nor touches the store.
+func TestAnUnchangedSaveWritesNothing(t *testing.T) {
+	ctx := context.Background()
+	store := sqliteStore(t, filepath.Join(t.TempDir(), "gotd.db"), "", nil)
+	defer store.Close()
+	store.now = func() time.Time { return time.Unix(1000, 0) }
+	if err := store.Session("acme", "5491155550100").StoreSession(ctx, []byte("a")); err != nil {
+		t.Fatal(err)
+	}
+	store.now = func() time.Time { return time.Unix(2000, 0) }
+	storage := store.Session("acme", "5491155550100")
+	if err := storage.StoreSession(ctx, []byte("a")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, updated := authRowOf(t, store, "5491155550100@acme"); updated != 1000 {
+		t.Errorf("an unchanged save wrote the row (updated_at %d)", updated)
+	}
+	if err := storage.StoreSession(ctx, []byte("b")); err != nil {
+		t.Fatal(err)
+	}
+	if _, data, updated := authRowOf(t, store, "5491155550100@acme"); updated != 2000 || string(data) != "b" {
+		t.Errorf("a changed save: %q at %d", data, updated)
+	}
+}
+
+// A sealer set on a store that has sessions seals them at the next start, and
+// they load as before; `bridge unseal` writes them back in the clear, and keeps
+// sealed, counted, a session whose keys do not open.
+func TestASealerSetLaterSealsAndUnsealWritesBack(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "gotd.db")
+	clear := sqliteStore(t, path, "", nil)
+	for _, owner := range []string{"acme", "other"} {
+		if err := clear.Session(owner, "5491155550100").StoreSession(ctx, []byte("keys of "+owner)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clear.Close()
+
+	sealer := &fileSealer{path: writeKey(t, t.TempDir(), "key")}
+	store := sqliteStore(t, path, sealerFile, sealer)
+	if sealed, err := store.SealClear(ctx); err != nil || sealed != 2 {
+		t.Fatalf("SealClear: %d %v", sealed, err)
+	}
+	if kind, data, _ := authRowOf(t, store, "5491155550100@acme"); kind != sealerFile || string(data) == "keys of acme" {
+		t.Errorf("acme's row after the start: %q %q", kind, data)
+	}
+	if data, err := store.Session("acme", "5491155550100").LoadSession(ctx); err != nil || string(data) != "keys of acme" {
+		t.Errorf("acme's session after sealing: %q %v", data, err)
+	}
+
+	// other's row moved under another owner's name no longer opens
+	_, acme, _ := authRowOf(t, store, "5491155550100@acme")
+	if _, err := store.DB.Exec(`update bridge_auth set data = $1 where session = $2`, acme, "5491155550100@other"); err != nil {
+		t.Fatal(err)
+	}
+	opened, kept, err := store.Unseal(ctx)
+	if err != nil || opened != 1 || kept != 1 {
+		t.Errorf("Unseal: %d opened, %d kept, %v", opened, kept, err)
+	}
+	if kind, data, _ := authRowOf(t, store, "5491155550100@acme"); kind != "" || string(data) != "keys of acme" {
+		t.Errorf("acme's row after unseal: %q %q", kind, data)
+	}
+	if kind, _, _ := authRowOf(t, store, "5491155550100@other"); kind != sealerFile {
+		t.Errorf("other's row, whose keys do not open, was unsealed as %q", kind)
+	}
+	store.Close()
+}
+
+// On Postgres the same: a session saves sealed, loads as saved, and a save of
+// what the row holds writes nothing. Runs with TEST_POSTGRES_URL.
+func TestASealedSessionOnPostgres(t *testing.T) {
+	url := os.Getenv("TEST_POSTGRES_URL")
+	if url == "" {
+		t.Skip("TEST_POSTGRES_URL is not set")
+	}
+	ctx := context.Background()
+	store, err := OpenStore(ctx, url, sealerFile, &fileSealer{path: writeKey(t, t.TempDir(), "key")}, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.DB.Exec(`delete from bridge_auth where session = $1`, "5491155550100@acme"); err != nil {
+		t.Fatal(err)
+	}
+	saved := gotdSession()
+	if err := (&session.Loader{Storage: store.Session("acme", "5491155550100")}).Save(ctx, saved); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if kind, data, _ := authRowOf(t, store, "5491155550100@acme"); kind != sealerFile || bytes.Contains(data, saved.AuthKey[:32]) {
+		t.Errorf("the row is %q, the auth key in the clear: %v", kind, bytes.Contains(data, saved.AuthKey[:32]))
+	}
+	loaded, err := (&session.Loader{Storage: store.Session("acme", "5491155550100")}).Load(ctx)
+	if err != nil || !bytes.Equal(loaded.AuthKey, saved.AuthKey) {
+		t.Errorf("Load: %v", err)
+	}
+}
