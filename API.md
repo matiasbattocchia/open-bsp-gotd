@@ -9,6 +9,9 @@ maps its platform onto the items below, row by row.
 Contract 1 is what open-bsp-whatsmeow v0.3.0 serves. It stays, unchanged, for a
 consumer that does not ask for contract 2 ([Contract 1](#contract-1)).
 
+This copy is contract 2.1: what it adds to 2.0, which open-bsp-whatsmeow v0.4.0
+serves, is listed in [Since 2.0](#since-20).
+
 This is a draft. The choices it makes that no decision settled are listed at
 the end, each with its reason ([Provisional choices](#provisional-choices)).
 
@@ -41,6 +44,7 @@ Chat references are each platform's native spelling:
 | | WhatsApp | Telegram |
 |---|---|---|
 | Direct chat | phone digits, or `<lid>@lid` when no number is known | the user's id, `777000111` |
+| The account's own chat | its own number | its own user id (Saved Messages) |
 | Group | `<id>@g.us` | basic group `-4123456789` |
 | Channel | `<id>@newsletter` (one the account runs) | `-1001234567890` |
 | Broadcast list | `<id>@broadcast` | none |
@@ -51,9 +55,11 @@ A reference in a path is percent-encoded as one segment.
 
 ### The header
 
-Every response carries `Bridge-Contract: 2.0`, the highest contract the bridge
-serves, as `<major>.<minor>`. A minor version only adds: new routes, fields,
-feeds, words and capability keys. A major version breaks.
+Every response carries `Bridge-Contract`, the highest contract the bridge
+serves, as `<major>.<minor>`: `2.1` for this document, `2.0` for a bridge that
+serves all of it but what [Since 2.0](#since-20) adds. A minor version only
+adds: new routes, fields, feeds, words and capability keys. A major version
+breaks.
 
 A request opts into contract 2's breaking behaviours with the request header
 `Bridge-Contract: 2`:
@@ -81,7 +87,7 @@ What the bridge can do, for every session it holds. Bearer as everywhere.
   the key that says so. Never `404`, which keeps its meaning of an unknown
   session, chat or peer.
 
-The two declarations:
+The two declarations, open-bsp-whatsmeow's as v0.4.0 serves it, at 2.0:
 
 ```json
 {
@@ -105,9 +111,11 @@ The two declarations:
 }
 ```
 
+open-bsp-gotd's, at 2.1:
+
 ```json
 {
-  "contract": "2.0",
+  "contract": "2.1",
   "platform": "telegram",
   "bridge": "open-bsp-gotd/0.1.0",
   "delivery": ["pull"],
@@ -119,6 +127,7 @@ The two declarations:
   "members": {"roles": ["creator", "admin", "member"], "joined_at": true, "invited_by": true, "paged": true},
   "people": {"kinds": ["id", "username", "phone"], "about": true, "picture_visibility": true},
   "media": {"fetch": "lazy", "until": "ack", "max_bytes": 52428800},
+  "formatting": "entities",
   "dispatch": {"sends": true, "idempotency": true},
   "revokes": {"chatless": true},
   "sessions": {"import": true, "release": true},
@@ -140,6 +149,7 @@ The two declarations:
 | `people.kinds` | phone, LID | id, `@username`, phone | |
 | `people.picture_visibility` | no | yes | Telegram flags a picture as public or contacts-only |
 | `media.fetch` | `eager` | `lazy` | WhatsApp's media must be fetched and decrypted before its link expires |
+| `formatting` | not declared at 2.0; `inline` | `entities` | WhatsApp marks formatting inside the text (`*bold*`); Telegram keeps it beside the text ([Formatting](#formatting)) |
 | `revokes.chatless` | no | yes | Telegram names some deletes by message id alone |
 | `sessions.import`, `release` | no | yes, while the operator enables import | Moving a live Telegram session between holders ([below](#moving-a-session-import-start-release)) |
 
@@ -414,6 +424,39 @@ data parts (`reaction`'s emoji in `text`, `location`, `contacts`, `poll`,
 `poll_vote`, `unsupported`, …). What the bridge cannot read is sent as
 `unsupported` (content) or `unknown` (a room line), never dropped unnamed.
 
+A status (`statuses`) with `up_to: true` speaks for every earlier message of
+its kind in its chat as well: on a platform that says how far a chat is read
+rather than which message (Telegram), the read reaches the newest message it
+names and everything before it, the account's own messages for a read by the
+other side, the other side's for a read by the account.
+
+#### Formatting
+
+Where `formatting` is `entities`, a text, a file's caption and an edit carry
+their text plain, and its formatting beside it:
+
+```json
+{"type": "text", "kind": "text", "text": "Meet Ana at the usual place",
+ "entities": [{"type": "bold", "offset": 0, "length": 4},
+              {"type": "mention", "offset": 5, "length": 3, "address": "777000222"},
+              {"type": "link", "offset": 12, "length": 15, "url": "https://example.org/map"}]}
+```
+
+- `offset` and `length` count UTF-16 code units, as Telegram does: a consumer in
+  JavaScript slices the text with them as they are.
+- `type` is one of `bold`, `italic`, `underline`, `strike`, `spoiler`, `code`,
+  `pre` (with `language` when it says one), `link` (with `url`), `quote`, and
+  `mention`: a person, with `address` when the platform names them, else the
+  `@handle` the text spells. A platform's other kinds come under its own names
+  (`CONTRACT.md`); a consumer keeps or ignores a type it does not know.
+- The text is never rewritten into marks of any markup: the same message reads
+  the same with or without its entities.
+- A dispatch carries `entities` the same way. A bridge whose `formatting` is
+  not `entities` sends the text as it is, without them.
+
+Where `formatting` is `inline` (WhatsApp), the marks are in the text itself
+(`*bold*`, `_italic_`, `~strike~`, `` `code` ``), and no `entities` come.
+
 Contract 2 adds to every batch and word:
 
 | Field | On | |
@@ -515,7 +558,8 @@ In order, the first that applies decides:
    a basic group to a new id; the line arrives on both ids); a delete that names
    no chat (Telegram, `revokes.chatless`).
 2. A chat on `ignore` is refused, even when it is also on `watch`.
-3. A chat on `watch` is admitted.
+3. A chat on `watch` is admitted. So is the account's own chat (Telegram's Saved
+   Messages, WhatsApp's chat with itself), as though it were watched.
 4. Mode `none`: refused.
 5. Mode `all`: admitted, unless `watch_only` refuses it. A group whose member
    count the bridge does not know is read once to learn it, and admitted if
@@ -957,8 +1001,9 @@ operator chooses it:
 | `SEALER_KEY_FILE` | `file`: a file holding a 32-byte key |
 
 - **What is sealed.** WhatsApp: the device's noise key, identity key, signed
-  pre-key and its secret. Telegram: the auth key. Each is bound to its session,
-  `<owner>/<address>`.
+  pre-key and its secret. Telegram: the session gotd keeps as a whole, which
+  holds the auth key of each data center the account has reached. Each is
+  bound to its session, `<owner>/<address>`.
 - **What is not.** Signal sessions, pre-keys, app-state keys, update state and
   the stream's content. These rely on the disk's own encryption.
 - **Configured on an existing store**, the bridge seals the keys it finds on
@@ -1074,6 +1119,27 @@ contract 2 when it chooses:
 
 A bridge born on contract 2 serves only contract 2.
 
+## Since 2.0
+
+What contract 2.1 adds to 2.0, each a field or a capability key a 2.0 consumer
+ignores, and each to be carried into open-bsp-whatsmeow's copy when it serves
+2.1:
+
+1. **`formatting`**, a capability key, and **`entities`** on a text, a caption,
+   an edit and a dispatch where it is `entities`
+   ([Formatting](#formatting)). open-bsp-whatsmeow declares `inline`.
+2. **`up_to`** on a status: a read that reaches every earlier message of its
+   chat ([Items](#items)). open-bsp-whatsmeow sends none: WhatsApp says each
+   message.
+3. **The account's own chat is admitted as though watched**
+   ([How a rule judges](#how-a-rule-judges)), and is named in the table of chat
+   references. On open-bsp-whatsmeow this changes what a rule admits: the
+   number's chat with itself passes under mode `none`, unless it is on
+   `ignore`.
+4. **What is sealed on Telegram** is gotd's session as a whole, which holds the
+   auth key of every data center the account reached, not one key
+   ([Sealing](#sealing)). Wording only; nothing changes for WhatsApp.
+
 ## Provisional choices
 
 Choices this draft makes that no decision settled, each with why.
@@ -1100,3 +1166,27 @@ Choices this draft makes that no decision settled, each with why.
 8. **open-bsp-gotd pulls only** in its first release. Push, for OpenBSP,
    follows in a later release, and its `delivery` capability says so when it
    does.
+
+Choices 9 to 13 came with contract 2.1, open-bsp-gotd's copy:
+
+9. **Formatting rides beside the text, as `entities`**, never as marks written
+   into it: a consumer that matches or hashes text (deduplication across
+   accounts, search) reads the same text whether or not it understands the
+   formatting.
+10. **Offsets count UTF-16 code units**, Telegram's own unit, rather than
+    characters or bytes: the bridge passes Telegram's numbers through
+    untouched, and a JavaScript consumer slices with them directly. A Go
+    consumer converts.
+11. **Entity types are a short shared list** (`bold` … `mention`) plus each
+    platform's other kinds under its own names, rather than Telegram's list
+    as the contract's: a consumer written for one bridge reads the other's
+    common formatting without a table.
+12. **The account's own chat counts as watched**, so a session whose rule
+    watches nothing still hears its own notes, and `ignore` still refuses it.
+    A consumer that mirrors into that chat (an agent's notes in Saved
+    Messages) needs nothing written; one that keeps the chat out of what it
+    shows drops it itself, or puts it on `ignore`. Inferred from the first
+    need, not decided.
+13. **These additions make the contract 2.1**, not a new 2.0: by its own rule a
+    minor adds fields and capability keys, and a bridge that serves 2.0 serves
+    everything else unchanged.
