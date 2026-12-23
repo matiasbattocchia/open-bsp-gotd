@@ -167,7 +167,7 @@ sent nothing. `capability` comes with `501`.
 | 400 | `bad_request`, `contract_unsupported` | The request cannot be read |
 | 401 | `unauthorized` | Bearer missing or wrong |
 | 403 | `import_disabled` | The operator has not enabled import |
-| 404 | `unknown_session`, `unknown_pairing`, `unknown_chat`, `unknown_peer`, `no_picture`, `gone` | No such thing; `gone` is a medium whose item was read |
+| 404 | `unknown_session` (with `ended`, when the platform ended it: [A session that ended](#a-session-that-ended)), `unknown_pairing`, `unknown_chat`, `unknown_peer`, `no_picture`, `gone` | No such thing; `gone` is a medium whose item was read |
 | 409 | `push_session` | A pull read of a session that pushes |
 | 409 | `ambiguous_session` | A contract 1 route named an address that two owners hold |
 | 409 | `in_flight` | The same idempotency key, or a history request on the same chat, is running |
@@ -287,6 +287,7 @@ logged.
 | `flood` | Telegram | `retry_after` says when a code can be asked again |
 | `banned` | both | |
 | `rejected` | both | Anything else the platform refused, its words in `error` |
+| `keys_unavailable` | both | The account signed in and the bridge could not keep it, its sealer or its store out of reach for 30 seconds: the account is signed out again, and a session the number had goes on |
 
 ### Pairing a number again
 
@@ -335,13 +336,40 @@ account's own chat, as items address it. `connected` and `logged_in` are
 contract 1's fields.
 
 - `GET /sessions?owner=acme`: `{sessions: [...]}`, every session of the owner;
-  without `owner`, every session.
+  without `owner`, every session. `ended`, beside them, lists those the platform
+  ended whose keys the bridge keeps ([below](#a-session-that-ended)).
 - `PATCH /sessions/{session}` with `{"window_hours": 72}`: answers the session.
 - `DELETE /sessions/{session}`: logs the account out and forgets the session.
   What the bridge keeps for the account goes; what it owes the consumer stays (a
   push session's undelivered batches, a pull session's stream, which is read
   until it owes nothing and then answers `404`). With `?logout=false` the
   session is released instead ([below](#moving-a-session-import-start-release)).
+
+### A session that ended
+
+A platform ends a session when the person unlinks it, or bans the account, and it
+can say so by mistake. The consumer hears the word (`logged_out`, `banned`); from
+then on the session is unknown to every route, and its stream is read until it owes
+nothing. A bridge whose platform leaves it the choice keeps the session's keys, and
+where it was, dialling with neither: nothing the platform says deletes them. A
+`404 unknown_session` for one carries `ended`, and `GET /sessions` lists them:
+
+```json
+{"sessions": [], "ended": [
+  {"session": "5491155550100@acme", "owner": "acme", "address": "5491155550100", "agent_id": "",
+   "event": "logged_out", "cause": "revoked", "reason": "AUTH_KEY_UNREGISTERED", "at": "2026-12-14T10:40:31Z"}]}
+```
+
+Its owner settles it:
+
+- `POST /sessions/{session}/start` tries it again on the keys it had, from where it
+  was, its rule with it. It connects, or the platform ends it again.
+- `DELETE /sessions/{session}` forgets it, keys and all, and logs it out in case the
+  platform knows it after all.
+- Pairing the number again starts over, as for a number the bridge never held.
+
+open-bsp-gotd keeps them. open-bsp-whatsmeow cannot: its library drops a device's
+keys as WhatsApp unlinks it.
 
 ### The delivery window
 
@@ -1179,7 +1207,9 @@ moves between holders without pairing again.
   /sessions/{session}/start`, which answers the session; `connected` follows, and
   the platform's catch-up runs from `state`. A session already started is answered
   as it is.
-- A session that exists answers `409 session_exists`. Keys that are not this
+- A session that exists answers `409 session_exists`, and so does a key another
+  session of the bridge has, whoever its owner: two clients on one key cost the
+  account its authorization. Keys that are not this
   bridge's, or not this session's, are `422 invalid`; a sealer out of reach, `503
   keys_unavailable`.
 
@@ -1273,3 +1303,9 @@ into open-bsp-whatsmeow's copy when it serves 2.1:
    refusals and `start` answer ([Moving a
    session](#moving-a-session-import-start-release)). open-bsp-whatsmeow imports
    nothing.
+11. **`ended`** in `GET /sessions` and on a `404 unknown_session`, and `start` and
+    `DELETE` on a session the platform ended ([A session that
+    ended](#a-session-that-ended)). open-bsp-whatsmeow keeps no such session, and
+    answers `ended: []`, or nothing.
+12. **`keys_unavailable`**, a pairing's reason ([When pairing
+    fails](#when-pairing-fails)). A 2.0 bridge answers `rejected`.

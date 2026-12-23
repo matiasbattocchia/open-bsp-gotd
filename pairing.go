@@ -58,6 +58,7 @@ const (
 	failFlood         = "flood"
 	failBanned        = "banned"
 	failRejected      = "rejected"
+	failKeys          = "keys_unavailable"
 	codeInvalid       = "code_invalid"
 	passwordInvalid   = "password_invalid"
 	stepNotAwaited    = "not_awaiting"
@@ -582,6 +583,11 @@ func (p *PendingSession) settle(ctx context.Context, step pairingStep) {
 // UNLINK_WAIT is how long a replaced session's authorization is given to log out.
 const UNLINK_WAIT = 30 * time.Second
 
+// PAIRING_KEEP is how long the sealer, and then the store, is given to keep what a
+// pairing made, tried again meanwhile. Past it the pairing fails, and leaves things as
+// they were: the account it signed in is signed out again.
+var PAIRING_KEEP = 30 * time.Second
+
 // completePairing keeps the session a pairing made. A number its owner already
 // holds is paired again: the old session's client is closed first, so nothing it
 // still hears is delivered, and the new one goes on where it was, in the stream and
@@ -594,7 +600,11 @@ const UNLINK_WAIT = 30 * time.Second
 // outbox's rows go to the receiver they were written for.
 //
 // The keys, the row and the words are written at once: a bridge that stops here has
-// the session whole or has nothing of it.
+// the session whole or has nothing of it. They are sealed before anything else happens,
+// so that a sealer out of reach costs the pairing alone: the old session goes on, and
+// nothing waits.
+//
+// A session Telegram ended, whose keys the bridge kept, starts over, as one it never held.
 func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, self *tg.User, keys []byte) error {
 	address := digits(self.Phone)
 	if address == "" {
@@ -604,6 +614,17 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 		key: sessionKey{owner: pending.ask.Owner, address: address}, agentID: pending.ask.AgentID,
 		userID: self.ID, device: hex.EncodeToString(homeKey(ctx, keys).id), windowHours: pending.ask.WindowHours,
 		delivery: pending.ask.Delivery, webhookURL: pending.ask.WebhookURL,
+	}
+
+	kind, sealed, err := "", []byte(nil), error(nil)
+	sealing, enough := context.WithTimeout(ctx, PAIRING_KEEP)
+	defer enough()
+	if keepErr := m.persist(sealing, "seal of a pairing's keys", func(ctx context.Context) error {
+		kind, sealed, err = m.store.seal(ctx, keys, sealAAD(row.key.owner, row.key.address))
+		return err
+	}); keepErr != nil {
+		go m.unlink(row.key, keys)
+		return &pairingFailed{reason: failKeys, message: fmt.Sprintf("the account signed in, and its keys could not be sealed: it is signed out again: %v", err)}
 	}
 
 	m.pairing.Lock() // one at a time, so two pairings of a number take each other's place in order
@@ -617,20 +638,48 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 		}
 	}
 	var oldKeys []byte
+	keeping, enough := context.WithTimeout(ctx, PAIRING_KEEP)
+	defer enough()
+	// undo leaves things as they were: the old session goes on, and the account is signed
+	// out of the new authorization.
+	restore := func() {}
+	undo := func(err error) error {
+		restore()
+		if old != nil && !old.stopped.Load() {
+			m.run(old, 0)
+		}
+		go m.unlink(row.key, keys)
+		return &pairingFailed{reason: failKeys, message: fmt.Sprintf("the account signed in, and the session could not be kept: it is signed out again: %v", err)}
+	}
 	if old != nil {
 		if !old.stopped.Load() { // an import nobody started is its last holder's still
 			oldKeys, _ = old.keys.LoadSession(ctx) // a locked session's cannot be logged out
 		}
-		if err := m.persist(ctx, "chats", func(ctx context.Context) error { return m.writeChats(ctx, old) }); err != nil {
-			return err
+		if err := m.persist(keeping, "chats", func(ctx context.Context) error { return m.writeChats(ctx, old) }); err != nil {
+			return undo(err)
 		}
 		if row.windowHours == 0 { // it keeps its window unless the pairing asked another
 			row.windowHours = int(old.windowHours.Load())
 		}
+	} else if err := m.persist(keeping, "read of an ended session", func(ctx context.Context) error {
+		ended, _, err := m.store.endedRow(ctx, row.key)
+		if ended != nil { // Telegram said it knows its key no more, and may
+			oldKeys, _ = m.store.Session(row.key.owner, row.key.address).LoadSession(ctx)
+		}
+		return err
+	}); err != nil {
+		return undo(err)
 	}
 
 	session := m.newSession(row)
 	session.learnSelf(self)
+	// The rule before the session: one held without the rule its consumer gave would let
+	// everything through.
+	if old != nil {
+		if rule, err := m.store.Filter(ctx, row.key.String()); err == nil {
+			restore = func() { m.restoreRule(ctx, row.key.String(), rule) }
+		}
+	}
 	m.pairedRule(ctx, session, pending.ask.Filter, old != nil)
 	session.link.noteSaid(wordConnected)
 	says := []owed{}
@@ -639,27 +688,26 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 		says = append(says, m.words(old, old.word("logged_out", map[string]any{"cause": "replaced"})))
 	}
 	says = append(says, m.words(session, session.word(wordConnected, map[string]any{"device": row.device})))
-	kind, sealed, err := "", []byte(nil), error(nil)
-	if err = m.persist(ctx, "seal of a pairing's keys", func(ctx context.Context) error {
-		kind, sealed, err = m.store.seal(ctx, keys, sealAAD(row.key.owner, row.key.address))
-		return err
-	}); err == nil {
-		err = m.persist(ctx, "paired session", func(ctx context.Context) error {
-			return m.outbox.keep(ctx, row.key.String(), says, func(ctx context.Context, tx *sql.Tx) error {
-				if another { // it was told of nobody yet, and holds none of the pictures kept for the other
-					if _, err := tx.ExecContext(ctx, `delete from bridge_profiles where session = $1`, row.key.String()); err != nil {
-						return err
-					}
+	drop := m.store.dropSession(row.key)
+	if err := m.persist(keeping, "paired session", func(ctx context.Context) error {
+		return m.outbox.keep(ctx, row.key.String(), says, func(ctx context.Context, tx *sql.Tx) error {
+			if old == nil {
+				if err := drop(ctx, tx); err != nil {
+					return err
 				}
-				return errors.Join(
-					m.store.writeAuth(ctx, tx, row.key.String(), kind, sealed),
-					m.store.SaveSession(ctx, tx, row),
-				)
-			})
+			}
+			if another { // it was told of nobody yet, and holds none of the pictures kept for the other
+				if _, err := tx.ExecContext(ctx, `delete from bridge_profiles where session = $1`, row.key.String()); err != nil {
+					return err
+				}
+			}
+			return errors.Join(
+				m.store.writeAuth(ctx, tx, row.key.String(), kind, sealed),
+				m.store.SaveSession(ctx, tx, row),
+			)
 		})
-	}
-	if err != nil {
-		return err
+	}); err != nil {
+		return undo(err)
 	}
 
 	m.mu.Lock()

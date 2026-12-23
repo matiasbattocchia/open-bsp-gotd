@@ -419,6 +419,21 @@ func (m *Manager) pairedRule(ctx context.Context, session *Session, first *filte
 	}
 }
 
+// restoreRule puts a session's rule back, for a pairing that failed after it named
+// another; in memory alone when the store does not take it.
+func (m *Manager) restoreRule(ctx context.Context, key string, rule *filterRule) {
+	var err error
+	if rule == nil {
+		err = m.store.ForgetFilter(ctx, key)
+	} else {
+		err = m.store.SaveFilter(ctx, key, rule, nil)
+	}
+	if err != nil {
+		m.log.Error("putting a session's rule back: held in memory", "session", key, "error", err)
+		m.store.holdFilter(key, rule)
+	}
+}
+
 // ruleUnavailable answers a call the session's rule must judge first while the
 // judge cannot read it: 503 filter_unavailable, and nothing is done, as intake
 // waits for the rule rather than judge without it. It clears once the rule

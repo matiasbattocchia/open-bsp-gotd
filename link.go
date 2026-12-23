@@ -33,9 +33,9 @@ const (
 	START_JITTER = 5 * time.Second
 	// KEYS_RETRY is how often a locked session's keys are tried again.
 	KEYS_RETRY = 5 * time.Minute
-	// KEY_DOUBTS is how many times a session is dialled again with its own key when
-	// Telegram said it does not know the key, before that is believed; KEY_DOUBT_WAIT
-	// the wait before each.
+	// KEY_DOUBTS is how many times in a row a session is dialled again with its own key
+	// when Telegram said it does not know the key, before that is believed;
+	// KEY_DOUBT_WAIT the wait before each.
 	KEY_DOUBTS     = 3
 	KEY_DOUBT_WAIT = 20 * time.Second
 	// REDIAL_MAX is the longest wait before a client gotd gave up on is made again.
@@ -71,6 +71,7 @@ type link struct {
 	updates updateSink
 	ready   bool // the client's updates are being applied
 	up      bool
+	opened  bool // it was up since takeOpened was last asked
 	dialing bool
 	// The last word of its own the session's stream holds.
 	said    string
@@ -146,9 +147,18 @@ func (l *link) open() bool {
 	if !l.ready || l.up {
 		return false
 	}
-	l.up = true
+	l.up, l.opened = true, true
 	l.signal()
 	return true
+}
+
+// takeOpened answers whether the link was up since it was last asked.
+func (l *link) takeOpened() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	opened := l.opened
+	l.opened = false
+	return opened
 }
 
 func (l *link) dial() {
@@ -272,9 +282,18 @@ func (m *Manager) live(ctx context.Context, session *Session) {
 		if ctx.Err() != nil {
 			return
 		}
+		// A session that was connected is known to Telegram: what went wrong before it
+		// was says nothing of what goes wrong now.
+		if session.link.takeOpened() {
+			doubts, failed = 0, 0
+		}
 		if telegram.IsAuthLost(err) {
+			// gotd says the same of a key it made itself, when Telegram did not know the
+			// session's or sent it to another data center: that is no word on the
+			// session's own. One it did not say it made (takeMinted) may have been, a
+			// moment before it said so.
 			minted := session.keys.takeMinted()
-			if tgerr.Is(err, "AUTH_KEY_UNREGISTERED") && minted && doubts < KEY_DOUBTS {
+			if tgerr.Is(err, "AUTH_KEY_UNREGISTERED") && doubts < KEY_DOUBTS && (minted || doubts == 0) {
 				doubts++
 				m.log.Warn("Telegram did not know a session's key: trying it again before believing it",
 					"session", session.key(), "try", doubts)
@@ -534,22 +553,6 @@ func ending(err error) (event string, extra map[string]any) {
 	return "logged_out", map[string]any{"cause": cause, "reason": reason}
 }
 
-// ended is Telegram having ended the session: its consumer is told, and the bridge
-// keeps nothing of it but the stream it still owes, in one write, so that neither
-// happens without the other. The session's client is closed by now.
-func (m *Manager) ended(ctx context.Context, session *Session, cause error) {
-	event, extra := ending(cause)
-	m.log.Warn("a session ended", "session", session.key(), "word", event, "extra", extra)
-	if err := m.persist(ctx, "word", func(ctx context.Context) error {
-		return m.outbox.Say(ctx, session, session.word(event, extra), m.store.dropSession(session.key()))
-	}); err != nil {
-		return // stopping: the next start finds the session, and hears it refused again
-	}
-	if err := m.forget(ctx, session); err != nil {
-		m.log.Error("forgetting a session that ended", "session", session.key(), "error", err)
-	}
-}
-
 // Logout logs the account out of Telegram and forgets the session. A refusal
 // that is not Telegram's saying it is gone already leaves it as it was.
 func (m *Manager) Logout(ctx context.Context, session *Session) error {
@@ -560,8 +563,19 @@ func (m *Manager) Logout(ctx context.Context, session *Session) error {
 	if _, err := api.AuthLogOut(ctx); err != nil && !telegram.IsAuthLost(err) {
 		return fmt.Errorf("log out: %w", err)
 	}
+	m.pairing.Lock()
+	defer m.pairing.Unlock()
 	session.halt()
-	return m.forget(ctx, session)
+	switch held := m.Get(session.key()); held {
+	case session:
+		return m.forget(ctx, session)
+	case nil: // its client heard of the logout first
+		if row, _, err := m.store.endedRow(ctx, session.key()); err != nil || row == nil {
+			return err
+		}
+		return m.forget(ctx, session)
+	}
+	return nil // paired again meanwhile
 }
 
 // logOut logs an authorization out by its keys alone, once the client that held

@@ -399,15 +399,14 @@ func (s *Stream) terms(ctx context.Context, session string) (owedTerms, error) {
 	var hours int
 	terms := owedTerms{window: s.window}
 	err := s.db.QueryRowContext(ctx, `
-		select window_hours, agent_id, delivery, webhook_url from bridge_sessions where session = $1`, session,
-	).Scan(&hours, &terms.agentID, &terms.delivery, &terms.webhookURL)
+		select window_hours, agent_id, delivery, webhook_url, ended = '' from bridge_sessions where session = $1`, session,
+	).Scan(&hours, &terms.agentID, &terms.delivery, &terms.webhookURL, &terms.held)
 	if errors.Is(err, sql.ErrNoRows) {
 		return terms, nil
 	}
 	if err != nil {
 		return owedTerms{}, err
 	}
-	terms.held = true
 	if hours > 0 {
 		terms.window = time.Duration(hours) * time.Hour
 	}

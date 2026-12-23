@@ -308,8 +308,8 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 }
 
 // sessionTables are the tables whose rows end with their session, beside its row,
-// its keys, its rule and the chats it has seen, which end by calls of their own.
-var sessionTables = []string{"bridge_sync", "bridge_sync_chats", "bridge_readbacks", "bridge_peers",
+// its keys and its rule, which ends by a call of its own.
+var sessionTables = []string{"bridge_chats", "bridge_sync", "bridge_sync_chats", "bridge_readbacks", "bridge_peers",
 	"bridge_chat_state", "bridge_messages", "bridge_reactions", "bridge_profiles", "bridge_history_requests",
 	"bridge_dispatches"}
 
@@ -330,7 +330,8 @@ func (s *Store) createTables(ctx context.Context) error {
 			updated_at bigint not null
 		)`,
 		// The sessions the bridge holds (sessions.go), by `<address>@<owner>`, as
-		// every table of theirs is.
+		// every table of theirs is; and those Telegram ended, with the word that said so
+		// (ended.go).
 		`create table if not exists bridge_sessions (
 			session      text primary key,
 			owner        text not null,
@@ -341,7 +342,8 @@ func (s *Store) createTables(ctx context.Context) error {
 			window_hours integer not null default 0,
 			stopped      boolean not null default false,
 			delivery     text not null,
-			webhook_url  text not null default ''
+			webhook_url  text not null default '',
+			ended        text not null default ''
 		)`,
 		// Each session's items and the media they name, until its consumer reads
 		// them (stream.go). An item's id is its place in the stream, and neither

@@ -150,6 +150,8 @@ func (a importedAuth) opened(ctx context.Context, store *Store, key sessionKey) 
 var (
 	// errSessionExists is an import of a session the bridge holds.
 	errSessionExists = errors.New("the bridge holds this session already")
+	// errKeyHeld is an import of a key another session here runs on.
+	errKeyHeld = errors.New("another session of this bridge has this auth key, and Telegram revokes a key two clients use")
 	// errSessionGone is a session that left while a call into it waited its turn.
 	errSessionGone = errors.New("the bridge holds the session no more")
 )
@@ -175,6 +177,14 @@ func (m *Manager) Import(ctx context.Context, ask importRequest) (*Session, erro
 	defer m.pairing.Unlock()
 	if m.Get(key) != nil {
 		return nil, errSessionExists
+	}
+	var others int
+	if err := m.store.DB.QueryRowContext(ctx, `
+		select count(*) from bridge_sessions where device = $1 and session <> $2`, row.device, key.String()).Scan(&others); err != nil {
+		return nil, fmt.Errorf("look for another session on the key: %w", err)
+	}
+	if others > 0 {
+		return nil, errKeyHeld
 	}
 	// The rule first: a session held without the rule its consumer gave would let
 	// everything through.
@@ -307,7 +317,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusUnprocessableEntity, "invalid", bad.message, nil)
 	case errors.Is(err, errKeysUnavailable):
 		apiError(w, http.StatusServiceUnavailable, "keys_unavailable", err.Error(), nil)
-	case errors.Is(err, errSessionExists):
+	case errors.Is(err, errSessionExists), errors.Is(err, errKeyHeld):
 		apiError(w, http.StatusConflict, "session_exists", err.Error(), nil)
 	case err != nil:
 		apiError(w, http.StatusInternalServerError, "", err.Error(), nil)
@@ -318,9 +328,19 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleStart is POST /sessions/{session}/start: it answers the session, and the
-// stream says when it is connected.
+// handleStart is POST /sessions/{session}/start, of an imported session, or of one
+// Telegram ended: it answers the session, and the stream says when it is connected.
 func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
+	if key, _ := parseSessionKey(r.PathValue("session")); s.manager().Get(key) == nil {
+		switch session, err := s.manager().Revive(r.Context(), key); {
+		case err == nil:
+			s.answerSession(w, r, session)
+			return
+		case !errors.Is(err, errSessionGone):
+			apiError(w, http.StatusInternalServerError, "", err.Error(), nil)
+			return
+		}
+	}
 	session, ok := s.resolve(w, r)
 	if !ok {
 		return

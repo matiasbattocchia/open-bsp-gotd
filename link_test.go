@@ -129,37 +129,6 @@ func homeKeyID(t *testing.T, data []byte) string {
 	return string(key.id)
 }
 
-// Telegram ending a session is one word, by why it ended, and the bridge keeps
-// nothing of the session but the stream its consumer is still owed. Catches a
-// session that dials forever with a key that is dead, and one that ends in silence.
-func TestASessionTelegramEndsSaysWhy(t *testing.T) {
-	b, f := newWiredBridge(t)
-	for refusal, want := range map[string]struct{ event, cause string }{
-		"SESSION_REVOKED":      {"logged_out", "revoked"},
-		"USER_DEACTIVATED":     {"logged_out", "deleted"},
-		"USER_DEACTIVATED_BAN": {"banned", ""},
-	} {
-		session := b.signIn(f, "acme")
-		b.drain(session)
-		when(f, func(*tg.UpdatesGetDifferenceRequest) (bin.Encoder, error) { return nil, tgerr.New(401, refusal) })
-		f.drop(session.Device)
-		eventually(t, refusal+" ends it", func() bool { return b.Get(testKey) == nil })
-		word := b.wordOf(session, want.event)
-		if word == nil || word.Extra["reason"] != refusal || (want.cause != "" && word.Extra["cause"] != want.cause) {
-			t.Errorf("%s: the stream says %+v", refusal, b.words(session))
-		}
-		for _, table := range append([]string{"bridge_sessions", "bridge_auth"}, sessionTables...) {
-			var rows int
-			if err := b.store.DB.QueryRow(`select count(*) from ` + table).Scan(&rows); err != nil || rows != 0 {
-				t.Errorf("%s: %d rows left in %s (%v)", refusal, rows, table, err)
-			}
-		}
-		when(f, func(*tg.UpdatesGetDifferenceRequest) (bin.Encoder, error) {
-			return &tg.UpdatesDifferenceEmpty{Date: f.state.Date, Seq: f.state.Seq}, nil
-		})
-	}
-}
-
 // A data center that says it does not know a key makes gotd make another, which
 // belongs to nobody. The session's own is kept, and tried again before its end is
 // believed. Catches a hiccup of Telegram's taken for a logout, which would drop the
@@ -199,6 +168,7 @@ func TestAKeyADataCenterDoesNotKnowIsTriedAgain(t *testing.T) {
 	}
 	session = b.Get(testKey)
 	eventually(t, "it is believed in the end", func() bool { return b.Get(testKey) == nil })
+	b.keepsKeysOf(session)
 	if word := b.wordOf(session, "logged_out"); word == nil || word.Extra["reason"] != "AUTH_KEY_UNREGISTERED" {
 		t.Errorf("the stream says %+v", b.words(session))
 	}

@@ -38,6 +38,9 @@ type sessionStorage struct {
 	read       bool
 	current    []byte
 	unreadable error
+	// unsealed is set while the sealer has yet to seal what current holds: the row has
+	// the same keys, and older salts and settings beside them.
+	unsealed bool
 }
 
 var _ session.Storage = (*sessionStorage)(nil)
@@ -67,39 +70,50 @@ func (s *sessionStorage) LoadSession(ctx context.Context) ([]byte, error) {
 // holds writes nothing. A row that holds keys that do not open, or that cannot
 // be read at all, is never written over.
 //
-// Neither is a paired session's key by another key of the same data center. When
-// Telegram says it does not know a key (its transport's 404), gotd makes a new one
-// and saves it, and Telegram, asked who the new one is, says nobody. That is what a
-// session ended elsewhere looks like, but also a data center's hiccup, and saving
-// the new key would make the hiccup final. So it is let go, and minted says so: the
-// session is tried again with its own key before its end is believed (link.go).
+// Neither is a paired session's key by any other. When Telegram says it does not know a
+// key (its transport's 404), or that the account is at another data center
+// (USER_MIGRATE), gotd makes a new one and saves it, and Telegram, asked who the new one
+// is, says nobody. That is what a session ended elsewhere looks like, but also a data
+// center's hiccup, and saving the new key would make the hiccup final: an authorized key
+// is only ever made by a pairing. So it is let go, and minted says so: the session is
+// tried again with its own key before its end is believed (link.go).
+//
+// A sealer out of reach does not keep a paired session from connecting: its keys are in
+// the row already, and what changed beside them is held in memory and sealed later.
 func (s *sessionStorage) StoreSession(ctx context.Context, data []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.readRow(ctx); err != nil {
 		return fmt.Errorf("refusing to write session %s over keys it cannot read: %w", s.session, err)
 	}
-	if s.current != nil && bytes.Equal(s.current, data) {
+	if s.current != nil && !s.unsealed && bytes.Equal(s.current, data) {
 		return nil
 	}
+	held := false
 	if s.paired && s.current != nil {
 		if len(data) == 0 {
 			return nil // a logout's wipe: the row goes with the session's (Manager.forget)
 		}
 		was, is := homeKey(ctx, s.current), homeKey(ctx, data)
-		if was.dc != 0 && was.dc == is.dc && !bytes.Equal(was.key, is.key) {
+		if !bytes.Equal(was.key, is.key) {
 			s.minted = true
 			return nil
 		}
+		held = true
 	}
 	kind, stored, err := s.store.seal(ctx, data, s.aad)
+	if err != nil && held {
+		s.store.log.Warn("a session's settings are not sealed: it goes on with the keys its row has", "session", s.session, "error", err)
+		s.current, s.unsealed = bytes.Clone(data), true
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("seal session %s: %w", s.session, err)
 	}
 	if err := s.store.writeAuth(ctx, s.store.DB, s.session, kind, stored); err != nil {
 		return err
 	}
-	s.current = bytes.Clone(data)
+	s.current, s.unsealed = bytes.Clone(data), false
 	return nil
 }
 

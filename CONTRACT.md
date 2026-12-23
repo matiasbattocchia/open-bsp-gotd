@@ -314,7 +314,7 @@ and a chat's line its `members`, `admin` and `broadcast`.
 |---|---|
 | `connected` | when the session's connection is up and its catch-up started; on a pairing, `extra.device` names the authorization by its key's id, in hex: Telegram tells a session its own `hash` as 0 |
 | `disconnected` | the connection dropped, and gotd redials; `cause: "keys_unavailable"` once, for a session whose keys do not open (API.md, Sealing) |
-| `logged_out` | `cause`: `revoked` (`AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`), `expired` (`SESSION_EXPIRED`), `duplicated` (`AUTH_KEY_DUPLICATED`), `deleted` (`USER_DEACTIVATED`); `reason`, Telegram's own word. Telegram pushes none of these: the bridge says it when its next call is refused |
+| `logged_out` | `cause`: `revoked` (`AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`), `expired` (`SESSION_EXPIRED`), `duplicated` (`AUTH_KEY_DUPLICATED`), `deleted` (`USER_DEACTIVATED`); `reason`, Telegram's own word. Telegram pushes none of these: the bridge says it when its next call is refused. The keys stay in the store, dialled by nobody ([below](#when-telegram-ends-a-session)) |
 | `banned` | `USER_DEACTIVATED_BAN` |
 | `restricted` | Telegram froze the account (`FROZEN_METHOD_INVALID`, or the freeze its configuration names on connect): reads work, and a send answers `501` (`dispatch.sends`, false on the session). `connected` says it is over |
 | `profile` | the account's own, in a person's profile's shape: on its first connect in a process, daily since, and when `updateUser` names the account |
@@ -366,6 +366,22 @@ The account's active sessions list the bridge as `DEVICE_NAME` (default
 Telegram's test servers, where a number `99966XYYYY` signs in with its data
 center's digit five times as the code: a pairing end to end with no phone.
 
+## When Telegram ends a session
+
+On WhatsApp the library drops a device's keys as WhatsApp unlinks it. gotd leaves
+that to the bridge, which drops none on Telegram's word: the same refusal comes of a
+session ended from the phone and of a data center that lost track of a key, and a
+key dropped by mistake is an account signed in again by hand.
+
+- **A key Telegram does not know** (its transport's 404, or `USER_MIGRATE` and
+  `NETWORK_MIGRATE`, which send the account to another data center) makes gotd make
+  another, which nobody signed in. It is never written over the session's own, and
+  the session is dialled again with its own up to three times, 20 seconds apart,
+  before `logged_out` is said. A connection in between starts the count over.
+- **Every other refusal** (`SESSION_REVOKED`, `USER_DEACTIVATED`, …) is said at once.
+- **Either way the keys are kept**, and what becomes of them is the owner's to say
+  (API.md, A session that ended).
+
 ## Moving a session
 
 A Telegram authorization is one key per data center, the same for its life, so a
@@ -377,7 +393,8 @@ session moves by handing it over (API.md, Moving a session).
   from any other client: the rest is asked for again, and `own_chat` is known once
   the session first connects.
 - **Two clients on one key** earn `AUTH_KEY_DUPLICATED`, which revokes it for
-  good. So an imported session does nothing until it is started, and a release is
+  good. So an import of a key another session here has is refused, an imported
+  session does nothing until it is started, and a release is
   answered once the bridge's client is closed. If its store does not take the
   release, the session stays, connected again, and the call answers `500`.
 - **The application** the key signed in under is the one it goes on under: both

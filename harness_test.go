@@ -121,6 +121,7 @@ func (b *bridge) close() {
 // A write that fails is tried again at once.
 func init() {
 	PERSIST_RETRY, PERSIST_RETRY_MAX = 5*time.Millisecond, 50*time.Millisecond
+	PAIRING_KEEP = 3 * time.Second
 }
 
 // restart ends the process and starts another on the same store, which holds the

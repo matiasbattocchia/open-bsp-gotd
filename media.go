@@ -231,7 +231,7 @@ func (s *Server) handleMedium(w http.ResponseWriter, r *http.Request) {
 			apiError(w, http.StatusInternalServerError, "", err.Error(), nil)
 			return
 		} else if !owes {
-			apiError(w, http.StatusNotFound, "unknown_session", "unknown session "+ref, nil)
+			s.unknownSession(w, r, ref)
 			return
 		}
 		apiError(w, http.StatusNotFound, "gone", "the session ended, and Telegram serves its media no more", nil)

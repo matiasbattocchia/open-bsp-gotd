@@ -168,7 +168,7 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) (*Session, bool
 	key, _ := parseSessionKey(ref)
 	session := s.manager().Get(key)
 	if session == nil {
-		apiError(w, http.StatusNotFound, "unknown_session", "unknown session "+ref, nil)
+		s.unknownSession(w, r, ref)
 		return nil, false
 	}
 	return session, true
@@ -213,9 +213,20 @@ func refusedForGood(err error) bool {
 }
 
 // handleLogout logs a session out and forgets it; with ?logout=false, it releases
-// it to another holder instead.
+// it to another holder instead. One Telegram ended is forgotten, its keys with it.
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("logout") == "false" {
+	keep := r.URL.Query().Get("logout") == "false"
+	if key, _ := parseSessionKey(r.PathValue("session")); s.manager().Get(key) == nil {
+		switch err := s.manager().Discard(context.WithoutCancel(r.Context()), key, keep); {
+		case err == nil:
+			writeJSON(w, map[string]any{})
+			return
+		case !errors.Is(err, errSessionGone):
+			apiError(w, http.StatusInternalServerError, "", err.Error(), nil)
+			return
+		}
+	}
+	if keep {
 		s.handleRelease(w, r)
 		return
 	}
@@ -294,7 +305,7 @@ func (s *Server) handlePull(w http.ResponseWriter, r *http.Request) {
 			apiError(w, http.StatusConflict, "push_session", "session "+ref+" delivers by push: its traffic is posted, not kept", nil)
 			return
 		default:
-			apiError(w, http.StatusNotFound, "unknown_session", "unknown session "+ref, nil)
+			s.unknownSession(w, r, ref)
 			return
 		}
 	}
@@ -335,9 +346,16 @@ func (s *Server) answerSession(w http.ResponseWriter, r *http.Request, session *
 	writeJSON(w, status)
 }
 
-// handleSessions answers every session the bridge holds, or the owner's.
+// handleSessions answers every session the bridge holds, or the owner's, and beside them
+// those Telegram ended whose keys it keeps.
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
-	sessions := s.manager().Sessions(r.URL.Query().Get("owner"))
+	owner := r.URL.Query().Get("owner")
+	ended, err := s.manager().store.Ended(r.Context(), owner)
+	if err != nil {
+		apiError(w, http.StatusInternalServerError, "", err.Error(), nil)
+		return
+	}
+	sessions := s.manager().Sessions(owner)
 	answer := make([]SessionStatus, len(sessions))
 	for i, session := range sessions {
 		status, err := s.manager().statusOf(r.Context(), session)
@@ -347,7 +365,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		}
 		answer[i] = status
 	}
-	writeJSON(w, map[string]any{"sessions": answer})
+	writeJSON(w, map[string]any{"sessions": answer, "ended": ended})
 }
 
 // checkWindow refuses a window no session may ask: past WINDOW_MAX_HOURS, or less

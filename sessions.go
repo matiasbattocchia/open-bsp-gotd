@@ -148,7 +148,7 @@ type Manager struct {
 	mu       sync.RWMutex
 	sessions map[sessionKey]*Session
 	pending  map[string]*PendingSession
-	pairing  sync.Mutex // held while a pairing's session is kept
+	pairing  sync.Mutex // held while a session takes a key, or leaves one
 	// Everything that runs for a session ends with life, and at its end stop says so
 	// (Stop).
 	life context.Context
@@ -382,12 +382,11 @@ func (m *Manager) SetWindow(ctx context.Context, session *Session, hours int) er
 // and its keys, so a start looks for it no more; its rule, the chats it has seen,
 // and its rows in every other table. Its stream stays, or its rows in the outbox:
 // they are what its consumer is still owed, the word of its end among it.
+//
+// It drops them by key, so its caller holds m.pairing: a pairing of the number that ends
+// meanwhile would lose what it has just kept.
 func (m *Manager) forget(ctx context.Context, session *Session) error {
-	m.mu.Lock()
-	if m.sessions[session.key()] == session {
-		delete(m.sessions, session.key())
-	}
-	m.mu.Unlock()
+	m.letGo(session)
 	return errors.Join(
 		m.store.ForgetSession(ctx, session.key()),
 		m.store.ForgetFilter(ctx, session.key().String()),
@@ -405,30 +404,45 @@ type sessionRow struct {
 	stopped     bool
 	delivery    string
 	webhookURL  string
+	// What ended it, when Telegram did (endedBy); "" for a session the bridge holds.
+	ended string
 }
 
 // SaveSession keeps a session's row.
 func (s *Store) SaveSession(ctx context.Context, db execer, row sessionRow) error {
 	_, err := db.ExecContext(ctx, `
-		insert into bridge_sessions (session, owner, address, agent_id, user_id, device, window_hours, stopped, delivery, webhook_url)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		insert into bridge_sessions (session, owner, address, agent_id, user_id, device, window_hours, stopped, delivery, webhook_url, ended)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		on conflict (session) do update set
 			agent_id = excluded.agent_id, user_id = excluded.user_id, device = excluded.device,
 			window_hours = excluded.window_hours, stopped = excluded.stopped,
-			delivery = excluded.delivery, webhook_url = excluded.webhook_url`,
+			delivery = excluded.delivery, webhook_url = excluded.webhook_url, ended = excluded.ended`,
 		row.key.String(), row.key.owner, row.key.address, row.agentID, row.userID, row.device, row.windowHours, row.stopped,
-		row.delivery, row.webhookURL)
+		row.delivery, row.webhookURL, row.ended)
 	if err != nil {
 		return fmt.Errorf("keep session %s: %w", row.key, err)
 	}
 	return nil
 }
 
-// Sessions reads every session the store holds.
+// Sessions reads every session the bridge is to hold: those Telegram ended are not.
 func (s *Store) Sessions(ctx context.Context) ([]sessionRow, error) {
+	return s.sessionRows(ctx, `where ended = '' order by session`)
+}
+
+// session is the row under key, nil when there is none.
+func (s *Store) session(ctx context.Context, key sessionKey) (*sessionRow, error) {
+	rows, err := s.sessionRows(ctx, `where session = $1`, key.String())
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return &rows[0], nil
+}
+
+func (s *Store) sessionRows(ctx context.Context, which string, args ...any) ([]sessionRow, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		select owner, address, agent_id, user_id, device, window_hours, stopped, delivery, webhook_url
-		from bridge_sessions order by session`)
+		select owner, address, agent_id, user_id, device, window_hours, stopped, delivery, webhook_url, ended
+		from bridge_sessions `+which, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -437,7 +451,7 @@ func (s *Store) Sessions(ctx context.Context) ([]sessionRow, error) {
 	for rows.Next() {
 		var row sessionRow
 		if err := rows.Scan(&row.key.owner, &row.key.address, &row.agentID, &row.userID, &row.device, &row.windowHours, &row.stopped,
-			&row.delivery, &row.webhookURL); err != nil {
+			&row.delivery, &row.webhookURL, &row.ended); err != nil {
 			return nil, err
 		}
 		found = append(found, row)

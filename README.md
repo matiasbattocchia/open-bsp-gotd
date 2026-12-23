@@ -62,7 +62,8 @@ built against gotd's own test server and fakes, never against Telegram.
 - **Sealed sessions.** With `SEALER` set, each session's keys are sealed at
   rest, and keys that do not open are never taken for a missing session: a
   session whose keys do not open is locked, never logged out, its keys never
-  replaced.
+  replaced. Sealed or not, no word of Telegram's deletes a session's keys: its owner
+  does.
 
 ## Configuration
 

@@ -5,13 +5,16 @@ import (
 	"encoding/hex"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gotd/td/bin"
 	"github.com/gotd/td/proto"
 	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/telegram/dcs"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"github.com/gotd/td/tgtest"
@@ -30,14 +33,25 @@ type fakeTelegram struct {
 	calls   []string
 	asked   []bin.Object
 
-	// Over the wire.
-	server   *tgtest.Server
-	cluster  *cluster.Cluster
-	live     map[string]tgtest.Session // the newest connection of each key
-	signedIn map[string]bool           // by auth key id
-	account  *tg.User
-	state    tg.UpdatesState
+	// Over the wire. elsewhere are the calls each data center but the account's own was
+	// asked.
+	server    *tgtest.Server
+	cluster   *cluster.Cluster
+	live      map[string]tgtest.Session // the newest connection of each key
+	signedIn  map[string]bool           // by auth key id
+	twiceUsed map[string]bool           // the keys two clients used at once
+	elsewhere int
+	account   *tg.User
+	state     tg.UpdatesState
+	// A data center in this one's place that knows none of its keys, and whether it is
+	// the one that answers who dials (losesKeys).
+	forgetful *fakeTelegram
+	lostKeys  atomic.Bool
 }
+
+// lineDrops is an answer that never comes: Telegram took the call, says so, and the line
+// drops before the answer.
+type lineDrops struct{ bin.Encoder }
 
 var telegramTypes = tg.TypesConstructorMap()
 
@@ -52,7 +66,7 @@ func typeOf(req any) string {
 func newFakeTelegram(t *testing.T) *fakeTelegram {
 	f := &fakeTelegram{
 		t: t, answers: map[string]func(bin.Object, string) (bin.Encoder, error){},
-		live: map[string]tgtest.Session{}, signedIn: map[string]bool{},
+		live: map[string]tgtest.Session{}, signedIn: map[string]bool{}, twiceUsed: map[string]bool{},
 		account: &tg.User{Self: true, ID: testUser, AccessHash: 1, FirstName: "Ana", LastName: "Test", Phone: testAddress},
 		state:   tg.UpdatesState{Pts: 10, Qts: 0, Date: int(time.Now().Unix()), Seq: 1},
 	}
@@ -136,12 +150,18 @@ func (f *fakeTelegram) Invoke(ctx context.Context, input bin.Encoder, output bin
 	return output.Decode(&b)
 }
 
-// serve puts the fake on the wire, as data center 2, until the test ends.
-func (f *fakeTelegram) serve() {
+// serve puts the fake on the wire, as data center 2, until the test ends. More are data
+// centers beside it, where the account is signed in with no key.
+//
+// It holds a client to what Telegram does. A key two clients use at once is the account's
+// no more: both hear AUTH_KEY_DUPLICATED.
+func (f *fakeTelegram) serve(more ...int) {
 	f.t.Helper()
 	f.cluster = cluster.NewCluster(cluster.Options{Protocol: transport.Intermediate})
-	var dispatch *tgtest.Dispatcher
-	f.server, dispatch = f.cluster.DC(2, "2")
+	f.server, _ = f.cluster.DC(2, "2")
+	for _, dc := range more {
+		f.cluster.DC(dc, strconv.Itoa(dc))
+	}
 	f.cluster.Common().Fallback(tgtest.HandlerFunc(func(server *tgtest.Server, req *tgtest.Request) error {
 		id, err := req.Buf.PeekID()
 		if err != nil {
@@ -155,7 +175,16 @@ func (f *fakeTelegram) serve() {
 		if err := call.Decode(req.Buf); err != nil {
 			return err
 		}
+		if server != f.server {
+			f.mu.Lock()
+			f.elsewhere++
+			f.mu.Unlock()
+			return tgerr.New(401, "AUTH_KEY_UNREGISTERED")
+		}
 		key := hex.EncodeToString(req.Session.AuthKey.ID[:])
+		if f.twice(key, req.Session) {
+			return tgerr.New(406, "AUTH_KEY_DUPLICATED")
+		}
 		f.mu.Lock()
 		f.live[key] = req.Session
 		in := f.signedIn[key]
@@ -172,9 +201,14 @@ func (f *fakeTelegram) serve() {
 		if err != nil {
 			return err
 		}
+		if _, drops := answer.(lineDrops); drops {
+			_ = server.SendAck(context.Background(), req.Session, req.MsgID)
+			time.Sleep(50 * time.Millisecond) // the acknowledgement goes first
+			server.ForceDisconnect(req.Session)
+			return nil
+		}
 		return server.SendResult(req, answer)
 	}))
-	_ = dispatch
 	ctx, cancel := context.WithCancel(context.Background())
 	down := make(chan struct{})
 	go func() {
@@ -188,12 +222,60 @@ func (f *fakeTelegram) serve() {
 	})
 }
 
+// twice answers whether another client is using key beside session's: the connection it
+// was last seen on is another's, and does not close.
+func (f *fakeTelegram) twice(key string, session tgtest.Session) bool {
+	f.mu.Lock()
+	was, seen := f.live[key]
+	revoked := f.twiceUsed[key]
+	f.mu.Unlock()
+	if revoked {
+		return true
+	}
+	if !seen || was.ID == session.ID {
+		return false
+	}
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if f.server.SendAck(context.Background(), was) != nil {
+			return false // the same client, which dialled again
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.twiceUsed[key] = true
+	return true
+}
+
+// losesKeys gives the fake a data center in its place that knows no key, as when
+// Telegram's loses track of them. It answers whoever dials while lostKeys is set.
+func (f *fakeTelegram) losesKeys() {
+	f.forgetful = newFakeTelegram(f.t)
+	f.forgetful.serve()
+}
+
 // dial points a client's options at the fake.
 func (f *fakeTelegram) dial(opts *telegram.Options) {
 	opts.DC, opts.DCList = 2, f.cluster.List()
 	opts.PublicKeys = f.cluster.Keys()
 	opts.Resolver = f.cluster.Resolver()
 	opts.RetryInterval = 100 * time.Millisecond
+	if f.forgetful != nil {
+		opts.PublicKeys = append(slices.Clone(opts.PublicKeys), f.forgetful.cluster.Keys()...)
+		opts.Resolver = atEither{Resolver: opts.Resolver, f: f}
+	}
+}
+
+// atEither dials the fake, or the forgetful data center in its place.
+type atEither struct {
+	dcs.Resolver
+	f *fakeTelegram
+}
+
+func (r atEither) Primary(ctx context.Context, dc int, list dcs.List) (transport.Conn, error) {
+	if r.f.lostKeys.Load() {
+		return r.f.forgetful.cluster.Resolver().Primary(ctx, dc, r.f.forgetful.cluster.List())
+	}
+	return r.Resolver.Primary(ctx, dc, list)
 }
 
 // admit makes an auth key the account's.
