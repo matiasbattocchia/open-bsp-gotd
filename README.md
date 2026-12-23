@@ -25,9 +25,10 @@ The contract comes first, then the code. What is here:
 - What a session keeps, whatever the platform: its stream, read and acknowledged
   with `/pull`, its window and the gaps past it, its filter, and the chats it has
   seen.
+- The Telegram session itself: paired by phone or by QR, connected and kept so,
+  resumed from its place in Telegram's updates, and its end said in words.
 
-What is not, yet: pairing, the Telegram sessions themselves, the reads and
-dispatch. `GET /capabilities` declares only what is served, and grows to API.md's
+What is not, yet: what the updates say, the reads and dispatch. `GET /capabilities` declares only what is served, and grows to API.md's
 Telegram declaration by the first release.
 
 ## Architecture
@@ -62,6 +63,8 @@ Telegram declaration by the first release.
 | `LOG_LEVEL` | no | `DEBUG`, `INFO` (default), `WARN` or `ERROR` |
 | `WINDOW_HOURS` | no | How long an unread item stays owed, for a session that asks no `window_hours` of its own. Default `12` |
 | `WINDOW_MAX_HOURS` | no | The longest window a session may ask. Default `168` |
+| `DEVICE_NAME` | no | What the account's list of active sessions calls the bridge. Default `OpenBSP` |
+| `TELEGRAM_TEST_DC` | no | `1`, `2` or `3`: every session runs on Telegram's test servers, dialled first at that data center |
 | `ALLOW_IMPORT` | no | Set: `POST /sessions/import` takes sessions moved from another holder (API.md, Moving a session). Unset, it answers `403` |
 | `SEALER` | no | What seals each session's keys: `kms`, `file`, or unset for none |
 | `SEALER_KMS_KEY` | with `kms` | The Cloud KMS key's resource name, `projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>`, called with the process's application default credentials |

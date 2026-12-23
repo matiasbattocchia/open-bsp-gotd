@@ -84,28 +84,18 @@ func (s *Server) routes() http.Handler {
 
 	mux := http.NewServeMux()
 	for pattern, handler := range map[string]http.HandlerFunc{
-		"GET /capabilities":         s.handleCapabilities,
-		"GET /sessions":             s.handleSessions,
-		"GET /sessions/{session}":   s.handleSession,
-		"PATCH /sessions/{session}": s.handleSessionUpdate,
+		"GET /capabilities":           s.handleCapabilities,
+		"GET /sessions":               s.handleSessions,
+		"GET /sessions/{session}":     s.handleSession,
+		"PATCH /sessions/{session}":   s.handleSessionUpdate,
+		"POST /sessions":              s.handleCreateSession,
+		"GET /sessions/pending/{id}":  s.handlePendingState,
+		"POST /sessions/pending/{id}": s.handlePairingStep,
+		"DELETE /sessions/{session}":  s.handleLogout,
 	} {
 		mux.HandleFunc(pattern, s.auth(handler))
 	}
-	for pattern, capability := range map[string]string{
-		"POST /sessions":              "pairing",
-		"POST /sessions/import":       "sessions.import",
-		"GET /sessions/pending/{id}":  "pairing",
-		"POST /sessions/pending/{id}": "pairing.steps",
-	} {
-		mux.HandleFunc(pattern, s.auth(notYet(capability)))
-	}
-	mux.HandleFunc("DELETE /sessions/{session}", s.auth(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("logout") == "false" {
-			notYet("sessions.release")(w, r)
-			return
-		}
-		notYet("sessions")(w, r)
-	}))
+	mux.HandleFunc("POST /sessions/import", s.auth(notYet("sessions.import")))
 	mux.Handle("/sessions/{session}/{leaf...}", session)
 	return withContract(mux)
 }
@@ -177,6 +167,38 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) (*Session, bool
 		return nil, false
 	}
 	return session, true
+}
+
+// callRefused answers a call the bridge could not make of Telegram, by why: no
+// link, keys that do not open, a rate, or what Telegram said.
+func callRefused(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errKeysUnavailable):
+		apiError(w, http.StatusServiceUnavailable, "keys_unavailable", err.Error(), nil)
+	case errors.Is(err, errNotConnected):
+		apiError(w, http.StatusServiceUnavailable, "not_connected", err.Error(), nil)
+	case limitedAnswer(w, err, nil):
+	default:
+		apiError(w, http.StatusBadGateway, "", err.Error(), nil)
+	}
+}
+
+// handleLogout logs a session out and forgets it; with ?logout=false, it releases
+// it to another holder instead.
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("logout") == "false" {
+		notYet("sessions.release")(w, r)
+		return
+	}
+	session, ok := s.resolve(w, r)
+	if !ok {
+		return
+	}
+	if err := s.manager().Logout(r.Context(), session); err != nil {
+		callRefused(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{})
 }
 
 // pullRequest is a read of a session's stream. After is the cursor the last read

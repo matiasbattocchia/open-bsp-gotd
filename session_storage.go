@@ -27,6 +27,11 @@ type sessionStorage struct {
 	aad     []byte
 
 	mu sync.Mutex
+	// paired is set for a session whose row holds the authorization its pairing
+	// made: the home key in it is never replaced by another (StoreSession), and
+	// minted says gotd tried.
+	paired bool
+	minted bool
 	// read is set once the row has been read; current is what it holds,
 	// opened, nil while there is none; unreadable is set while it holds keys
 	// that do not open, and every load reads the row again until they do.
@@ -61,6 +66,13 @@ func (s *sessionStorage) LoadSession(ctx context.Context) ([]byte, error) {
 // every connect whether or not anything changed: a save of what the row already
 // holds writes nothing. A row that holds keys that do not open, or that cannot
 // be read at all, is never written over.
+//
+// Neither is a paired session's key by another key of the same data center. When
+// Telegram says it does not know a key (its transport's 404), gotd makes a new one
+// and saves it, and Telegram, asked who the new one is, says nobody. That is what a
+// session ended elsewhere looks like, but also a data center's hiccup, and saving
+// the new key would make the hiccup final. So it is let go, and minted says so: the
+// session is tried again with its own key before its end is believed (link.go).
 func (s *sessionStorage) StoreSession(ctx context.Context, data []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -70,22 +82,62 @@ func (s *sessionStorage) StoreSession(ctx context.Context, data []byte) error {
 	if s.current != nil && bytes.Equal(s.current, data) {
 		return nil
 	}
+	if s.paired && s.current != nil {
+		if len(data) == 0 {
+			return nil // a logout's wipe: the row goes with the session's (Manager.forget)
+		}
+		was, is := homeKey(ctx, s.current), homeKey(ctx, data)
+		if was.dc != 0 && was.dc == is.dc && !bytes.Equal(was.key, is.key) {
+			s.minted = true
+			return nil
+		}
+	}
 	kind, stored, err := s.store.seal(ctx, data, s.aad)
 	if err != nil {
 		return fmt.Errorf("seal session %s: %w", s.session, err)
 	}
-	if err := s.store.writeAuth(ctx, s.session, kind, stored); err != nil {
+	if err := s.store.writeAuth(ctx, s.store.DB, s.session, kind, stored); err != nil {
 		return err
 	}
 	s.current = bytes.Clone(data)
 	return nil
 }
 
+// takeMinted answers whether gotd tried to replace the session's key since it was
+// last asked.
+func (s *sessionStorage) takeMinted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	minted := s.minted
+	s.minted = false
+	return minted
+}
+
+// authKey is a session's home data center, and its key there.
+type authKey struct {
+	dc      int
+	key, id []byte
+}
+
+// homeKey reads a session's home key out of what gotd keeps, the zero authKey when
+// it holds none.
+func homeKey(ctx context.Context, data []byte) authKey {
+	held := &session.StorageMemory{}
+	if err := held.StoreSession(ctx, data); err != nil {
+		return authKey{}
+	}
+	loaded, err := (&session.Loader{Storage: held}).Load(ctx)
+	if err != nil {
+		return authKey{}
+	}
+	return authKey{dc: loaded.DC, key: loaded.AuthKey, id: loaded.AuthKeyID}
+}
+
 // readRow reads the row once, and again while its keys do not open, since the
-// key that opens them may come back. A store that cannot be read is an error of
+// key that opens them may come back, or while a paired session has none. A store that cannot be read is an error of
 // its own, never remembered and never "not found".
 func (s *sessionStorage) readRow(ctx context.Context) error {
-	if s.read && s.unreadable == nil {
+	if s.read && s.unreadable == nil && (s.current != nil || !s.paired) {
 		return nil
 	}
 	var (
@@ -138,8 +190,8 @@ func (s *Store) open(ctx context.Context, kind string, data, aad []byte) ([]byte
 	return s.sealer.Open(ctx, data, aad)
 }
 
-func (s *Store) writeAuth(ctx context.Context, session, kind string, data []byte) error {
-	_, err := s.DB.ExecContext(ctx, `
+func (s *Store) writeAuth(ctx context.Context, db execer, session, kind string, data []byte) error {
+	_, err := db.ExecContext(ctx, `
 		insert into bridge_auth (session, sealer, data, updated_at) values ($1, $2, $3, $4)
 		on conflict (session) do update
 		set sealer = excluded.sealer, data = excluded.data, updated_at = excluded.updated_at`,

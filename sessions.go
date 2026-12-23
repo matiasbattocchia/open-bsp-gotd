@@ -13,6 +13,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/tg"
 )
 
 // Session is one owner's pairing of one Telegram account. Address is the
@@ -36,6 +39,17 @@ type Session struct {
 
 	// The chats it has seen, admitted or refused (chats.go).
 	chats chatRecords
+
+	// Its keys, its place in Telegram's updates, and whom it has met.
+	keys  *sessionStorage
+	sync  *syncStore
+	peers *peerStore
+	// Its Telegram client (link.go).
+	link link
+	// What Telegram last said of the account itself.
+	self atomic.Pointer[tg.User]
+	// Signalled when a chat is owed a read-back (catchup.go).
+	owed chan struct{}
 }
 
 // sessionKey names a session: its owner and its number. Written
@@ -88,6 +102,15 @@ type Manager struct {
 
 	mu       sync.RWMutex
 	sessions map[sessionKey]*Session
+	pending  map[string]*PendingSession
+	pairing  sync.Mutex // held while a pairing's session is kept
+	// Everything that runs for a session ends with life, and at its end stop says so
+	// (Stop).
+	life context.Context
+	stop context.CancelFunc
+
+	// What Telegram said of each account's rate (limits.go).
+	limits limits
 
 	// How a group's member count is read when a rule needs it and nothing says it,
 	// ok false when the read fails; nil reads none.
@@ -95,16 +118,29 @@ type Manager struct {
 
 	// The manager's clock.
 	clock func() time.Time
+
+	// A test's: the Telegram servers its clients dial, how long a session resumed at
+	// start waits, and how long a locked session or a doubted key does. Zero, or nil,
+	// is the bridge's own.
+	servers      func(*telegram.Options)
+	jitter       func() time.Duration
+	keysRetry    time.Duration
+	keyDoubtWait time.Duration
 }
 
 func NewManager(cfg *Config, store *Store, log *slog.Logger) *Manager {
+	life, stop := context.WithCancel(context.Background())
 	return &Manager{
 		cfg:      cfg,
 		store:    store,
 		stream:   NewStream(store.DB, time.Duration(cfg.WindowHours)*time.Hour, store.now, log.With("part", "stream")),
 		log:      log,
 		sessions: make(map[sessionKey]*Session),
+		pending:  make(map[string]*PendingSession),
+		life:     life,
+		stop:     stop,
 		clock:    store.now,
+		jitter:   startJitter,
 	}
 }
 
@@ -126,26 +162,58 @@ func (m *Manager) Start(ctx context.Context) error {
 		return fmt.Errorf("load the sessions: %w", err)
 	}
 	for _, row := range rows {
-		m.register(row)
+		m.run(m.register(row), m.jitter())
 	}
 	m.stream.Start(ctx)
 	go m.writeChatsBehind(ctx)
 	return nil
 }
 
+// Stop closes every session's client and waits until each is, writes what is still
+// held in memory, and says in each stream that its link is down. The store may be
+// let go after it, and not before: whoever holds it next opens the same keys.
+func (m *Manager) Stop() {
+	m.stop()
+	ctx := context.Background()
+	for _, session := range m.Sessions("") {
+		session.halt()
+		if word := session.link.due(); word != "" {
+			if err := m.stream.Say(ctx, session.word(word, nil)); err != nil {
+				m.log.Error("a word is not written", "session", session.key(), "word", word, "error", err)
+			}
+		}
+		if err := m.writeChats(ctx, session); err != nil {
+			m.log.Error("writing the chats a session saw", "session", session.key(), "error", err)
+		}
+	}
+}
+
 // register makes the session a row names one the bridge holds.
 func (m *Manager) register(row sessionRow) *Session {
+	session := m.newSession(row)
+	m.mu.Lock()
+	m.sessions[session.key()] = session
+	m.mu.Unlock()
+	return session
+}
+
+// newSession is the session a row names, not held yet.
+func (m *Manager) newSession(row sessionRow) *Session {
 	session := &Session{
 		Owner:   row.key.owner,
 		Address: row.key.address,
 		AgentID: row.agentID,
 		UserID:  row.userID,
 		Device:  row.device,
+		owed:    make(chan struct{}, 1),
 	}
 	session.windowHours.Store(int32(row.windowHours))
-	m.mu.Lock()
-	m.sessions[session.key()] = session
-	m.mu.Unlock()
+	session.link.changed = make(chan struct{}, 1)
+	key := session.key().String()
+	session.keys = m.store.Session(row.key.owner, row.key.address)
+	session.keys.paired = true
+	session.sync = &syncStore{m: m, session: key}
+	session.peers = &peerStore{m: m, session: key, self: func() int64 { return session.UserID }}
 	return session
 }
 
@@ -201,16 +269,14 @@ const (
 	stateConnected    = "connected"
 	stateConnecting   = "connecting"
 	stateDisconnected = "disconnected"
+	stateLocked       = "locked"     // its keys do not open
+	stateRestricted   = "restricted" // connected, and Telegram froze the account
 )
-
-// state is the session's state.
-func (s *Session) state() string {
-	return stateDisconnected
-}
 
 // statusOf is a session's status, with its rule's revision.
 func (m *Manager) statusOf(ctx context.Context, session *Session) (SessionStatus, error) {
 	state := session.state()
+	up := state == stateConnected || state == stateRestricted
 	status := SessionStatus{
 		Session:      session.key().String(),
 		Owner:        session.Owner,
@@ -218,11 +284,14 @@ func (m *Manager) statusOf(ctx context.Context, session *Session) (SessionStatus
 		AgentID:      session.AgentID,
 		Delivery:     "pull",
 		State:        state,
-		Connected:    state == stateConnected,
-		LoggedIn:     state == stateConnected,
+		Connected:    up,
+		LoggedIn:     up,
 		WindowHours:  int(m.windowOf(int(session.windowHours.Load())).Hours()),
 		OwnChat:      session.ownChat(),
 		Capabilities: map[string]any{},
+	}
+	if state == stateRestricted {
+		status.Capabilities["dispatch"] = map[string]any{"sends": false}
 	}
 	var err error
 	status.FilterRevision, err = m.store.FilterRevision(ctx, status.Session)
@@ -310,14 +379,20 @@ func (s *Store) SaveWindow(ctx context.Context, key sessionKey, hours int) error
 // ForgetSession drops a session's row, its keys, and its rows in each table that
 // ends with it (sessionTables), at once.
 func (s *Store) ForgetSession(ctx context.Context, key sessionKey) error {
-	return s.write(ctx, func(tx *sql.Tx) error {
+	drop := s.dropSession(key)
+	return s.write(ctx, func(tx *sql.Tx) error { return drop(ctx, tx) })
+}
+
+// dropSession is ForgetSession inside a write of its caller's.
+func (s *Store) dropSession(key sessionKey) func(context.Context, *sql.Tx) error {
+	return func(ctx context.Context, tx *sql.Tx) error {
 		for _, table := range append([]string{"bridge_sessions", "bridge_auth"}, sessionTables...) {
 			if _, err := tx.ExecContext(ctx, `delete from `+table+` where session = $1`, key.String()); err != nil {
 				return fmt.Errorf("forget %s: %w", table, err)
 			}
 		}
 		return nil
-	})
+	}
 }
 
 // write runs do in a transaction, committed unless it fails.

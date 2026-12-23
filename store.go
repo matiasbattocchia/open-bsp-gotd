@@ -309,7 +309,7 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 
 // sessionTables are the tables whose rows end with their session, beside its row,
 // its keys, its rule and the chats it has seen, which end by calls of their own.
-var sessionTables = []string{}
+var sessionTables = []string{"bridge_sync", "bridge_sync_chats", "bridge_readbacks", "bridge_peers"}
 
 // createTables makes the bridge's tables, the same on both engines but for how
 // each spells bytes and an id drawn in order.
@@ -382,6 +382,47 @@ func (s *Store) createTables(ctx context.Context) error {
 			announced_name text not null default '',
 			moved_from     text not null default '',
 			primary key (session, chat)
+		)`,
+		// Where each session is in Telegram's updates (sync_state.go): the account's
+		// sequence, and each -100 chat's by its bare id.
+		`create table if not exists bridge_sync (
+			session text primary key,
+			pts     integer not null,
+			qts     integer not null,
+			date    integer not null,
+			seq     integer not null
+		)`,
+		`create table if not exists bridge_sync_chats (
+			session text not null,
+			channel bigint not null,
+			pts     integer not null,
+			primary key (session, channel)
+		)`,
+		// The -100 chats Telegram would not catch a session up on, to be read back
+		// from their history (catchup.go): from the message past after_message, or from
+		// since_at when the bridge had seen none, through until_message.
+		`create table if not exists bridge_readbacks (
+			session text not null,
+			chat    text not null,
+			after_message integer not null default 0,
+			since_at bigint not null default 0,
+			until_message integer not null default 0,
+			primary key (session, chat)
+		)`,
+		// Whom and what each session has met (peers.go): what a call must know to
+		// name them.
+		`create table if not exists bridge_peers (
+			session     text not null,
+			peer        text not null,
+			kind        text not null,
+			access_hash bigint not null default 0,
+			name        text not null default '',
+			username    text not null default '',
+			saved       boolean not null default false,
+			glimpse     boolean not null default false,
+			via_chat    text not null default '',
+			via_message integer not null default 0,
+			primary key (session, peer)
 		)`,
 	} {
 		if _, err := s.DB.ExecContext(ctx, statement); err != nil {

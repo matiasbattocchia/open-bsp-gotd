@@ -113,6 +113,7 @@ func (s *Server) capabilities() map[string]any {
 		"platform": "telegram",
 		"bridge":   "open-bsp-gotd/" + bridgeVersion,
 		"delivery": []string{"pull"},
+		"pairing":  map[string][]string{"methods": {"qr", "phone"}, "steps": {"code", "password"}},
 		"window":   map[string]int{"default_hours": s.cfg.WindowHours, "max_hours": s.cfg.WindowMaxHours},
 		"filter":   map[string]any{"watch_only": []string{"broadcast", "min_members"}},
 	}

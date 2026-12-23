@@ -74,7 +74,7 @@ func TestKeysThatDoNotOpenAreNeverReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	kind, sealed, _ := authRowOf(t, store, "5491155550100@acme")
-	if err := store.writeAuth(ctx, "5491155550100@other", kind, sealed); err != nil {
+	if err := store.writeAuth(ctx, store.DB, "5491155550100@other", kind, sealed); err != nil {
 		t.Fatal(err)
 	}
 

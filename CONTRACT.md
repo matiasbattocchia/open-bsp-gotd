@@ -298,11 +298,11 @@ and a chat's line its `members`, `admin` and `broadcast`.
 
 | Word | Bridge |
 |---|---|
-| `connected` | when the session's connection is up and its catch-up started; on a pairing, `extra.device` names the authorization (its `hash`, as the account's sessions list it) |
+| `connected` | when the session's connection is up and its catch-up started; on a pairing, `extra.device` names the authorization by its key's id, in hex: Telegram tells a session its own `hash` as 0 |
 | `disconnected` | the connection dropped, and gotd redials; `cause: "keys_unavailable"` once, for a session whose keys do not open (API.md, Sealing) |
-| `logged_out` | `cause`: `revoked` (`AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`), `expired` (`SESSION_EXPIRED`), `duplicated` (`AUTH_KEY_DUPLICATED`), `deleted` (`USER_DEACTIVATED`), `replaced` (its owner paired the number again, to deliver elsewhere); `reason`, Telegram's own word. Telegram pushes none of these: the bridge says it when its next call is refused |
+| `logged_out` | `cause`: `revoked` (`AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`), `expired` (`SESSION_EXPIRED`), `duplicated` (`AUTH_KEY_DUPLICATED`), `deleted` (`USER_DEACTIVATED`); `reason`, Telegram's own word. Telegram pushes none of these: the bridge says it when its next call is refused |
 | `banned` | `USER_DEACTIVATED_BAN` |
-| `restricted` | `FROZEN_METHOD_INVALID`: reads work, and a send answers `501` (`dispatch.sends`, false on the session) |
+| `restricted` | Telegram froze the account (`FROZEN_METHOD_INVALID`, or the freeze its configuration names on connect): reads work, and a send answers `501` (`dispatch.sends`, false on the session). `connected` says it is over |
 | `profile` | the account's own, in a person's profile's shape: on its first connect in a process, daily since, and when `updateUser` names the account |
 | `gap` | `window` and `intake`, as API.md; `too_long` when Telegram's catch-up was cut short: `differenceTooLong` (any chat), or a `-100` chat too far behind that the bridge could not read back |
 | `history_done` | API.md |
@@ -375,8 +375,9 @@ center's digit five times as the code: a pairing end to end with no phone.
   reactions of older messages inside the hole are not recovered.
   `differenceTooLong` is said as a `gap` too.
 - **Floods.** One record per account and call family: while Telegram's
-  `FLOOD_WAIT_X` or `SLOWMODE_WAIT_X` lasts, every caller of that family gets
-  `429` with `Retry-After`, at once. The bridge waits out 5 seconds or less on
+  `FLOOD_WAIT_X` lasts, every caller of that family gets `429` with
+  `Retry-After`, at once; a `SLOWMODE_WAIT_X` holds back sends to its group
+  alone. The bridge waits out 5 seconds or less on
   a read itself, and waits out every flood on intake's own reads (catch-up,
   reading a chat back), which must not fail. `PEER_FLOOD` is `422 refused`.
 - **Peers.** Telegram needs an access hash to address anybody. The bridge keeps
@@ -390,6 +391,10 @@ center's digit five times as the code: a pairing end to end with no phone.
   exclusive lock on its store and holds it for its life (API.md, One process
   per store): two clients on one auth key revoke it for good. Sessions start a
   few seconds apart.
+- **A key Telegram says it does not know** is believed only the fourth time. gotd
+  answers a data center's "no such key" by making another, which belongs to
+  nobody; the bridge keeps the session's own and dials with it again, so a data
+  center's hiccup never ends a session.
 
 ## Capabilities
 

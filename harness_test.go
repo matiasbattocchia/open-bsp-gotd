@@ -72,6 +72,7 @@ type bridge struct {
 	at     atomic.Int64 // the clock, in milliseconds
 	stop   context.CancelFunc
 	ctx    context.Context
+	fake   *fakeTelegram // what its clients dial, nil while they dial nothing
 }
 
 // newBridge is a bridge that holds nothing yet.
@@ -94,20 +95,42 @@ func (b *bridge) open() {
 	s := NewServer(cfg, quiet)
 	s.hold(b.Manager)
 	b.server = httptest.NewServer(s.routes())
+	b.jitter = func() time.Duration { return 0 }
+	b.keysRetry, b.keyDoubtWait = 20*time.Millisecond, 20*time.Millisecond
+	if b.fake != nil {
+		b.servers = b.fake.dial
+	}
+}
+
+// wire makes the bridge's clients dial a fake Telegram.
+func (b *bridge) wire(f *fakeTelegram) {
+	b.fake, b.servers = f, f.dial
 }
 
 func (b *bridge) close() {
 	b.stop()
 	b.server.Close()
+	b.Stop()
 	b.store.Close()
 }
 
-// restart ends the process and starts another on the same store, which registers
-// the sessions it finds.
+// A write that fails is tried again at once.
+func init() {
+	PERSIST_RETRY, PERSIST_RETRY_MAX = 5*time.Millisecond, 50*time.Millisecond
+}
+
+// restart ends the process and starts another on the same store, which holds the
+// sessions it finds; a bridge that dials something resumes them.
 func (b *bridge) restart() {
 	b.t.Helper()
 	b.close()
 	b.open()
+	if b.fake != nil {
+		if err := b.Start(b.ctx); err != nil {
+			b.t.Fatal(err)
+		}
+		return
+	}
 	rows, err := b.store.Sessions(b.ctx)
 	if err != nil {
 		b.t.Fatal(err)
@@ -222,7 +245,7 @@ func (b *bridge) drain(session *Session) {
 // eventually waits for what another goroutine is to bring about.
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 		if ok() {
 			return
 		}

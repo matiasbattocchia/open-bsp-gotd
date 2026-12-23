@@ -40,7 +40,9 @@ func main() {
 	}
 
 	server := NewServer(cfg, log.With("part", "http"))
+	closed := make(chan struct{})
 	go func() {
+		defer close(closed)
 		store, err := OpenStore(ctx, cfg.DatabaseURL, cfg.Sealer.Kind, newSealer(cfg.Sealer), log.With("part", "store"))
 		if err != nil {
 			if !errors.Is(err, context.Canceled) {
@@ -60,10 +62,6 @@ func main() {
 			os.Exit(1)
 		}
 		server.hold(manager)
-		go func() {
-			<-ctx.Done()
-			store.Close()
-		}()
 		// A hold lost while running means another process may hold the store
 		// now: nothing of this one may touch a session again.
 		select {
@@ -72,12 +70,17 @@ func main() {
 			os.Exit(1)
 		case <-ctx.Done():
 		}
+		// Every client closed, then the store let go: the next process opens the same
+		// keys the moment it holds it.
+		manager.Stop()
+		store.Close()
 	}()
 
 	if err := server.Serve(ctx); err != nil {
 		log.Error("http", "error", err)
 		os.Exit(1)
 	}
+	<-closed
 }
 
 // runUnseal is `bridge unseal`: with the same DATABASE_URL and SEALER the bridge

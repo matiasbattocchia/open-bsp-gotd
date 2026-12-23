@@ -141,11 +141,7 @@ func TestARouteNotServedYetNamesItsCapability(t *testing.T) {
 	server, _ := testServer(t, false)
 	s := "/sessions/5491155550100@acme"
 	for _, route := range []struct{ method, path, capability string }{
-		{http.MethodPost, "/sessions", "pairing"},
 		{http.MethodPost, "/sessions/import", "sessions.import"},
-		{http.MethodGet, "/sessions/pending/4be0a1c39f2d7e18", "pairing"},
-		{http.MethodPost, "/sessions/pending/4be0a1c39f2d7e18", "pairing.steps"},
-		{http.MethodDelete, s, "sessions"},
 		{http.MethodDelete, s + "?logout=false", "sessions.release"},
 		{http.MethodPost, s + "/start", "sessions.import"},
 		{http.MethodGet, s + "/media/0123456789abcdef", "media"},
