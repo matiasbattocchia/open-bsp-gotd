@@ -55,9 +55,11 @@ func TestARestartGoesOnFromWhereUpdatesWere(t *testing.T) {
 		state, _, _ := session.sync.GetState(b.ctx, 0)
 		return state.Pts == 11
 	})
+	before := f.count("updates.getDifference")
 	b.restart()
 	session = b.Get(testKey)
 	eventually(t, "it connects again", func() bool { return session.state() == stateConnected })
+	eventually(t, "it catches up", func() bool { return f.count("updates.getDifference") > before })
 	if diff := last[*tg.UpdatesGetDifferenceRequest](f); diff.Pts != 11 {
 		t.Errorf("catches up from %d", diff.Pts)
 	}

@@ -309,7 +309,8 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 
 // sessionTables are the tables whose rows end with their session, beside its row,
 // its keys, its rule and the chats it has seen, which end by calls of their own.
-var sessionTables = []string{"bridge_sync", "bridge_sync_chats", "bridge_readbacks", "bridge_peers"}
+var sessionTables = []string{"bridge_sync", "bridge_sync_chats", "bridge_readbacks", "bridge_peers",
+	"bridge_chat_state", "bridge_messages", "bridge_reactions", "bridge_profiles"}
 
 // createTables makes the bridge's tables, the same on both engines but for how
 // each spells bytes and an id drawn in order.
@@ -423,6 +424,50 @@ func (s *Store) createTables(ctx context.Context) error {
 			via_chat    text not null default '',
 			via_message integer not null default 0,
 			primary key (session, peer)
+		)`,
+		// What each session knows of a chat beside its messages (chatstate.go), as
+		// JSON.
+		`create table if not exists bridge_chat_state (
+			session text not null,
+			chat    text not null,
+			state   text not null,
+			primary key (session, chat)
+		)`,
+		// The messages each session admitted, by their numbers and with nothing of
+		// what they said (index.go); shared is one numbered with the account's own,
+		// in a direct chat or a basic group.
+		`create table if not exists bridge_messages (
+			session text not null,
+			chat    text not null,
+			id      integer not null,
+			shared  boolean not null,
+			at      bigint not null,
+			medium  text not null default '',
+			played  boolean not null default false,
+			choices text not null default '',
+			primary key (session, chat, id)
+		)`,
+		`create index if not exists bridge_messages_id on bridge_messages (session, id)`,
+		`create index if not exists bridge_messages_medium on bridge_messages (session, medium)`,
+		`create index if not exists bridge_messages_at on bridge_messages (at)`,
+		// Who has what reaction on a message (reactions.go), as JSON.
+		`create table if not exists bridge_reactions (
+			session text not null,
+			chat    text not null,
+			id      integer not null,
+			who     text not null,
+			at      bigint not null,
+			primary key (session, chat, id)
+		)`,
+		`create index if not exists bridge_reactions_at on bridge_reactions (at)`,
+		// Whose profile each session read, when, and the picture they had
+		// (profiles.go).
+		`create table if not exists bridge_profiles (
+			session    text not null,
+			person     text not null,
+			read_at    bigint not null,
+			picture_id text not null default '',
+			primary key (session, person)
 		)`,
 	} {
 		if _, err := s.DB.ExecContext(ctx, statement); err != nil {

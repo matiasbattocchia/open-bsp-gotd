@@ -50,6 +50,17 @@ type Session struct {
 	self atomic.Pointer[tg.User]
 	// Signalled when a chat is owed a read-back (catchup.go).
 	owed chan struct{}
+
+	// Held while something of the session is converted and written, so that no two
+	// runs move what is known of one chat at once.
+	taking sync.Mutex
+	// What is known of its chats (chatstate.go), and whom it met (profiles.go).
+	states chatStates
+	people profileQueue
+	// When its own profile was last said, and where its updates stood when its
+	// client last started, both in milliseconds, 0 for never.
+	ownRead       atomic.Int64
+	connectedFrom atomic.Int64
 }
 
 // sessionKey names a session: its owner and its number. Written
@@ -130,7 +141,7 @@ type Manager struct {
 
 func NewManager(cfg *Config, store *Store, log *slog.Logger) *Manager {
 	life, stop := context.WithCancel(context.Background())
-	return &Manager{
+	m := &Manager{
 		cfg:      cfg,
 		store:    store,
 		stream:   NewStream(store.DB, time.Duration(cfg.WindowHours)*time.Hour, store.now, log.With("part", "stream")),
@@ -142,6 +153,8 @@ func NewManager(cfg *Config, store *Store, log *slog.Logger) *Manager {
 		clock:    store.now,
 		jitter:   startJitter,
 	}
+	m.readGroupSize = m.groupSize
+	return m
 }
 
 func (m *Manager) now() time.Time {
@@ -166,6 +179,7 @@ func (m *Manager) Start(ctx context.Context) error {
 	}
 	m.stream.Start(ctx)
 	go m.writeChatsBehind(ctx)
+	go m.sweepIndex(ctx)
 	return nil
 }
 
@@ -209,6 +223,7 @@ func (m *Manager) newSession(row sessionRow) *Session {
 	}
 	session.windowHours.Store(int32(row.windowHours))
 	session.link.changed = make(chan struct{}, 1)
+	session.people.own = make(chan struct{}, 1)
 	key := session.key().String()
 	session.keys = m.store.Session(row.key.owner, row.key.address)
 	session.keys.paired = true

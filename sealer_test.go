@@ -80,7 +80,7 @@ func writeKeyBytes(t *testing.T, dir, name string, content []byte) string {
 
 // A sealed copy is bound to its session: moved onto another owner's session of
 // the same number, or another number's, it does not open, so a row copied
-// between sessions cannot hand one tenant's device keys to another. Each seal
+// between sessions cannot hand one owner's device keys to another. Each seal
 // draws its own nonce, so two seals of the same keys differ.
 func TestASealedCopyOpensOnlyForItsSession(t *testing.T) {
 	ctx := context.Background()

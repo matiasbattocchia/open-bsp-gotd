@@ -370,6 +370,11 @@ func (m *Manager) runClient(ctx context.Context, session *Session) error {
 		var beside sync.WaitGroup
 		defer beside.Wait()
 		api := client.API()
+		since, err := session.sync.since(ctx)
+		if err != nil {
+			return err
+		}
+		session.connectedFrom.Store(millis(since))
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		return gaps.Run(ctx, &catchUp{m: m, session: session, api: api}, self.ID, updates.AuthOptions{
@@ -393,7 +398,8 @@ func (l *link) close() {
 }
 
 // beside is what a session does on its own while its link is open, apart from
-// applying updates: it asks whether the account is frozen.
+// applying updates: it asks whether the account is frozen, and reads the chat
+// list, the chats to be read back, the people it met and its own profile.
 func (m *Manager) beside(ctx context.Context, session *Session) {
 	l := &session.link
 	l.mu.Lock()
@@ -402,6 +408,12 @@ func (m *Manager) beside(ctx context.Context, session *Session) {
 	if client == nil {
 		return
 	}
+	var together sync.WaitGroup
+	defer together.Wait()
+	together.Go(func() { m.watchChatList(ctx, session) })
+	together.Go(func() { m.readChatsBack(ctx, session) })
+	together.Go(func() { m.readProfiles(ctx, session) })
+	together.Go(func() { m.watchOwnProfile(ctx, session) })
 	state, err := client.FreezeState(ctx)
 	if err != nil {
 		if ctx.Err() == nil {

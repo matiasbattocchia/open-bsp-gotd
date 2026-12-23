@@ -297,6 +297,7 @@ type TextEntity struct {
 	Address   string `json:"address,omitempty"`
 	Language  string `json:"language,omitempty"`
 	ID        string `json:"id,omitempty"`
+	Date      string `json:"date,omitempty"`
 	Collapsed bool   `json:"collapsed,omitempty"`
 }
 

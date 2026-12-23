@@ -28,8 +28,14 @@ The contract comes first, then the code. What is here:
 - The Telegram session itself: paired by phone or by QR, connected and kept so,
   resumed from its place in Telegram's updates, and its end said in words.
 
-What is not, yet: what the updates say, the reads and dispatch. `GET /capabilities` declares only what is served, and grows to API.md's
-Telegram declaration by the first release.
+- What its updates say: messages and their media's names, edits, deletes,
+  reactions, reads, room lines, typing, names and profiles, as CONTRACT.md has
+  them, written before Telegram is told they were heard; and a chat Telegram
+  would not catch up on, read back.
+
+What is not, yet: the reads, a medium's bytes, history, dispatch, and moving a
+session in or out. `GET /capabilities` declares only what is served, and grows
+to API.md's Telegram declaration by the first release.
 
 ## Architecture
 

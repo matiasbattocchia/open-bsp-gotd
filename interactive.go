@@ -1,7 +1,36 @@
 package main
 
+import (
+	"encoding/hex"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
 // A bot's message that offers choices, in WhatsApp's shape (CONTRACT.md,
 // Buttons).
+
+// hexID marks the id of a button whose data is no text.
+const hexID = "hex:"
+
+// callbackID is the id an inline button's data reads as.
+func callbackID(data []byte) string {
+	text := string(data)
+	if utf8.ValidString(text) && !strings.HasPrefix(text, hexID) && strings.IndexFunc(text, unicode.IsControl) < 0 {
+		return text
+	}
+	return hexID + hex.EncodeToString(data)
+}
+
+// callbackData is the data an option's id stands for.
+func callbackData(id string) []byte {
+	if digits, ok := strings.CutPrefix(id, hexID); ok {
+		if data, err := hex.DecodeString(digits); err == nil {
+			return data
+		}
+	}
+	return []byte(id)
+}
 
 // InteractiveData is what a message offers (DataPart kind "interactive", or
 // content.interactive on a part that is not a text). Form is Telegram's own

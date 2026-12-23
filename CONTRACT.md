@@ -65,7 +65,7 @@ names no sender, unlike WhatsApp's: Telegram needs none to address a message.
 
 **Actions** on a message have no id of their own on Telegram, so the bridge
 derives one from the message's and what was done:
-`<message>/edit/<unix second>`, `<message>/deleted`,
+`<message>/edit/<unix second>/<hash of what it now says>`, `<message>/deleted`,
 `<message>/reaction/<who>/<emoji>/<unix second>` (`/removed` after it for one
 taken back), `<message>/tally/<hash of the tally>` and `<message>/press/<hash of
 the option>`. The same action read twice has one id.
@@ -125,12 +125,14 @@ meaning, so there the way it arrives decides: an unread medium is content
 | Invoice (`messageMediaInvoice`) | sends `invoice`: `title`, `description`, `currency`, `total` in the currency's smallest unit, `paid` |
 | Game (`messageMediaGame`) | sends `game`: `title`, `description`, `short_name` |
 | A link preview (`messageMediaWebPage`) | sends the text alone: the link is in it, and the preview drops: no content of its own |
-| Giveaway and its results, a story shared (`messageMediaStory`), paid media, any other medium | sends `unsupported`, `type` its kind (`giveaway`, `story`, `paidMedia`, …), the message's words as its text |
+| Giveaway and its results, a story shared (`messageMediaStory`), paid media, any other medium | sends `unsupported`, `type` its kind (`giveaway`, `story`, `paidMedia`, …), the message's words as its text; `unsupported` itself for one newer than the bridge |
 | An album (`grouped_id`) | each photo or video is a message of its own, the caption on the one that carries it; the album itself is no message, as on WhatsApp |
 | A post in a channel (`post`) | sends, `conversation_broadcast: true`; the channel is its sender, its signature (`post_author`) the `sender_name`; a post in a channel the account runs is the account's own |
 | A message sent as a channel, or as the group by an anonymous admin (`from_id` a channel, or none) | sends, its sender that channel or the group |
 | A bot's text with buttons (`reply_markup`) | sends `interactive`, WhatsApp's shape: the text (with `entities`) and its choices ([Buttons](#buttons)) |
 | A bot's file, location, poll with buttons | sends what it is, the choices on `content.interactive` |
+| A document sent as a message (`rich_message`: headings, lists, tables, quotes) | sends `text`, a line for each of its lines (a table's cells parted by ` | `), its marks as `entities`; a picture or a file inside it drops, **gap**: a line carries one medium, and WhatsApp has no such message |
+| What a bot shows the account alone inside a chat (`updateNewEphemeralMessage`) | sends `unsupported` `ephemeral`, its words as text, under an id of its own, `tgd.<address>.<chat>.e<id>`: it is no message of the chat's |
 | A reply to a story (`messageReplyStoryHeader`) | sends it, **gap**, WhatsApp's own: `re_message_id` is absent, a story being no message |
 | `messageEmpty` | drops: no content |
 | A message in a secret chat (`updateNewEncryptedMessage`) | drops: not a conversation: a secret chat lives on the device that opened it, and the bridge opens none |
@@ -176,10 +178,10 @@ buttons): `data: {form, options, links}`.
 |---|---|
 | An inline keyboard (`replyInlineMarkup`) | `form: "inline_keyboard"` |
 | A reply keyboard (`replyKeyboardMarkup`) | `form: "reply_keyboard"` |
-| `keyboardButtonCallback` | an option; its `id` is the button's data (as text, or `hex:<digits>` when it is no text) |
-| `keyboardButton` (the reply keyboard's text) | an option whose `id` is its text |
-| `keyboardButtonUrl`, `keyboardButtonUrlAuth`, `keyboardButtonWebView`, `keyboardButtonSimpleWebView` | a link with its `url` |
-| Any other button (share a phone or a place, pick a chat, pay, play, copy) | a link with an `action`, the button's kind: it needs Telegram's own app |
+| `inlineButtonTypeCallback` | an option; its `id` is the button's data (as text, or `hex:<digits>` when it is no text) |
+| `buttonTypeDefault` (the reply keyboard's text) | an option whose `id` is its text |
+| `inlineButtonTypeUrl`, `inlineButtonTypeUrlAuth`, `inlineButtonTypeWebView`, `buttonTypeSimpleWebView` | a link with its `url` |
+| Any other button (share a phone or a place, pick a chat, pay, play, copy) | a link with an `action`, the button's kind (`requestPhone`, `buy`, `switchInline`, …): it needs Telegram's own app |
 | `replyKeyboardHide`, `replyKeyboardForceReply` | nothing: no choice in them |
 
 A text dispatch that answers such a message (`re_message_id`) and names one of
@@ -209,7 +211,9 @@ its options is the press, as on WhatsApp. What differs on Telegram:
 | `messageEntityMention` (`@handle` in the text) | `mention`, no `address` |
 | `messageEntityUrl`, `Email`, `Phone`, `Hashtag`, `Cashtag`, `BotCommand`, `BankCard` | `url`, `email`, `phone`, `hashtag`, `cashtag`, `bot_command`, `bank_card` |
 | `messageEntityCustomEmoji` | `custom_emoji`, with `id` |
-| `messageEntityUnknown` | drops: no content |
+| `messageEntityFormattedDate` | `date`, with `date` |
+| `messageEntityTonAddress` | `ton_address` |
+| `messageEntityUnknown`, the marks of a compared text (`messageEntityDiff…`) | drops: no content, the text says it |
 
 A dispatch takes the same types. A `mention` with `address` goes out as the
 person named, which needs the bridge to have met them; one it has not met goes
@@ -221,20 +225,20 @@ WhatsApp's bridge takes turned into entities. The kinds Telegram finds in text b
 
 | Item | Bridge |
 |---|---|
-| Edit (`updateEditMessage`, `updateEditChannelMessage`, with `edit_date`) | sends `edits`: the new text and its `entities`, `original_message_id` the original's external id; `file` when the medium changed, fetched as any; `interactive` when it offers choices |
+| Edit (`updateEditMessage`, `updateEditChannelMessage`, with `edit_date`) | sends `edits`: the new text and its `entities`, `original_message_id` the original's external id; `file` when the medium changed, or when the message is older than the bridge remembers, fetched as any; `interactive` when it offers choices |
 | An edit of anything else a message holds (a checklist ticked, an invoice paid) | sends a data part of its kind, `re_message_id` the original, as WhatsApp's `unsupported` `edit` stands for an edit it cannot read |
 | An edit with no `edit_date`, or `edit_hide` (a live location's next point, a tally or a count Telegram sends as an edit) | drops: no content of its own; but the buttons of a bot's message, when they moved |
-| Delete in a direct chat or a basic group (`updateDeleteMessages`, ids alone) | sends `revokes`, the chat found in the bridge's index of the messages it admitted (kept 30 days); `conversation_address: null` when the index has no such id (`revokes.chatless`) |
+| Delete in a direct chat or a basic group (`updateDeleteMessages`, ids alone) | sends `revokes`, the chat found in the bridge's index of the messages it admitted (kept 30 days); when the index has no such id, `conversation_address: null` (`revokes.chatless`), and the id names no chat, `tgd.<address>..<id>` |
 | Delete in a `-100` chat (`updateDeleteChannelMessages`) | sends `revokes`, with the chat |
 | Reactions (`updateMessageReactions`): the message's whole set | sends a `reaction` per change against the set the bridge last saw on that message: `action: "added"` for a person's new emoji, `"removed"` for one they took back, with `unicode` naming it, dated from `recent_reactions`. A WhatsApp reaction replaces the person's last; a Telegram person may hold several at once, so each comes and goes by itself |
 | … by a channel | sends them, the channel their sender |
-| … a set Telegram gives as counts (`min`, or fewer people named than counted) | the bridge reads it whole (`messages.getMessageReactionsList`, at most 3 pages of 100) where `can_see_list`; a set still not whole is not sent, since a person missing from it would read as a reaction taken back |
+| … a set Telegram gives as counts (`min`, or fewer people named than counted) | the bridge reads it whole (`messages.getMessageReactionsList`, at most 3 pages of 100) where `can_see_list`; of a set still not whole, those it names are sent as `added`, and nobody is said to have taken one back: a person missing from it may only not be named |
 | … a custom emoji (`reactionCustomEmoji`) | `name: "custom:<document id>"`, no `unicode` |
 | … a paid reaction (`reactionPaid`) | drops: no content, a payment, not a person's glyph |
 | … in the account's own chat, where Telegram keeps reactions as tags (`reactions_as_tags`) | sends them as any reaction, the account's own |
 | Read: the other side read the account's messages (`updateReadHistoryOutbox`, `updateReadChannelOutbox`) | sends `statuses`, `read`, `up_to: true`, on the newest message read |
 | Read: the account read on another device (`updateReadHistoryInbox`, `updateReadChannelInbox`) | sends `statuses`, `read`, `up_to: true`, on the other side's newest message read |
-| A voice note listened to, a round video watched (`updateReadMessagesContents`, ids alone) | sends `statuses`, `played`, for each id the index knows |
+| A voice note listened to, a round video watched (`updateReadMessagesContents`, ids alone; `updateChannelReadMessagesContents`) | sends `statuses`, `played`, for each id the index knows as one; the same update for a mention or a reaction looked at drops: no content |
 | A channel post's comments read (`updateReadChannelDiscussionInbox`, `…Outbox`) | drops: comments are a thread, and the contract has none |
 | The account's own send answered (`updateMessageID`, `updateShortSentMessage`) | used: the dispatch's answer. The message comes back through catch-up as the account's own, under the external id the dispatch answered |
 
@@ -251,14 +255,14 @@ the same.
 | `messageActionChatJoinedByLink` | `joined`, `reason: "invite"` |
 | `messageActionChatJoinedByRequest` | `joined`, `reason: "approved"` |
 | `messageActionChatDeleteUser` | `left`, `by` who removed them (absent when they left) |
-| An admin made or unmade (`updateChatParticipantAdmin`, `updateChannelParticipant`) | `promoted`, `demoted`, `by` |
+| An admin made or unmade (`updateChatParticipantAdmin`, `updateChannelParticipant`), the account itself in any chat (`updateChannel`) | `promoted`, `demoted`, `by` |
 | `messageActionChatEditTitle` | `renamed`, `name`, `was` |
 | `messageActionChatEditPhoto`, `messageActionChatDeletePhoto` | `picture: "set"`, `"removed"` |
 | `messageActionPinMessage` | `pinned: true`, `message`, `by` |
 | A pin lifted (`updatePinnedMessages`, `updatePinnedChannelMessages`, not `pinned`) | `pinned: false`, `message`; the pin itself drops here: no content, its service message says it |
 | `messageActionSetMessagesTTL` | `disappearing`, seconds, 0 off |
 | The chat's default rights (`updateChatDefaultBannedRights`) | `announce` (members may not send), `locked` (members may not change its info) |
-| `messageActionPhoneCall` | `call: {state, kind, seconds}`: `ended`, `missed` or `rejected`; `audio` or `video` |
+| `messageActionPhoneCall`, `messageActionConferenceCall` | `call: {state, kind, seconds}`: `ended`, `missed` or `rejected` (`started` for a conference still on); `audio` or `video` |
 | `messageActionGroupCall`, `messageActionGroupCallScheduled` | `call: {state}`: `started`, `scheduled`, `ended` with `seconds` |
 | `messageActionChatMigrateTo`, on the old id; `messageActionChannelMigrateFrom`, on the new | `moved: {to}`, `moved: {from}`: the group's upgrade. Both always pass the filter, and the new id takes the old one's verdict (API.md) |
 | `messageActionHistoryClear` | `view.cleared` |
@@ -267,6 +271,7 @@ the same.
 | Every other action (a screenshot, a payment, a gift, a boost, a theme, a bot allowed, …) | `unknown`, the action's name |
 | A chat's other changes (`updateChat`, `updateChannel`, which say only that something changed) | the bridge reads the chat whole and says what moved since it last read it: `description`, `invite_link`, `approval` (joining asks an admin), `linked`, `unlinked` (a channel's discussion group). The first read of a chat, made with its first line, is what the next is told from, and says nothing |
 | The account no longer in the chat (`chatForbidden`, `channelForbidden`, a chat `left` or `deactivated`) | `left` the account itself, where no service message said it |
+| The account back in a broadcast channel, or new to it (`updateChannel`), which no service message says | `joined` the account itself |
 | `updateChannelAvailableMessages` (history hidden before an id) | `view.cleared` |
 
 The account's own view of a chat, as `view`:
@@ -279,6 +284,7 @@ The account's own view of a chat, as `view`:
 | `updateDialogUnreadMark` | `view.read` |
 | `updatePeerBlocked` | `view.blocked`, in the person's direct chat |
 | The account's chat folders (`updateDialogFilter`, `updateDialogFilters`), the chats each names | `view.labels: {added, removed}`, the folder's title, as WhatsApp's labels. A folder's rules (all groups, all unread) name no chat, and say nothing |
+| The mute of a whole kind of chats (`updateNotifySettings` for users, groups or channels) | drops: no content of any one chat's; it moves the `muted` of the lines of those with no setting of their own |
 | `updatePinnedDialogs`, `updateDialogFilterOrder` | drops: no content, an order |
 
 Every line carries its chat's `muted` and `archived` marks, as a message does,
@@ -293,6 +299,7 @@ and a chat's line its `members`, `admin` and `broadcast`.
 | `typing` (`updateUserTyping`, `updateChatUserTyping`, `updateChannelUserTyping`) | sends: `composing` while typing or choosing; `media: "audio"` while recording a voice note; `paused` on `sendMessageCancelAction`. Other actions (playing a game, watching an emoji) drop: no content |
 | `chat_seen`: a refused chat, from the update's own chat (kind, title, `participants_count`, the message's date); never a read (API.md, Seen chats) | sends, only under a rule |
 | Presence (`updateUserStatus`): online, last seen | drops, **gap**, WhatsApp's own |
+| Every other update (a draft, a scheduled message not sent yet, a counter, a setting of the app's, what only a bot is told, stars and gifts) | drops: no content |
 
 ## Session events
 

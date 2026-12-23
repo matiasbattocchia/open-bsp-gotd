@@ -145,7 +145,9 @@ func (m *Manager) sawChat(ctx context.Context, session *Session, s sighting, ver
 		if s.at.After(rec.lastActivity) {
 			rec.lastActivity = s.at
 		}
-		rec.newest = max(rec.newest, s.message)
+		if !verdict.admits() { // an admitted one's moves once it is written (newestIn)
+			rec.newest = max(rec.newest, s.message)
+		}
 	}
 	rec.dirty = true
 	if verdict.admits() {
@@ -186,6 +188,16 @@ func (m *Manager) sawChat(ctx context.Context, session *Session, s sighting, ver
 	}
 	*rec = announced
 	return nil
+}
+
+// newestIn moves the newest message of a chat, once that message is written.
+func (m *Manager) newestIn(session *Session, chat string, id int) {
+	records := &session.chats
+	records.mu.Lock()
+	defer records.mu.Unlock()
+	if rec := records.chats[chat]; rec != nil && id > rec.newest {
+		rec.newest, rec.dirty = id, true
+	}
 }
 
 // movedChat notes that Telegram moved the group at from to a new id, to: until a

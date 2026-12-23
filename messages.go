@@ -1,0 +1,689 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gotd/td/tg"
+)
+
+// A message, as Telegram sends it, into the line the bridge delivers: CONTRACT.md's
+// Messages, Message fields, Buttons and Formatting, live and in history alike.
+
+// who is the address of whoever, or whatever chat, Telegram names: the account
+// itself is its own number.
+func (r *run) who(peer tg.PeerClass) string {
+	if user, ok := peer.(*tg.PeerUser); ok {
+		return r.person(user.UserID)
+	}
+	return peerAddress(peer)
+}
+
+func (r *run) person(id int64) string {
+	if id == r.session.UserID {
+		return r.session.Address
+	}
+	return userAddress(id)
+}
+
+// nameOf is what the account calls somebody, or a chat's title, as far as the
+// bridge knows.
+func (r *run) nameOf(ctx context.Context, address string) string {
+	if address == r.session.Address {
+		return r.session.ownName()
+	}
+	_, name, _, err := r.chatFacts(ctx, address)
+	if err != nil {
+		r.m.log.Warn("a name is not read", "session", r.session.key(), "error", err)
+	}
+	return name
+}
+
+// member is somebody as a room line names them.
+func (r *run) member(ctx context.Context, id int64) groupMember {
+	address := r.person(id)
+	return groupMember{Address: address, Name: r.memberName(ctx, id)}
+}
+
+func (r *run) memberName(ctx context.Context, id int64) string {
+	if user := r.users[id]; user != nil && id != r.session.UserID {
+		return personName(user)
+	}
+	return r.nameOf(ctx, r.person(id))
+}
+
+// author names who wrote a line, on it.
+func (r *run) author(ctx context.Context, line *WebhookMessage, address string) {
+	line.SenderAddress = address
+	if address == r.session.Address {
+		line.SenderName = r.session.ownName()
+		return
+	}
+	if id, err := strconv.ParseInt(address, 10, 64); err == nil && r.users[id] != nil {
+		user := r.users[id]
+		line.SenderName, line.SenderSaved = personName(user), user.Contact
+		line.SenderUsername = handleOf(user.Username, user.Usernames)
+		if photo, ok := user.Photo.(*tg.UserProfilePhoto); ok {
+			line.SenderPicture = &senderPicture{ID: strconv.FormatInt(photo.PhotoID, 10), Visibility: visibilityOf(user, photo)}
+		}
+		return
+	}
+	known, found, err := r.session.peers.get(ctx, address)
+	if err != nil {
+		r.m.log.Warn("an author is not read", "session", r.session.key(), "error", err)
+	}
+	if found {
+		line.SenderName, line.SenderUsername, line.SenderSaved = known.name, known.username, known.saved
+	}
+}
+
+func visibilityOf(user *tg.User, photo *tg.UserProfilePhoto) pictureVisibility {
+	return pictureVisibility{Personal: photo.Personal, Min: user.Min, Contact: user.Contact, Mutual: user.MutualContact}
+}
+
+// on stamps what a chat's lines say of it on a message.
+func (f facts) on(line *WebhookMessage) {
+	line.ConversationName, line.ConversationMembers = f.name, f.members
+	line.ConversationAdmin, line.ConversationBroadcast = f.admin, f.broadcast
+	line.Muted, line.Archived = f.muted, f.archived
+}
+
+func sentStatus(at time.Time) map[string]any { return map[string]any{"sent": stamp(at)} }
+
+// senderOf is who wrote a message: the account for its own, whatever it wrote it
+// as; the channel or the group for a post, or for one sent as either; the other
+// side of a direct chat, which Telegram leaves out.
+func (r *run) senderOf(out bool, from, peer tg.PeerClass) string {
+	chat := peerAddress(peer)
+	if out || chat == r.session.ownChat() {
+		return r.session.Address
+	}
+	if from != nil {
+		return r.who(from)
+	}
+	return chat
+}
+
+// newMessage takes in a message sent.
+func (r *run) newMessage(ctx context.Context, class tg.MessageClass) error {
+	switch msg := class.(type) {
+	case *tg.Message:
+		return r.content(ctx, msg)
+	case *tg.MessageService:
+		return r.service(ctx, msg)
+	}
+	return nil // messageEmpty: no content
+}
+
+// content takes in something somebody said.
+func (r *run) content(ctx context.Context, msg *tg.Message) error {
+	chat, at := peerAddress(msg.PeerID), unix(msg.Date)
+	if ok, err := r.admits(ctx, lineTraffic, chat, at, msg.ID); !ok || err != nil {
+		return err
+	}
+	line, medium, kept, err := r.convert(ctx, msg)
+	if err != nil {
+		return err
+	}
+	r.message(line, medium...)
+	if r.history {
+		return nil
+	}
+	r.note(messageKey{chat, msg.ID}, kept)
+	r.newest(chat, msg.ID)
+	return r.meets(ctx, line.SenderAddress, chat, msg.ID)
+}
+
+// newest moves the newest message of a chat, once it is written: what a chat too
+// far behind is read back from (catchup.go).
+func (r *run) newest(chat string, id int) {
+	r.then = append(r.then, func() { r.m.newestIn(r.session, chat, id) })
+}
+
+// convert is a message as the wire carries it, the media it names, and what is
+// remembered of it.
+func (r *run) convert(ctx context.Context, msg *tg.Message) (line WebhookMessage, media []StreamMedium, kept indexed, err error) {
+	chat, at := peerAddress(msg.PeerID), unix(msg.Date)
+	f, err := r.factsOf(ctx, chat, at)
+	if err != nil {
+		return line, nil, kept, err
+	}
+	sender := r.senderOf(msg.Out, msg.FromID, msg.PeerID)
+	if err := r.introduce(ctx, chat, msg.ID, sender); err != nil {
+		return line, nil, kept, err
+	}
+	part := r.part(ctx, chat, msg)
+	line = WebhookMessage{
+		ExternalID: r.session.messageID(chat, msg.ID), ConversationAddress: chat,
+		Content: part.content, Status: part.status, Timestamp: stamp(at),
+	}
+	r.author(ctx, &line, sender)
+	if msg.PostAuthor != "" {
+		line.SenderName = msg.PostAuthor
+	}
+	f.on(&line)
+	if sender == r.session.Address && !r.history {
+		if line.Status == nil {
+			line.Status = map[string]any{}
+		}
+		line.Status["sent"] = stamp(at)
+	}
+	r.envelope(ctx, chat, msg, &line.Content)
+	return line, part.media, indexed{at: at, medium: part.medium, played: part.played, choices: part.choices}, nil
+}
+
+// introduce makes sure the bridge knows who wrote a message in an admitted chat:
+// a short update says only their number, so the message is read once to learn it.
+func (r *run) introduce(ctx context.Context, chat string, id int, sender string) error {
+	user, err := strconv.ParseInt(sender, 10, 64)
+	if err != nil || sender == r.session.Address || user < 0 || r.users[user] != nil {
+		return nil
+	}
+	if _, found, err := r.session.peers.get(ctx, sender); found || err != nil {
+		return err
+	}
+	if _, err := r.messageAt(ctx, messageKey{chat, id}); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		r.m.log.Warn("a sender is not named", "session", r.session.key(), "chat", chat, "error", err)
+	}
+	return nil
+}
+
+// errNoMessage is a message Telegram no longer has.
+var errNoMessage = errors.New("Telegram has no such message")
+
+// messageAt reads one message from Telegram, meeting whom it names.
+func (r *run) messageAt(ctx context.Context, at messageKey) (tg.MessageClass, error) {
+	msgs, err := r.m.readMessages(ctx, r.session, at.chat, []int{at.id})
+	if err != nil {
+		return nil, err
+	}
+	r.name(msgs.GetUsers(), msgs.GetChats())
+	for _, msg := range msgs.GetMessages() {
+		switch msg := msg.(type) {
+		case *tg.Message:
+			if msg.ID == at.id {
+				return msg, nil
+			}
+		case *tg.MessageService:
+			if msg.ID == at.id {
+				return msg, nil
+			}
+		}
+	}
+	return nil, errNoMessage
+}
+
+// readMessages reads messages of a chat by their ids, for a consumer or for
+// intake: a short wait is sat out, a long one refused.
+func (m *Manager) readMessages(ctx context.Context, session *Session, chat string, ids []int) (tg.ModifiedMessagesMessages, error) {
+	api, err := session.api()
+	if err != nil {
+		return nil, err
+	}
+	wanted := make([]tg.InputMessageClass, len(ids))
+	for i, id := range ids {
+		wanted[i] = &tg.InputMessageID{ID: id}
+	}
+	var found tg.MessagesMessagesClass
+	if err := m.limited(ctx, session, familyHistory, func(ctx context.Context) error {
+		if !strings.HasPrefix(chat, "-100") {
+			found, err = api.MessagesGetMessages(ctx, wanted)
+			return err
+		}
+		channel, err := session.peers.channel(ctx, chat)
+		if err != nil {
+			return err
+		}
+		found, err = api.ChannelsGetMessages(ctx, &tg.ChannelsGetMessagesRequest{Channel: channel, ID: wanted})
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	msgs, ok := found.AsModified()
+	if !ok {
+		return nil, errNoMessage
+	}
+	return msgs, session.peers.meet(ctx, msgs.GetUsers(), msgs.GetChats())
+}
+
+// envelope puts on a part what a message says around what it says: what it
+// answers and quotes, where it came from, whom it names.
+func (r *run) envelope(ctx context.Context, chat string, msg *tg.Message, content *MessageContent) {
+	if reply, ok := msg.ReplyTo.(*tg.MessageReplyHeader); ok {
+		in := chat
+		if other, elsewhere := reply.GetReplyToPeerID(); elsewhere {
+			in = peerAddress(other)
+		}
+		// a message that only stands in a topic names the topic, and answers nothing
+		if reply.ReplyToMsgID != 0 && (!reply.ForumTopic || reply.ReplyToTopID != 0) {
+			content.ReMessageID = r.session.messageID(in, reply.ReplyToMsgID)
+		}
+		if reply.QuoteText != "" {
+			content.Quote = &Quote{Text: reply.QuoteText, Entities: r.entities(reply.QuoteEntities), Offset: reply.QuoteOffset}
+		}
+	}
+	if fwd, ok := msg.GetFwdFrom(); ok {
+		content.Forwarded = true
+		from := &ForwardedFrom{Name: fwd.FromName, Date: stamp(unix(fwd.Date))}
+		if fwd.FromID != nil {
+			from.Address = r.who(fwd.FromID)
+			if name := r.nameOf(ctx, from.Address); name != "" {
+				from.Name = name
+			}
+		}
+		content.ForwardedFrom = from
+	}
+	if bot, ok := msg.GetViaBotID(); ok {
+		content.ViaBot = userAddress(bot)
+	}
+	content.Mentions = mentions(content.Text, content.Entities)
+	if msg.Mentioned && !msg.Out {
+		named := false
+		for _, one := range content.Mentions {
+			named = named || one.Address == r.session.Address
+		}
+		if !named {
+			content.Mentions = append(content.Mentions, Mention{Address: r.session.Address, Name: r.session.ownName()})
+		}
+	}
+}
+
+// part is what a message says, by itself.
+type part struct {
+	content MessageContent
+	media   []StreamMedium
+	// Why a medium could not be named, nil when nothing is wrong with it.
+	status map[string]any
+	// What the index remembers (index.go).
+	medium  string
+	played  bool
+	choices *InteractiveData
+}
+
+func dataPart(kind string, data any) MessageContent {
+	return MessageContent{Version: "1", Type: "data", Kind: kind, Data: encoded(data)}
+}
+
+// encoded is one of the bridge's own shapes as JSON, which they all encode to.
+func encoded(data any) []byte {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// unsupportedPart is a message the bridge does not read, named by its kind.
+func unsupportedPart(kind string) MessageContent {
+	return dataPart("unsupported", map[string]string{"type": kind})
+}
+
+func reactionPart(emoji, action string) MessageContent {
+	data := map[string]string{"action": action, "name": emoji}
+	if !strings.HasPrefix(emoji, customEmoji) {
+		data["unicode"] = emoji
+	}
+	return dataPart("reaction", data)
+}
+
+// part reads what a message holds.
+func (r *run) part(ctx context.Context, chat string, msg *tg.Message) part {
+	text, entities := msg.Message, r.entities(msg.Entities)
+	if rich, ok := msg.GetRichMessage(); ok && len(rich.Blocks) > 0 {
+		text, entities = r.flatten(rich.Blocks)
+	}
+	p := r.medium(ctx, chat, msg.ID, msg.Media)
+	if p.content.Type == "" {
+		p.content = MessageContent{Version: "1", Type: "text", Kind: "text"}
+	}
+	p.content.Text, p.content.Entities = text, entities
+	p.choices = choicesOf(msg.ReplyMarkup)
+	if p.choices != nil {
+		if p.content.Type == "text" {
+			said := p.content
+			p.content = dataPart("interactive", p.choices)
+			p.content.Text, p.content.Entities = said.Text, said.Entities
+		} else {
+			p.content.Interactive = p.choices
+		}
+	}
+	return p
+}
+
+// medium reads what a message carries beside its text: the zero part when that is
+// nothing, or only the preview of a link the text holds.
+func (r *run) medium(ctx context.Context, chat string, id int, class tg.MessageMediaClass) part {
+	where := mediumSource{Chat: chat, Message: id}
+	switch media := class.(type) {
+	case nil, *tg.MessageMediaEmpty, *tg.MessageMediaWebPage:
+		return part{}
+
+	case *tg.MessageMediaPhoto:
+		if _, once := media.GetTTLSeconds(); once {
+			return part{content: unsupportedPart("viewOnce"), medium: "viewOnce"}
+		}
+		return photoPart(media.Photo, where)
+
+	case *tg.MessageMediaDocument:
+		if _, once := media.GetTTLSeconds(); once {
+			return part{content: unsupportedPart("viewOnce"), medium: "viewOnce"}
+		}
+		return documentPart(media.Document, where)
+
+	case *tg.MessageMediaGeo:
+		if place := placeOf(media.Geo); place != nil {
+			return part{content: dataPart("location", place), medium: "location"}
+		}
+	case *tg.MessageMediaGeoLive:
+		if place := placeOf(media.Geo); place != nil {
+			place.Live, place.Period = true, media.Period
+			return part{content: dataPart("location", place), medium: "live"}
+		}
+	case *tg.MessageMediaVenue:
+		if place := placeOf(media.Geo); place != nil {
+			place.Name, place.Address = media.Title, media.Address
+			return part{content: dataPart("location", place), medium: "location"}
+		}
+
+	case *tg.MessageMediaContact:
+		card := parseVcard(strings.TrimSpace(media.FirstName+" "+media.LastName), media.Vcard)
+		if len(card.Phones) == 0 && media.PhoneNumber != "" {
+			card.Phones = []ContactPhone{{Phone: media.PhoneNumber}}
+		}
+		if card.Name.FirstName == "" && card.Name.LastName == "" {
+			card.Name.FirstName, card.Name.LastName = media.FirstName, media.LastName
+		}
+		if media.UserID != 0 {
+			card.Address = r.person(media.UserID)
+		}
+		return part{content: dataPart("contacts", []ContactData{card}), medium: "contact"}
+
+	case *tg.MessageMediaPoll:
+		poll := PollData{Question: media.Poll.Question.Text, Options: pollOptions(media.Poll), Quiz: media.Poll.Quiz}
+		if !media.Poll.MultipleChoice {
+			poll.SelectableCount = 1
+		}
+		return part{content: dataPart("poll", poll), medium: pollMedium(media.Poll.ID)}
+
+	case *tg.MessageMediaDice:
+		return part{content: dataPart("dice", DiceData{Emoji: media.Emoticon, Value: media.Value}), medium: "dice"}
+
+	case *tg.MessageMediaToDo:
+		content := dataPart("checklist", r.checklist(media))
+		return part{content: content, medium: "checklist:" + hashOf(content.Data)}
+
+	case *tg.MessageMediaInvoice:
+		_, paid := media.GetReceiptMsgID()
+		content := dataPart("invoice", InvoiceData{
+			Title: media.Title, Description: media.Description, Currency: media.Currency, Total: media.TotalAmount, Paid: paid,
+		})
+		return part{content: content, medium: "invoice:" + hashOf(content.Data)}
+
+	case *tg.MessageMediaGame:
+		return part{content: dataPart("game", GameData{
+			Title: media.Game.Title, Description: media.Game.Description, ShortName: media.Game.ShortName,
+		}), medium: "game"}
+
+	case *tg.MessageMediaUnsupported:
+		return part{content: unsupportedPart("unsupported"), medium: "unsupported"}
+	}
+	// giveaway, story, paidMedia, …: Telegram's own word for it
+	kind := strings.TrimPrefix(class.TypeName(), "messageMedia")
+	kind = strings.ToLower(kind[:1]) + kind[1:]
+	return part{content: unsupportedPart(kind), medium: kind}
+}
+
+func hashOf(raw []byte) string {
+	h := fnv.New64a()
+	_, _ = h.Write(raw)
+	return strconv.FormatUint(h.Sum64(), 16)
+}
+
+func pollMedium(id int64) string { return "poll:" + strconv.FormatInt(id, 10) }
+
+func pollOptions(poll tg.Poll) []string {
+	options := make([]string, 0, len(poll.Answers))
+	for _, class := range poll.Answers {
+		if answer, ok := class.(*tg.PollAnswer); ok {
+			options = append(options, answer.Text.Text)
+		}
+	}
+	return options
+}
+
+func placeOf(class tg.GeoPointClass) *LocationData {
+	if point, ok := class.(*tg.GeoPoint); ok {
+		return &LocationData{Latitude: point.Lat, Longitude: point.Long}
+	}
+	return nil
+}
+
+func (r *run) checklist(media *tg.MessageMediaToDo) ChecklistData {
+	done := make(map[int]string, len(media.Completions))
+	for _, tick := range media.Completions {
+		done[tick.ID] = r.who(tick.CompletedBy)
+	}
+	list := ChecklistData{Title: media.Todo.Title.Text, Items: []ChecklistItem{}}
+	for _, item := range media.Todo.List {
+		by, ticked := done[item.ID]
+		list.Items = append(list.Items, ChecklistItem{ID: item.ID, Title: item.Title.Text, Done: ticked, By: by})
+	}
+	return list
+}
+
+// gone is a medium Telegram no longer holds.
+func gone(mime string) part {
+	return part{
+		content: MessageContent{Version: "1", Type: "file", Kind: "media_placeholder", File: &FilePayload{MimeType: mime}},
+		status:  map[string]any{"error": "Telegram no longer has this medium"},
+		medium:  "gone",
+	}
+}
+
+func filePart(kind string, file FilePayload, source mediumSource, medium string) part {
+	held := StreamMedium{ID: randomID(), MimeType: file.MimeType, Name: file.Name, Size: file.Size, Source: source}
+	file.URI = held.uri()
+	return part{
+		content: MessageContent{Version: "1", Type: "file", Kind: kind, File: &file},
+		media:   []StreamMedium{held}, medium: medium,
+	}
+}
+
+func photoPart(class tg.PhotoClass, where mediumSource) part {
+	photo, ok := class.(*tg.Photo)
+	if !ok {
+		return gone("image/jpeg")
+	}
+	size, bytes := largest(photo.Sizes)
+	if size == "" {
+		return gone("image/jpeg")
+	}
+	where.Kind, where.ID, where.AccessHash = "photo", photo.ID, photo.AccessHash
+	where.FileReference, where.DC, where.Size = photo.FileReference, photo.DCID, size
+	return filePart("image", FilePayload{MimeType: "image/jpeg", Size: int64(bytes)}, where, "photo:"+strconv.FormatInt(photo.ID, 10))
+}
+
+// largest is a photo's largest size, by its bytes: the one a progressive JPEG has
+// once whole, and never a thumbnail that came inside the update.
+func largest(sizes []tg.PhotoSizeClass) (kind string, bytes int) {
+	for _, class := range sizes {
+		switch size := class.(type) {
+		case *tg.PhotoSize:
+			if size.Size > bytes {
+				kind, bytes = size.Type, size.Size
+			}
+		case *tg.PhotoSizeProgressive:
+			if n := len(size.Sizes); n > 0 && size.Sizes[n-1] > bytes {
+				kind, bytes = size.Type, size.Sizes[n-1]
+			}
+		}
+	}
+	return kind, bytes
+}
+
+func documentPart(class tg.DocumentClass, where mediumSource) part {
+	document, ok := class.(*tg.Document)
+	if !ok {
+		return gone("application/octet-stream")
+	}
+	where.Kind, where.ID, where.AccessHash = "document", document.ID, document.AccessHash
+	where.FileReference, where.DC = document.FileReference, document.DCID
+	file := FilePayload{MimeType: document.MimeType, Size: document.Size}
+	kind, sticker, animated := "document", false, false
+	for _, class := range document.Attributes {
+		switch attribute := class.(type) {
+		case *tg.DocumentAttributeFilename:
+			file.Name = attribute.FileName
+		case *tg.DocumentAttributeAudio:
+			kind, file.Voice = "audio", attribute.Voice
+		case *tg.DocumentAttributeVideo:
+			kind, file.Round = "video", attribute.RoundMessage
+		case *tg.DocumentAttributeAnimated:
+			animated = true
+		case *tg.DocumentAttributeSticker, *tg.DocumentAttributeCustomEmoji:
+			sticker = true
+		}
+	}
+	switch {
+	case sticker:
+		kind, file.Round, file.Voice = "sticker", false, false
+	case animated:
+		kind, file.Animation = "video", true
+	}
+	p := filePart(kind, file, where, "document:"+strconv.FormatInt(document.ID, 10))
+	p.played = file.Voice || file.Round
+	return p
+}
+
+// choicesOf is what a bot's message offers, nil when it offers nothing.
+func choicesOf(class tg.ReplyMarkupClass) *InteractiveData {
+	var choices InteractiveData
+	switch markup := class.(type) {
+	case *tg.ReplyInlineMarkup:
+		choices.Form = "inline_keyboard"
+		for row, buttons := range markup.Rows {
+			for _, button := range buttons.Buttons {
+				title := button.Text
+				link := func(action, url string) {
+					choices.Links = append(choices.Links, InteractiveLink{Title: title, Action: action, URL: url, Row: row})
+				}
+				switch kind := button.Type.(type) {
+				case *tg.InlineButtonTypeCallback:
+					choices.Options = append(choices.Options, InteractiveOption{ID: callbackID(kind.Data), Title: title, Row: row})
+				case *tg.InlineButtonTypeURL:
+					link("", kind.URL)
+				case *tg.InlineButtonTypeURLAuth:
+					link("", kind.URL)
+				case *tg.InlineButtonTypeWebView:
+					link("", kind.URL)
+				case nil:
+				default:
+					link(buttonAction(kind.TypeName(), "inlineButtonType"), "")
+				}
+			}
+		}
+	case *tg.ReplyKeyboardMarkup:
+		choices.Form = "reply_keyboard"
+		for row, buttons := range markup.Rows {
+			for _, button := range buttons.Buttons {
+				switch kind := button.Type.(type) {
+				case nil, *tg.ButtonTypeDefault:
+					choices.Options = append(choices.Options, InteractiveOption{ID: button.Text, Title: button.Text, Row: row})
+				case *tg.ButtonTypeSimpleWebView:
+					choices.Links = append(choices.Links, InteractiveLink{Title: button.Text, URL: kind.URL, Row: row})
+				default:
+					choices.Links = append(choices.Links, InteractiveLink{
+						Title: button.Text, Action: buttonAction(kind.TypeName(), "buttonType"), Row: row,
+					})
+				}
+			}
+		}
+	}
+	if len(choices.Options) == 0 && len(choices.Links) == 0 {
+		return nil
+	}
+	return &choices
+}
+
+// buttonAction is what a button that needs Telegram's own app does, in Telegram's
+// word: `requestPhone`, `switchInline`, `buy`.
+func buttonAction(kind, prefix string) string {
+	kind = strings.TrimPrefix(kind, prefix)
+	return strings.ToLower(kind[:1]) + kind[1:]
+}
+
+// sameChoices is whether two messages offer the same.
+func sameChoices(a, b *InteractiveData) bool {
+	left, _ := json.Marshal(a)
+	right, _ := json.Marshal(b)
+	return string(left) == string(right)
+}
+
+// vcardUnescape reads a vCard text value back: each backslash pair is one
+// character.
+var vcardUnescape = strings.NewReplacer(`\\`, `\`, `\n`, "\n", `\N`, "\n", `\,`, ",", `\;`, ";")
+
+// parseVcard reads the fields a contact part carries out of a vCard: its name, and
+// every phone with its first type. A property may carry a group's prefix
+// (`item1.TEL`, the shape an iPhone gives a labelled line), which names nothing.
+func parseVcard(name, vcard string) ContactData {
+	var contact ContactData
+	contact.Name.FormattedName = name
+	for line := range strings.Lines(vcard) {
+		key, value, found := strings.Cut(strings.TrimRight(line, "\r\n"), ":")
+		if !found {
+			continue
+		}
+		property, params, _ := strings.Cut(key, ";")
+		if _, grouped, ok := strings.Cut(property, "."); ok {
+			property = grouped
+		}
+		switch strings.ToUpper(property) {
+		case "FN":
+			if contact.Name.FormattedName == "" {
+				contact.Name.FormattedName = vcardUnescape.Replace(value)
+			}
+		case "TEL":
+			phone := ContactPhone{Phone: vcardUnescape.Replace(value)}
+			for param := range strings.SplitSeq(params, ";") {
+				if k, v, _ := strings.Cut(param, "="); strings.EqualFold(k, "TYPE") && phone.Type == "" {
+					phone.Type = v
+				}
+			}
+			contact.Phones = append(contact.Phones, phone)
+		}
+	}
+	return contact
+}
+
+// ephemeral takes in what a bot shows the account alone inside a chat, which is no
+// message of the chat's: named, with its words.
+func (r *run) ephemeral(ctx context.Context, msg tg.EphemeralMessage) error {
+	chat, at := peerAddress(msg.PeerID), unix(msg.Date)
+	if ok, err := r.admits(ctx, lineTraffic, chat, at, 0); !ok || err != nil {
+		return err
+	}
+	f, err := r.factsOf(ctx, chat, at)
+	if err != nil {
+		return err
+	}
+	content := unsupportedPart("ephemeral")
+	content.Text, content.Entities = msg.Message, r.entities(msg.Entities)
+	line := WebhookMessage{
+		ExternalID: fmt.Sprintf("tgd.%s.%s.e%d", r.session.Address, chat, msg.ID), ConversationAddress: chat,
+		Content: content, Timestamp: stamp(at),
+	}
+	r.author(ctx, &line, r.senderOf(msg.Out, msg.FromID, msg.PeerID))
+	f.on(&line)
+	r.message(line)
+	return nil
+}

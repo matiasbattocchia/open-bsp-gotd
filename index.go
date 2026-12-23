@@ -1,0 +1,200 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/matiasbattocchia/open-bsp-gotd/mapping"
+)
+
+// The bridge remembers each message it admitted for INDEX_KEPT, by its id and with
+// nothing of what it said: Telegram names what happens to a message later by its id
+// alone, and what an edit moved it does not say at all. So the index says which chat
+// a delete is in when Telegram does not, whether a message is a voice note that was
+// just listened to, whether an edit changed its medium, and what a reply to a bot's
+// buttons presses.
+
+// INDEX_KEPT is how long a message is remembered.
+const INDEX_KEPT = 30 * 24 * time.Hour
+
+// messageKey names a message in a session.
+type messageKey struct {
+	chat string
+	id   int
+}
+
+// indexed is what is remembered of a message.
+type indexed struct {
+	at time.Time
+	// What it carries, "" for text: `photo:<id>`, `document:<id>`, `poll:<id>`, or a
+	// checklist's or an invoice's own state (messages.go).
+	medium string
+	// It is a voice note or a round video, which its hearing answers with played.
+	played bool
+	// What it offers, nil when it offers nothing.
+	choices *InteractiveData
+}
+
+// externalID is a message's id on the wire (CONTRACT.md, Telegram's numbers).
+func externalID(address, chat string, id int) string {
+	return "tgd." + address + "." + chat + "." + strconv.Itoa(id)
+}
+
+func (s *Session) messageID(chat string, id int) string {
+	return externalID(s.Address, chat, id)
+}
+
+// parseMessageID reads a message's external id back. An action's, which has more
+// after the message's (`…/edit/…`), names the message it was done to.
+func (s *Session) parseMessageID(raw string) (messageKey, error) {
+	parts := strings.Split(raw, ".")
+	if len(parts) != 4 || parts[0] != "tgd" || parts[1] != s.Address {
+		return messageKey{}, fmt.Errorf("%q names no message of this session", raw)
+	}
+	digits, _, _ := strings.Cut(parts[3], "/")
+	id, err := strconv.Atoi(digits)
+	if err != nil || id <= 0 {
+		return messageKey{}, fmt.Errorf("%q names no message of this session", raw)
+	}
+	if _, _, err := mapping.ParseChatAddress(parts[2]); err != nil {
+		return messageKey{}, fmt.Errorf("%q names no message of this session", raw)
+	}
+	return messageKey{chat: parts[2], id: id}, nil
+}
+
+// indexed is what is remembered of a message as of this run, nil when it is not.
+func (r *run) indexed(ctx context.Context, at messageKey) (*indexed, error) {
+	for up := r; up != nil; up = up.parent {
+		if message, ok := up.index[at]; ok {
+			return message, nil
+		}
+	}
+	return r.m.store.indexed(ctx, r.session.key().String(), at)
+}
+
+func (r *run) note(at messageKey, message indexed) {
+	if r.index == nil {
+		r.index = make(map[messageKey]*indexed)
+	}
+	r.index[at] = &message
+}
+
+func (s *Store) indexed(ctx context.Context, session string, at messageKey) (*indexed, error) {
+	return scanIndexed(s.DB.QueryRowContext(ctx, `
+		select at, medium, played, choices from bridge_messages where session = $1 and chat = $2 and id = $3`,
+		session, at.chat, at.id))
+}
+
+func scanIndexed(row *sql.Row) (*indexed, error) {
+	var (
+		message indexed
+		at      int64
+		choices string
+	)
+	err := row.Scan(&at, &message.medium, &message.played, &choices)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read a message's index: %w", err)
+	}
+	message.at = fromMillis(at)
+	if choices != "" {
+		if err := json.Unmarshal([]byte(choices), &message.choices); err != nil {
+			return nil, fmt.Errorf("read a message's choices: %w", err)
+		}
+	}
+	return &message, nil
+}
+
+// chatOf is the chat of a message Telegram names by its id alone: one numbered
+// with the account's own, in a direct chat or a basic group. "" when the bridge
+// remembers no such one.
+func (r *run) chatOf(ctx context.Context, id int) (string, error) {
+	for up := r; up != nil; up = up.parent {
+		for at := range up.index {
+			if at.id == id && !strings.HasPrefix(at.chat, "-100") {
+				return at.chat, nil
+			}
+		}
+	}
+	var chat string
+	err := r.m.store.DB.QueryRowContext(ctx, `
+		select chat from bridge_messages where session = $1 and id = $2 and shared order by at desc limit 1`,
+		r.session.key().String(), id).Scan(&chat)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("find the chat of message %d: %w", id, err)
+	}
+	return chat, nil
+}
+
+// holding is the message that carries a medium, a poll's say, by what the index
+// remembers it as.
+func (r *run) holding(ctx context.Context, medium string) (at messageKey, found bool, err error) {
+	for up := r; up != nil; up = up.parent {
+		for at, message := range up.index {
+			if message.medium == medium {
+				return at, true, nil
+			}
+		}
+	}
+	err = r.m.store.DB.QueryRowContext(ctx, `
+		select chat, id from bridge_messages where session = $1 and medium = $2 order by at desc limit 1`,
+		r.session.key().String(), medium).Scan(&at.chat, &at.id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return at, false, nil
+	}
+	if err != nil {
+		return at, false, fmt.Errorf("find the message with %s: %w", medium, err)
+	}
+	return at, true, nil
+}
+
+func writeIndexed(ctx context.Context, db execer, session string, at messageKey, message *indexed) error {
+	choices := ""
+	if message.choices != nil {
+		raw, err := json.Marshal(message.choices)
+		if err != nil {
+			return err
+		}
+		choices = string(raw)
+	}
+	_, err := db.ExecContext(ctx, `
+		insert into bridge_messages (session, chat, id, shared, at, medium, played, choices)
+		values ($1, $2, $3, $4, $5, $6, $7, $8)
+		on conflict (session, chat, id) do update set
+			medium = excluded.medium, played = excluded.played, choices = excluded.choices`,
+		session, at.chat, at.id, !strings.HasPrefix(at.chat, "-100"), millis(message.at), message.medium, message.played, choices)
+	return err
+}
+
+// INDEX_SWEEP is how often messages past INDEX_KEPT are forgotten.
+const INDEX_SWEEP = 6 * time.Hour
+
+// sweepIndex forgets the messages past INDEX_KEPT and the reactions on them, at
+// once and every INDEX_SWEEP, until ctx ends.
+func (m *Manager) sweepIndex(ctx context.Context) {
+	for {
+		before := millis(m.now().Add(-INDEX_KEPT))
+		for _, statement := range []string{
+			`delete from bridge_messages where at < $1`,
+			`delete from bridge_reactions where at < $1`,
+		} {
+			if _, err := m.store.DB.ExecContext(ctx, statement, before); err != nil && ctx.Err() == nil {
+				m.log.Error("forgetting old messages", "error", err)
+			}
+		}
+		if sleep(ctx, INDEX_SWEEP) != nil {
+			return
+		}
+	}
+}

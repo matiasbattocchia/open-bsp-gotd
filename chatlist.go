@@ -1,0 +1,248 @@
+package main
+
+import (
+	"context"
+	"time"
+
+	"github.com/gotd/td/tg"
+)
+
+// The account's chat list is read when its session connects, at most daily and
+// after an absence: it says what no update does of a chat that has been quiet, its
+// marks (muted, archived), its size, the hash a send needs, and the place each
+// `-100` chat's updates stand at, so that what is posted there while the bridge is
+// away is caught up. It becomes no line: it is what the lines after it are told
+// from. Nothing of what the chats hold is read or kept.
+
+const (
+	CHAT_LIST_EVERY = 24 * time.Hour
+	CHAT_LIST_RETRY = 10 * time.Minute
+	CHAT_LIST_PAGE  = 100
+	// CHAT_LIST_ABSENCE is how long a session is away before its list is read again
+	// on its return, whenever it last was.
+	CHAT_LIST_ABSENCE = 10 * time.Minute
+)
+
+// CHAT_LIST_PACE is the wait between two pages.
+var CHAT_LIST_PACE = time.Second
+
+// chatListKey is what the last read is kept under, among the chats' states.
+const chatListKey = "default:list"
+
+// watchChatList reads the chat list whenever it is due, until ctx ends.
+func (m *Manager) watchChatList(ctx context.Context, session *Session) {
+	since := fromMillis(session.connectedFrom.Load())
+	away := !since.IsZero() && m.now().Sub(since) > CHAT_LIST_ABSENCE
+	for {
+		wait := CHAT_LIST_RETRY
+		state, err := m.newRun(session, nil, nil).chatState(ctx, chatListKey)
+		if err == nil {
+			if wait = CHAT_LIST_EVERY - m.now().Sub(fromMillis(state.ReadAt)); wait <= 0 || away {
+				if err = m.readChatList(ctx, session); err == nil {
+					away, wait = false, CHAT_LIST_EVERY
+				} else {
+					wait = CHAT_LIST_RETRY
+				}
+			}
+		}
+		if err != nil && ctx.Err() == nil {
+			m.log.Warn("the chat list is not read: again shortly", "session", session.key(), "error", err)
+		}
+		if sleep(ctx, wait) != nil {
+			return
+		}
+	}
+}
+
+func (m *Manager) readChatList(ctx context.Context, session *Session) error {
+	api, err := session.api()
+	if err != nil {
+		return err
+	}
+	if err := m.readMutes(ctx, session, api); err != nil {
+		return err
+	}
+	folders, err := m.readFolders(ctx, session)
+	if err != nil {
+		return err
+	}
+	if err := m.inTurn(ctx, session, func(r *run) error { return r.foldersAre(ctx, folders) }); err != nil {
+		return err
+	}
+	seen := make(map[string]bool)
+	for _, archive := range []int{0, folderArchive} {
+		if err := m.readChatFolder(ctx, session, api, archive, seen); err != nil {
+			return err
+		}
+	}
+	m.log.Info("the chat list is read", "session", session.key(), "chats", len(seen))
+	return m.inTurn(ctx, session, func(r *run) error {
+		r.change(chatListKey, chatState{ReadAt: millis(m.now())})
+		return nil
+	})
+}
+
+// inTurn runs do on a run of its own and writes it, while nothing else of the
+// session is being taken in.
+func (m *Manager) inTurn(ctx context.Context, session *Session, do func(*run) error) error {
+	session.taking.Lock()
+	defer session.taking.Unlock()
+	r := m.newRun(session, nil, nil)
+	if err := do(r); err != nil {
+		return err
+	}
+	return r.write(ctx, nil)
+}
+
+// readMutes reads whether each kind of chat is muted, for the chats with no
+// setting of their own.
+func (m *Manager) readMutes(ctx context.Context, session *Session, api *tg.Client) error {
+	for key, kind := range map[string]tg.InputNotifyPeerClass{
+		muteDirect: &tg.InputNotifyUsers{}, muteGroups: &tg.InputNotifyChats{}, muteBroadcast: &tg.InputNotifyBroadcasts{},
+	} {
+		var settings *tg.PeerNotifySettings
+		if err := m.patient(ctx, session, familyChats, func(ctx context.Context) (err error) {
+			settings, err = api.AccountGetNotifySettings(ctx, kind)
+			return err
+		}); err != nil {
+			return err
+		}
+		if err := m.inTurn(ctx, session, func(r *run) error {
+			state, err := r.chatState(ctx, key)
+			state.MutedUntil = muteOf(*settings)
+			r.change(key, state)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readChatFolder reads the list's chats, or the archive's, page by page. Telegram
+// goes on from the last chat of a page by its newest message, its date and its
+// chat, a service message's as any other's.
+func (m *Manager) readChatFolder(ctx context.Context, session *Session, api *tg.Client, archive int, seen map[string]bool) error {
+	req := &tg.MessagesGetDialogsRequest{OffsetPeer: &tg.InputPeerEmpty{}, Limit: CHAT_LIST_PAGE}
+	req.SetFolderID(archive)
+	for {
+		var answer tg.MessagesDialogsClass
+		if err := m.patient(ctx, session, familyChats, func(ctx context.Context) (err error) {
+			answer, err = api.MessagesGetDialogs(ctx, req)
+			return err
+		}); err != nil {
+			return err
+		}
+		page, ok := answer.AsModified()
+		if !ok {
+			return nil
+		}
+		if err := session.peers.meet(ctx, page.GetUsers(), page.GetChats()); err != nil {
+			return err
+		}
+		fresh := 0
+		if err := m.inTurn(ctx, session, func(r *run) error {
+			r.name(page.GetUsers(), page.GetChats())
+			for _, class := range page.GetDialogs() {
+				dialog, ok := class.(*tg.Dialog)
+				if !ok || seen[peerAddress(dialog.Peer)] {
+					continue
+				}
+				seen[peerAddress(dialog.Peer)] = true
+				fresh++
+				if err := r.listed(ctx, dialog, archive); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if _, all := answer.(*tg.MessagesDialogs); all || fresh == 0 {
+			return nil
+		}
+		if !nextDialogs(ctx, session, page, req) {
+			return nil
+		}
+		if err := sleep(ctx, CHAT_LIST_PACE); err != nil {
+			return err
+		}
+	}
+}
+
+// nextDialogs moves the read past a page: past its last chat whose newest message
+// came with it.
+func nextDialogs(ctx context.Context, session *Session, page tg.ModifiedMessagesDialogs, req *tg.MessagesGetDialogsRequest) bool {
+	type place struct {
+		peer string
+		id   int
+	}
+	dates := make(map[place]int)
+	for _, class := range page.GetMessages() {
+		switch msg := class.(type) {
+		case *tg.Message:
+			dates[place{peerAddress(msg.PeerID), msg.ID}] = msg.Date
+		case *tg.MessageService:
+			dates[place{peerAddress(msg.PeerID), msg.ID}] = msg.Date
+		}
+	}
+	dialogs := page.GetDialogs()
+	for i := len(dialogs) - 1; i >= 0; i-- {
+		dialog, ok := dialogs[i].(*tg.Dialog)
+		if !ok || dialog.Pinned { // the pinned come first, whatever their date
+			continue
+		}
+		chat := peerAddress(dialog.Peer)
+		date, found := dates[place{chat, dialog.TopMessage}]
+		if !found {
+			continue
+		}
+		peer, err := session.peers.input(ctx, chat)
+		if err != nil {
+			continue
+		}
+		req.OffsetDate, req.OffsetID, req.OffsetPeer = date, dialog.TopMessage, peer
+		return true
+	}
+	return false
+}
+
+// listed takes in what the list says of one chat.
+func (r *run) listed(ctx context.Context, dialog *tg.Dialog, archive int) error {
+	chat := peerAddress(dialog.Peer)
+	state, err := r.hear(ctx, chat)
+	if err != nil {
+		return err
+	}
+	state.Archived, state.MutedUntil = archive == folderArchive, muteOf(dialog.NotifySettings)
+	r.change(chat, state)
+	channel, ok := r.chats[chat].(*tg.Channel)
+	if pts, known := dialog.GetPts(); ok && known {
+		return r.m.follows(ctx, r.session, channel, pts)
+	}
+	return nil
+}
+
+// follows makes the session follow a `-100` chat from pts, unless it does. One the
+// account joined while the session was away has messages since that nobody will
+// tell of: they are read back.
+func (m *Manager) follows(ctx context.Context, session *Session, channel *tg.Channel, pts int) error {
+	if channel.Left || channel.Min {
+		return nil
+	}
+	fresh, err := session.sync.follow(ctx, channel.ID, pts)
+	if err != nil || !fresh {
+		return err
+	}
+	since, joined := fromMillis(session.connectedFrom.Load()), unix(channel.Date)
+	if since.IsZero() || !joined.After(since) {
+		return nil
+	}
+	if err := m.persist(ctx, "read-back", func(ctx context.Context) error {
+		return m.store.saveReadBack(ctx, session.key().String(), readBack{chat: channelAddress(channel.ID), since: joined})
+	}); err != nil {
+		return err
+	}
+	session.owes()
+	return nil
+}

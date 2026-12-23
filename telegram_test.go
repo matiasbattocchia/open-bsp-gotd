@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gotd/td/bin"
+	"github.com/gotd/td/proto"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
@@ -209,13 +210,16 @@ func (f *fakeTelegram) end(key string) {
 	delete(f.signedIn, key)
 }
 
-// push sends the account an update, on the newest connection of a key.
+// push sends the account updates, naming everybody, on the newest connection of a
+// key.
 func (f *fakeTelegram) push(key string, updates ...tg.UpdateClass) {
 	f.t.Helper()
 	f.mu.Lock()
 	session := f.live[key]
 	f.mu.Unlock()
-	if err := f.server.SendUpdates(context.Background(), session, updates...); err != nil {
+	users, chats := everybody()
+	said := &tg.Updates{Updates: updates, Users: users, Chats: chats, Date: int(time.Now().Unix())}
+	if err := f.server.Send(context.Background(), session, proto.MessageFromServer, said); err != nil {
 		f.t.Fatal(err)
 	}
 }
