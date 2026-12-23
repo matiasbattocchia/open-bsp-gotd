@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"strconv"
@@ -33,7 +34,7 @@ const (
 // file, and where the bridge met it, which is what a new reference is asked by
 // once Telegram lets the first expire.
 type mediumSource struct {
-	// document, photo or profile.
+	// document, photo or profile (sourceProfile).
 	Kind string `json:"kind"`
 	// The file, by Telegram's id, the hash that lets this account ask for it, and
 	// its reference, which Telegram lets expire.
@@ -52,6 +53,9 @@ type mediumSource struct {
 	Big  bool   `json:"big,omitempty"`
 }
 
+// sourceProfile is the kind of a person's or a chat's picture.
+const sourceProfile = "profile"
+
 // errGone is a medium Telegram no longer serves.
 var errGone = errors.New("Telegram no longer has this medium")
 
@@ -62,7 +66,7 @@ func (s mediumSource) location(ctx context.Context, session *Session) (tg.InputF
 		return &tg.InputPhotoFileLocation{ID: s.ID, AccessHash: s.AccessHash, FileReference: s.FileReference, ThumbSize: s.Size}, nil
 	case "document":
 		return &tg.InputDocumentFileLocation{ID: s.ID, AccessHash: s.AccessHash, FileReference: s.FileReference}, nil
-	case "profile":
+	case sourceProfile:
 		peer, err := session.peers.input(ctx, s.Peer)
 		if err != nil {
 			return nil, err
@@ -154,6 +158,28 @@ func (d *download) rest(ctx context.Context, part []byte, most int64) ([]byte, e
 		return nil, tooLarge(len(data))
 	}
 	return data, nil
+}
+
+// fileReader reads a download as it comes, for a file too large to hold.
+type fileReader struct {
+	ctx  context.Context
+	d    *download
+	part []byte
+}
+
+func (r *fileReader) Read(into []byte) (int, error) {
+	for len(r.part) == 0 {
+		if r.d.done {
+			return 0, io.EOF
+		}
+		var err error
+		if r.part, err = r.d.next(r.ctx); err != nil {
+			return 0, err
+		}
+	}
+	n := copy(into, r.part)
+	r.part = r.part[n:]
+	return n, nil
 }
 
 // tooLarge is a medium over what the consumer takes, by what is known of its size.

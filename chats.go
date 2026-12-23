@@ -181,7 +181,7 @@ func (m *Manager) sawChat(ctx context.Context, session *Session, s sighting, ver
 	// written with its record, so a restart does not announce it again
 	announced := *rec
 	announced.announcedAt, announced.announcedName, announced.dirty = now, rec.name, false
-	if err := m.stream.Append(ctx, session.key().String(), []streamEntry{entry}, func(ctx context.Context, tx *sql.Tx) error {
+	if err := m.outbox.Append(ctx, session, []streamEntry{entry}, func(ctx context.Context, tx *sql.Tx) error {
 		return writeChat(ctx, tx, session.key().String(), s.chat, &announced)
 	}); err != nil {
 		return fmt.Errorf("announce %s: %w", s.chat, err)

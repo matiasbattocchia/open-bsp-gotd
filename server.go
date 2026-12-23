@@ -279,18 +279,24 @@ func (s *Server) handlePull(w http.ResponseWriter, r *http.Request) {
 	}
 
 	manager := s.manager()
-	if key, _ := parseSessionKey(ref); manager.Get(key) == nil {
+	key, _ := parseSessionKey(ref)
+	if session := manager.Get(key); session == nil || !session.pulls() {
+		// The session does not pull: one that did, ended or paired again to push, is
+		// still read for what it owes, and then the session is what it is now.
 		holds, err := manager.stream.Holds(r.Context(), ref)
-		if err != nil {
+		switch {
+		case err != nil:
 			apiError(w, http.StatusInternalServerError, "", err.Error(), nil)
 			return
-		}
-		if !holds {
+		case holds:
+			wait = 0 // nothing lands in a stream no session feeds: there is nothing to wait for
+		case session != nil:
+			apiError(w, http.StatusConflict, "push_session", "session "+ref+" delivers by push: its traffic is posted, not kept", nil)
+			return
+		default:
 			apiError(w, http.StatusNotFound, "unknown_session", "unknown session "+ref, nil)
 			return
 		}
-		// Nothing lands in a stream no session feeds: there is nothing to wait for.
-		wait = 0
 	}
 
 	items, err := manager.stream.Read(r.Context(), ref, after, limit, wait)

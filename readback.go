@@ -73,7 +73,7 @@ func (m *Manager) readChatBack(ctx context.Context, session *Session, owed readB
 		return err
 	}
 	if !verdict.admits() {
-		return m.stream.Append(ctx, key, nil, settledReadBack(key, owed.chat))
+		return m.outbox.Append(ctx, session, nil, settledReadBack(key, owed.chat))
 	}
 	letGo := func(cause error) error {
 		m.log.Error("a chat cannot be read back", "session", session.key(), "chat", owed.chat, "error", cause)
@@ -82,7 +82,7 @@ func (m *Manager) readChatBack(ctx context.Context, session *Session, owed readB
 		if lost.from.IsZero() {
 			lost.from = lost.to
 		}
-		return m.stream.Say(ctx, session.word("gap", lost.extra(gapTooLong)), settledReadBack(key, owed.chat))
+		return m.outbox.Say(ctx, session, session.word("gap", lost.extra(gapTooLong)), settledReadBack(key, owed.chat))
 	}
 
 	if owed.until == 0 || owed.after == 0 {
@@ -109,7 +109,7 @@ func (m *Manager) readChatBack(ctx context.Context, session *Session, owed readB
 		owed.after = owed.until - READ_BACK_MAX
 		lost := loss{from: owed.since, to: m.now()}
 		lost.chat(owed.chat)
-		if err := m.stream.Say(ctx, session.word("gap", lost.extra(gapTooLong)), movedReadBack(key, owed.chat, owed.after)); err != nil {
+		if err := m.outbox.Say(ctx, session, session.word("gap", lost.extra(gapTooLong)), movedReadBack(key, owed.chat, owed.after)); err != nil {
 			return err
 		}
 	}
@@ -137,7 +137,7 @@ func (m *Manager) readChatBack(ctx context.Context, session *Session, owed readB
 		owed.after = next
 	}
 	m.log.Info("a chat is read back", "session", session.key(), "chat", owed.chat, "through", owed.until)
-	return m.stream.Append(ctx, key, nil, settledReadBack(key, owed.chat))
+	return m.outbox.Append(ctx, session, nil, settledReadBack(key, owed.chat))
 }
 
 // landReadBack writes a page of what was missed, but for what came live meanwhile.

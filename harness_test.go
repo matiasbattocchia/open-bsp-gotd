@@ -156,7 +156,7 @@ func (b *bridge) pass(d time.Duration) {
 // pair gives the bridge a session of the test's account, or of another owner's.
 func (b *bridge) pair(owner string) *Session {
 	b.t.Helper()
-	row := sessionRow{key: sessionKey{owner: owner, address: testAddress}, userID: testUser}
+	row := sessionRow{key: sessionKey{owner: owner, address: testAddress}, userID: testUser, delivery: deliveryPull}
 	if err := b.store.SaveSession(b.ctx, b.store.DB, row); err != nil {
 		b.t.Fatal(err)
 	}
@@ -285,7 +285,7 @@ func (b *bridge) deliver(session *Session, batch WebhookBatch, media ...StreamMe
 	b.t.Helper()
 	entry, err := batchEntry(session.key(), batch, media...)
 	if err == nil {
-		err = b.stream.Append(b.ctx, session.key().String(), []streamEntry{entry})
+		err = b.outbox.Append(b.ctx, session, []streamEntry{entry})
 	}
 	if err != nil {
 		b.t.Fatal(err)

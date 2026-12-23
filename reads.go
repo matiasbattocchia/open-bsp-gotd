@@ -139,7 +139,9 @@ func (s *Server) handlePerson(w http.ResponseWriter, r *http.Request) {
 			if self != nil {
 				session.learnSelf(self)
 			}
-			err = manager.stream.KeepMedia(r.Context(), session.key().String(), media)
+			if profile.Picture = pictureAnswered(session, profile.Picture); profile.Picture != "" {
+				err = manager.stream.KeepMedia(r.Context(), session.key().String(), media)
+			}
 		}
 	} else {
 		profile, err = manager.postProfile(r.Context(), session, address)
@@ -196,7 +198,7 @@ func (s *Server) handlePersonPicture(w http.ResponseWriter, r *http.Request) {
 		peer = session.ownChat()
 	}
 	d := &download{m: manager, session: session, source: mediumSource{
-		Kind: "profile", ID: photo.PhotoID, Peer: peer, Big: size == "large",
+		Kind: sourceProfile, ID: photo.PhotoID, Peer: peer, Big: size == "large",
 	}}
 	d.serve(w, r, 0, MEDIA_MAX, func() {
 		w.Header().Set("Content-Type", "image/jpeg")

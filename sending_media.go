@@ -46,7 +46,7 @@ func (o *sending) file(ctx context.Context) (sent, error) {
 	default:
 		return sent{}, invalid("unsupported file kind %q", kind)
 	}
-	data, err := fetch(ctx, o.mediaURL)
+	data, err := fetch(ctx, o.m.receiverOf(o.session), o.mediaURL)
 	if err != nil {
 		return sent{}, err
 	}
@@ -71,14 +71,28 @@ func (o *sending) file(ctx context.Context) (sent, error) {
 	return done, err
 }
 
-// fetch downloads a dispatch's file.
-func fetch(ctx context.Context, raw string) ([]byte, error) {
+// receiverOf is where a session's items are posted, "" for one that pulls.
+func (m *Manager) receiverOf(session *Session) string {
+	if session.pulls() {
+		return ""
+	}
+	return m.outbox.openbsp.at(session.WebhookURL).Base()
+}
+
+// fetch downloads a dispatch's file. A relative media_url is the receiver's, whose
+// session it is, at base.
+func fetch(ctx context.Context, base, raw string) ([]byte, error) {
 	at, err := url.Parse(raw)
 	if err != nil {
 		return nil, invalid("media_url: %v", err)
 	}
 	if !at.IsAbs() {
-		return nil, invalid("media_url %s is relative, and a session that pulls has no receiver to resolve it against", raw)
+		receiver, err := url.Parse(base)
+		if base == "" || err != nil {
+			return nil, invalid("media_url is relative, and a session that pulls has no receiver to resolve it against")
+		}
+		at = receiver.ResolveReference(at)
+		raw = at.String()
 	}
 	if at.Scheme != "https" && at.Scheme != "http" {
 		return nil, invalid("media_url %s is no http address", raw)

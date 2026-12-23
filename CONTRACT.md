@@ -20,17 +20,23 @@ document holds the bridge's column alone.
 
 ## The wire
 
-- **Pull, in this release.** A session's stream is read with
-  `POST /sessions/{session}/pull` (API.md, Pull): batches and lifecycle words,
-  in the order they happened. Push, posting to OpenBSP's receivers, comes in a
-  later release, and `delivery` says so when it does.
+- **Push or pull**, as the pairing asks (API.md, Delivery): batches and
+  lifecycle words, in the order they happened, posted to the session's receiver
+  or read with `POST /sessions/{session}/pull`. A receiver written for
+  open-bsp-whatsmeow takes this bridge's posts with one word of their paths
+  changed: `/telegram-webhook`, `/telegram-webhook/media` and
+  `/telegram-management/sessions/events`.
 - **A batch** carries `messages`, `statuses`, `contacts`, `rooms`, `edits`,
   `revokes`, `typing` and `chat_seen`; `history: true` and `request` mark a
   history request's batches.
 - **Media are fetched lazily.** A file part's `uri` is `media/<id>`; the bridge
   downloads from Telegram when the consumer asks for it, renews a file
   reference Telegram let expire, and keeps nothing once the item naming it is
-  acknowledged (API.md, Media).
+  acknowledged (API.md, Media). A push session's receiver has nobody to ask, and
+  one written for open-bsp-whatsmeow expects every file it is named in hand: the
+  bridge reads each from Telegram as it posts the item that names it, its bytes
+  kept only while the receiver cannot take them, and one over 50 MB held nowhere:
+  it crosses as it is read, once.
 - Every batch carries `session`, `<address>@<owner>`, and every word `session`,
   `owner`, `organization_id` and `address`.
 
@@ -312,7 +318,7 @@ and a chat's line its `members`, `admin` and `broadcast`.
 | `banned` | `USER_DEACTIVATED_BAN` |
 | `restricted` | Telegram froze the account (`FROZEN_METHOD_INVALID`, or the freeze its configuration names on connect): reads work, and a send answers `501` (`dispatch.sends`, false on the session). `connected` says it is over |
 | `profile` | the account's own, in a person's profile's shape: on its first connect in a process, daily since, and when `updateUser` names the account |
-| `gap` | `window` and `intake`, as API.md; `too_long` when Telegram's catch-up was cut short: `differenceTooLong` (any chat), or a `-100` chat too far behind that the bridge could not read back |
+| `gap` | `window`, `refused` and `intake`, as API.md; `too_long` when Telegram's catch-up was cut short: `differenceTooLong` (any chat), or a `-100` chat too far behind that the bridge could not read back |
 | `history_done` | API.md |
 | `temporary_ban`, `replaced`, `client_outdated` | never: WhatsApp's words |
 
@@ -462,7 +468,7 @@ a cell says what is Telegram's own.
 | … `audio` | a voice note when it is Opus in an Ogg file, its length read from it, whatever its name says; else a song |
 | … `video` | a video, its shape and length read from an MP4's headers; `round`, `animation` |
 | … `sticker`, `document` | a sticker, a file. Up to 100 MB each |
-| `media_url` | absolute: a session that pulls has no receiver to resolve a relative one against |
+| `media_url` | absolute, or relative to a push session's receiver. A session that pulls has none to resolve one against |
 | `location` | a point, or a venue when it has a name or an address |
 | `contacts` | a card. Telegram's holds one person, so a dispatch carries one: two are `422 invalid` |
 | `reaction` | the account's emoji, in the place of whatever it had on the message, as on WhatsApp; Telegram lets a person hold several, and only its own app adds a second. `removed` takes back the one named, or all of them. `name: "custom:<id>"` sends a custom emoji, where the account may |
@@ -487,7 +493,7 @@ a cell says what is Telegram's own.
 
 | Key | Telegram | Why |
 |---|---|---|
-| `delivery` | `pull` | Nothing needs push on Telegram yet |
+| `delivery` | `push`, `pull` | as on WhatsApp |
 | `pairing` | `qr`, `phone`; steps `code`, `password` | Telegram's login sends a code back, then an optional password |
 | `window` | 12 hours by default, 168 at most | the operator's `WINDOW_HOURS`, `WINDOW_MAX_HOURS` |
 | `filter.watch_only` | `broadcast`, `min_members` | a channel is known by its flag; a group's size rides its update |

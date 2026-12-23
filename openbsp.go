@@ -1,6 +1,19 @@
 package main
 
-import "encoding/json"
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/textproto"
+	"strconv"
+	"strings"
+	"time"
+)
 
 // The shapes the bridge delivers (CONTRACT.md): OpenBSP's connector webhook's,
 // as open-bsp-whatsmeow posts them, plus what Telegram says and WhatsApp does
@@ -439,7 +452,13 @@ type FilePayload struct {
 // SessionEvent is a lifecycle word (API.md, Lifecycle words), a stream item of
 // type "event". It names its session as a batch does, by the owner and the
 // address too, and by contract 1's name for the owner.
+//
+// ID is the word's own, the same however often it is delivered, and Timestamp when it
+// was said: a word carries nothing else to tell it from another alike, or an old one
+// from a new.
 type SessionEvent struct {
+	ID             string `json:"id"`
+	Timestamp      string `json:"timestamp"`
 	Event          string `json:"event"`
 	Session        string `json:"session"`
 	Owner          string `json:"owner"`
@@ -448,4 +467,211 @@ type SessionEvent struct {
 	// Empty for a shared account; set for a member's personal one.
 	AgentID string         `json:"agent_id,omitempty"`
 	Extra   map[string]any `json:"extra,omitempty"`
+}
+
+// OpenBSP is the HTTP client push sessions post through, to the receiver's two
+// functions: telegram-webhook (traffic and its media) and telegram-management
+// (lifecycle words). They are open-bsp-whatsmeow's `whatsapp-web-webhook` and
+// `whatsapp-web-management` with this platform's name in the place of that one's: a
+// receiver written for that bridge takes this one's posts with nothing else changed.
+//
+// The receiver is per session: each posts to the base its pairing named
+// (webhook_url), and OPENBSP_URL is what one that named none falls back to. at
+// derives the client a session posts through.
+type OpenBSP struct {
+	baseURL string
+	token   string
+	http    *http.Client
+	// Media are sized in megabytes where the posts above are in kilobytes, so they
+	// have a deadline by their size instead of one flat timeout to suit both.
+	mediaHTTP *http.Client
+}
+
+// Where an item is posted, by what it is, a batch or a word, and where the media it
+// names are.
+const (
+	webhookPath       = "/telegram-webhook"
+	mediaPath         = webhookPath + "/media"
+	sessionEventsPath = "/telegram-management/sessions/events"
+)
+
+func NewOpenBSP(cfg *Config) *OpenBSP {
+	return &OpenBSP{
+		baseURL:   cfg.OpenBSPURL,
+		token:     cfg.BridgeToken,
+		http:      &http.Client{Timeout: 30 * time.Second, CheckRedirect: followNone},
+		mediaHTTP: &http.Client{CheckRedirect: followNone},
+	}
+}
+
+// followNone makes a redirect the receiver's answer, and no success: followed, most
+// are asked again with a GET, whose 200 says nothing of what was posted, and any would
+// carry the token to an address nobody named.
+func followNone(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+// at is the client a session posts through: this one, or a copy aimed at base when
+// its pairing named a receiver. The token and the connections are shared.
+func (o *OpenBSP) at(base string) *OpenBSP {
+	if base == "" {
+		return o
+	}
+	aimed := *o
+	aimed.baseURL = base
+	return &aimed
+}
+
+// Base is where this client posts, which a relative media_url resolves against: the
+// consumer that sent it is the one posted to.
+func (o *OpenBSP) Base() string {
+	return o.baseURL
+}
+
+// transferTimeout is how long a medium of size bytes is given to cross, from Telegram
+// or to its receiver: the floor covers a receiver's cold start, the ceiling bounds
+// what one medium holds up of its session's items.
+func transferTimeout(size int64) time.Duration {
+	const (
+		floor   = 30 * time.Second
+		perMB   = 10 * time.Second
+		ceiling = 5 * time.Minute
+	)
+	return min(floor+time.Duration(size/(1000*1000))*perMB, ceiling)
+}
+
+// ResponseError is a receiver that answered, and not with a success: Status is what
+// tells a refusal from what may clear (deliveryVerdict), RetryAfter how long it asks to
+// be left alone, 0 when it does not say. Reason is what it said of a medium, which ends
+// up in the message's status.errors.
+type ResponseError struct {
+	Path       string
+	Status     int
+	Reason     string
+	RetryAfter time.Duration
+}
+
+// RETRY_AFTER_MAX is the longest a receiver's Retry-After is taken for: what is owed is
+// tried, and let go past its window, at least this often.
+const RETRY_AFTER_MAX = time.Hour
+
+// answered reads a receiver's answer that is no success.
+func answered(path string, resp *http.Response) *ResponseError {
+	e := &ResponseError{Path: path, Status: resp.StatusCode}
+	raw := resp.Header.Get("Retry-After")
+	if seconds, err := strconv.Atoi(raw); err == nil {
+		e.RetryAfter = time.Duration(seconds) * time.Second
+	} else if at, err := http.ParseTime(raw); err == nil {
+		e.RetryAfter = time.Until(at)
+	}
+	e.RetryAfter = min(max(e.RetryAfter, 0), RETRY_AFTER_MAX)
+	return e
+}
+
+func (e *ResponseError) Error() string {
+	if e.Path == mediaPath {
+		return fmt.Sprintf("media upload responded %d: %s", e.Status, e.Reason)
+	}
+	return fmt.Sprintf("openbsp %s responded %d", e.Path, e.Status)
+}
+
+func (o *OpenBSP) post(ctx context.Context, client *http.Client, path, contentType string, body io.Reader, size int64) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(o.baseURL, "/")+path, body)
+	if err != nil {
+		return nil, err
+	}
+	req.ContentLength = size
+	req.Header.Set("Authorization", "Bearer "+o.token)
+	req.Header.Set("Content-Type", contentType)
+	return client.Do(req)
+}
+
+func (o *OpenBSP) postJSON(ctx context.Context, path string, payload []byte) error {
+	resp, err := o.post(ctx, o.http, path, "application/json", bytes.NewReader(payload), int64(len(payload)))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return answered(path, resp)
+	}
+	return nil
+}
+
+// quoteEscaper escapes a filename for a Content-Disposition, as multipart's own
+// CreateFormFile does.
+var quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, "\\\"", "\r", "%0D", "\n", "%0A")
+
+// Medium is a file on its way to a push session's receiver, Size bytes of Body: a
+// message's, or a profile's picture. Session is whose it is, by its key and its number.
+// Folder is the receiver's, pictureFolder or none: a profile holds its picture, where a
+// message holds its media, and the receiver keeps each while its holder does.
+type Medium struct {
+	Session  string
+	Folder   string
+	Name     string
+	MimeType string
+	Body     io.Reader
+	Size     int64
+}
+
+const pictureFolder = "pictures"
+
+// Upload hands a medium to the receiver's /media and answers the uri it is named by
+// from then on, in a file part or a profile. The part carries the medium's own type,
+// so the receiver names the bytes as what they are.
+func (o *OpenBSP) Upload(ctx context.Context, medium Medium) (string, error) {
+	address, _, _ := strings.Cut(medium.Session, "@")
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	filename, mimeType := medium.Name, medium.MimeType
+	if filename == "" {
+		filename = "file"
+	}
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
+	header := make(textproto.MIMEHeader)
+	header.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, quoteEscaper.Replace(filename)))
+	header.Set("Content-Type", mimeType)
+	_, err := form.CreatePart(header)
+	before := body.Len() // the file goes here, as it is read
+	for _, field := range [][2]string{
+		{"name", medium.Name}, {"organization_address", address}, {"session", medium.Session}, {"folder", medium.Folder},
+	} {
+		if err == nil && field[1] != "" {
+			err = form.WriteField(field[0], field[1])
+		}
+	}
+	if err == nil {
+		err = form.Close()
+	}
+	if err != nil {
+		return "", err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, transferTimeout(medium.Size))
+	defer cancel()
+	whole := io.MultiReader(bytes.NewReader(body.Bytes()[:before]), medium.Body, bytes.NewReader(body.Bytes()[before:]))
+	resp, err := o.post(ctx, o.mediaHTTP, mediaPath, form.FormDataContentType(), whole, int64(body.Len())+medium.Size)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		reason, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+		refused := answered(mediaPath, resp)
+		refused.Reason = strings.TrimSpace(string(reason))
+		return "", refused
+	}
+	var result struct {
+		URI string `json:"uri"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return "", fmt.Errorf("media upload answered no uri: %w", err)
+	}
+	if result.URI == "" {
+		return "", errors.New("media upload answered no uri")
+	}
+	return result.URI, nil
 }

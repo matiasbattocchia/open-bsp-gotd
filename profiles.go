@@ -311,13 +311,29 @@ func (m *Manager) postProfile(ctx context.Context, session *Session, who string)
 	r := m.newRun(session, nil, nil)
 	r.contact(WebhookContact{Address: who, Extra: map[string]any{"profile": profile}}, media...)
 	r.writes = append(r.writes, func(ctx context.Context, tx *sql.Tx) error {
-		return saveProfileRead(ctx, tx, session.key().String(), who, m.now(), profile.PictureID)
+		return saveProfileRead(ctx, tx, session.key().String(), who, m.now(), profile)
 	})
-	return profile, r.write(ctx, nil)
+	if err := r.write(ctx, nil); err != nil {
+		return profile, err
+	}
+	profile.Picture = pictureAnswered(session, profile.Picture)
+	return profile, nil
+}
+
+// pictureAnswered is a picture as a read answers it to the consumer that asked. One a
+// push session's receiver has yet to be handed has no uri it could open, and is answered
+// as none: the profile that is posted brings it.
+func pictureAnswered(session *Session, picture string) string {
+	if !session.pulls() && isKept(picture) {
+		return ""
+	}
+	return picture
 }
 
 // readProfile asks Telegram for a person's profile, the account's own when who is
-// its number. A picture is named, and fetched when it is asked for.
+// its number. A picture is named, and fetched when it is asked for; one a push
+// session's receiver has already is named as the receiver does, and not handed over
+// again while Telegram shows the same.
 func (m *Manager) readProfile(ctx context.Context, session *Session, who string) (ProfileData, *tg.User, []StreamMedium, error) {
 	var profile ProfileData
 	api, err := session.api()
@@ -358,8 +374,20 @@ func (m *Manager) readProfile(ctx context.Context, session *Session, who string)
 	}
 	seen := visibilityOf(user, photo)
 	profile.PictureID, profile.Visibility = strconv.FormatInt(photo.PhotoID, 10), &seen
+	if !session.pulls() {
+		person := who
+		if who == session.ownChat() {
+			person = session.Address
+		}
+		if uri, err := m.store.pictureHeld(ctx, session.key().String(), person, profile.PictureID); err != nil {
+			return profile, nil, nil, err
+		} else if uri != "" {
+			profile.Picture = uri
+			return profile, user, nil, nil
+		}
+	}
 	picture := StreamMedium{ID: randomID(), MimeType: "image/jpeg", Name: who + ".jpg", Source: mediumSource{
-		Kind: "profile", ID: photo.PhotoID, DC: photo.DCID, Peer: who,
+		Kind: sourceProfile, ID: photo.PhotoID, DC: photo.DCID, Peer: who,
 	}}
 	profile.Picture = picture.uri()
 	return profile, user, []StreamMedium{picture}, nil
@@ -404,6 +432,9 @@ func (m *Manager) postOwnProfile(ctx context.Context, session *Session) error {
 	}
 	r := m.newRun(session, nil, nil)
 	r.say(session.word("profile", map[string]any{"profile": profile}), media...)
+	r.writes = append(r.writes, func(ctx context.Context, tx *sql.Tx) error {
+		return saveProfileRead(ctx, tx, session.key().String(), session.Address, m.now(), profile)
+	})
 	if err := r.write(ctx, nil); err != nil {
 		return err
 	}
@@ -425,10 +456,25 @@ func (s *Store) profileRead(ctx context.Context, session, person string) (read b
 	return true, picture, nil
 }
 
-func saveProfileRead(ctx context.Context, db execer, session, person string, at time.Time, picture string) error {
+// pictureHeld is the uri a push session's receiver gave a person's picture, "" when it
+// was not handed the one Telegram shows now.
+func (s *Store) pictureHeld(ctx context.Context, session, person, picture string) (uri string, err error) {
+	err = s.DB.QueryRowContext(ctx, `
+		select picture from bridge_profiles where session = $1 and person = $2 and picture_id = $3`,
+		session, person, picture).Scan(&uri)
+	if errors.Is(err, sql.ErrNoRows) || isKept(uri) {
+		return "", nil
+	}
+	return uri, err
+}
+
+// saveProfileRead notes a person's profile as read, with the picture it named: a push
+// session's is told the receiver's uri once it has it (Outbox.settle).
+func saveProfileRead(ctx context.Context, db execer, session, person string, at time.Time, profile ProfileData) error {
 	_, err := db.ExecContext(ctx, `
-		insert into bridge_profiles (session, person, read_at, picture_id) values ($1, $2, $3, $4)
-		on conflict (session, person) do update set read_at = excluded.read_at, picture_id = excluded.picture_id`,
-		session, person, millis(at), picture)
+		insert into bridge_profiles (session, person, read_at, picture_id, picture) values ($1, $2, $3, $4, $5)
+		on conflict (session, person) do update set
+			read_at = excluded.read_at, picture_id = excluded.picture_id, picture = excluded.picture`,
+		session, person, millis(at), profile.PictureID, profile.Picture)
 	return err
 }

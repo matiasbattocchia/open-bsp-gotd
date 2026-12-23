@@ -137,16 +137,6 @@ func TestCapabilitiesAreAPIMdsTelegramDeclaration(t *testing.T) {
 	}
 }
 
-// A capability the bridge does not declare answers 501 in JSON, naming it: a session
-// posted to, which this bridge does for nobody yet.
-func TestWhatIsNotDeclaredNamesItsCapability(t *testing.T) {
-	b := newBridge(t)
-	resp, data := b.request(http.MethodPost, "/sessions", `{"owner":"acme","delivery":"push","webhook_url":"https://example.com"}`)
-	if r := refusalOf(t, resp, data); resp.StatusCode != http.StatusNotImplemented || r.Code != "unsupported" || r.Capability != "delivery" {
-		t.Errorf("a push session: %d %s", resp.StatusCode, data)
-	}
-}
-
 // A request naming a major the bridge does not serve, contract 1 included, is
 // refused before anything reads it, saying which it serves; any minor of
 // contract 2 is served. Every answer says the contract served.

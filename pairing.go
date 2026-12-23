@@ -71,6 +71,8 @@ type PairingAsk struct {
 	Phone       string
 	WindowHours int
 	Filter      *filterRule
+	// How the session's items travel, and where to, for one that is posted to.
+	Delivery, WebhookURL string
 }
 
 // PairingCode is how a code was sent: what kind of message carries it, what kind a
@@ -586,8 +588,13 @@ const UNLINK_WAIT = 30 * time.Second
 // in Telegram's updates; its authorization is logged out once the new one is kept.
 // Another owner's session of the number is another session, and is not touched.
 //
-// The keys, the row and the word that says the session is connected are written at
-// once: a bridge that stops here has the session whole or has nothing of it.
+// A consumer the new pairing does not reach, by another delivery or at another
+// receiver, hears logged_out, cause "replaced", since nothing more of the session
+// reaches it. What it was still owed stays its own: the stream is read on, and the
+// outbox's rows go to the receiver they were written for.
+//
+// The keys, the row and the words are written at once: a bridge that stops here has
+// the session whole or has nothing of it.
 func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, self *tg.User, keys []byte) error {
 	address := digits(self.Phone)
 	if address == "" {
@@ -596,6 +603,7 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 	row := sessionRow{
 		key: sessionKey{owner: pending.ask.Owner, address: address}, agentID: pending.ask.AgentID,
 		userID: self.ID, device: hex.EncodeToString(homeKey(ctx, keys).id), windowHours: pending.ask.WindowHours,
+		delivery: pending.ask.Delivery, webhookURL: pending.ask.WebhookURL,
 	}
 
 	m.pairing.Lock() // one at a time, so two pairings of a number take each other's place in order
@@ -625,14 +633,24 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 	session.learnSelf(self)
 	m.pairedRule(ctx, session, pending.ask.Filter, old != nil)
 	session.link.noteSaid(wordConnected)
-	word := session.word(wordConnected, map[string]any{"device": row.device})
+	says := []owed{}
+	another := old != nil && !old.sameConsumer(session)
+	if another {
+		says = append(says, m.words(old, old.word("logged_out", map[string]any{"cause": "replaced"})))
+	}
+	says = append(says, m.words(session, session.word(wordConnected, map[string]any{"device": row.device})))
 	kind, sealed, err := "", []byte(nil), error(nil)
 	if err = m.persist(ctx, "seal of a pairing's keys", func(ctx context.Context) error {
 		kind, sealed, err = m.store.seal(ctx, keys, sealAAD(row.key.owner, row.key.address))
 		return err
 	}); err == nil {
 		err = m.persist(ctx, "paired session", func(ctx context.Context) error {
-			return m.stream.Say(ctx, word, func(ctx context.Context, tx *sql.Tx) error {
+			return m.outbox.keep(ctx, row.key.String(), says, func(ctx context.Context, tx *sql.Tx) error {
+				if another { // it was told of nobody yet, and holds none of the pictures kept for the other
+					if _, err := tx.ExecContext(ctx, `delete from bridge_profiles where session = $1`, row.key.String()); err != nil {
+						return err
+					}
+				}
 				return errors.Join(
 					m.store.writeAuth(ctx, tx, row.key.String(), kind, sealed),
 					m.store.SaveSession(ctx, tx, row),
@@ -662,6 +680,17 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 		go m.unlink(row.key, oldKeys)
 	}
 	return nil
+}
+
+// words are lifecycle words as session's consumer is owed them.
+func (m *Manager) words(session *Session, words ...SessionEvent) owed {
+	says := owed{session: session}
+	for _, word := range words {
+		if entry, err := m.stream.wordEntry(word); err == nil { // a word of strings always marshals
+			says.entries = append(says.entries, entry)
+		}
+	}
+	return says
 }
 
 // unlink logs a replaced session's authorization out of Telegram.
@@ -712,9 +741,11 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "", "owner is required", nil)
 		return
 	}
-	if !s.takesSession(w, req.WindowHours, req.Filter, req.Delivery, req.WebhookURL) {
+	var ok bool
+	if ask.Delivery, ok = s.takesSession(w, req.WindowHours, req.Filter, req.Delivery, req.WebhookURL); !ok {
 		return
 	}
+	ask.WebhookURL = req.WebhookURL
 	if ask.Phone == "" && req.PhoneNumber != "" {
 		id := randomID()
 		writeJSON(w, PairingState{Pairing: id, SessionID: id, Status: pairError, Reason: failPhone, Error: "phone_number has no digits"})
@@ -724,32 +755,39 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 }
 
 // takesSession answers whether a session may be made as it is asked, by a pairing or
-// an import: its window, its rule, and how it is read. Refused, it writes why.
-func (s *Server) takesSession(w http.ResponseWriter, window int, filter *filterRule, delivery, webhookURL string) bool {
+// an import, and how its items travel: its window, its rule, and its consumer, which is
+// posted to unless it asks to read. Refused, it writes why.
+func (s *Server) takesSession(w http.ResponseWriter, window int, filter *filterRule, delivery, webhookURL string) (string, bool) {
 	if err := s.checkWindow(window); err != nil {
 		apiError(w, http.StatusUnprocessableEntity, "invalid", err.Error(), nil)
-		return false
+		return "", false
 	}
 	if filter != nil {
 		if err := filter.compile(); err != nil {
 			apiError(w, http.StatusUnprocessableEntity, "invalid", "filter: "+err.Error(), nil)
-			return false
+			return "", false
 		}
+	}
+	refuse := func(why string) (string, bool) {
+		apiError(w, http.StatusBadRequest, "", why, nil)
+		return "", false
 	}
 	switch delivery {
-	case "", "pull":
-		if webhookURL != "" {
-			apiError(w, http.StatusBadRequest, "", "a session that pulls names no webhook_url: nobody is posted to", nil)
-			return false
+	case "", deliveryPush:
+		if webhookURL == "" && s.cfg.OpenBSPURL == "" {
+			return refuse("webhook_url is required: this bridge has no OPENBSP_URL to fall back to")
 		}
-	case "push":
-		unsupported(w, "delivery", "this bridge posts to no one yet: a session is read with /pull")
-		return false
-	default:
-		apiError(w, http.StatusBadRequest, "", `delivery must be "pull"`, nil)
-		return false
+		if webhookURL != "" && !isReceiver(webhookURL) {
+			return refuse("webhook_url must be an absolute http(s) URL")
+		}
+		return deliveryPush, true
+	case deliveryPull:
+		if webhookURL != "" {
+			return refuse("a session that pulls names no webhook_url: nobody is posted to")
+		}
+		return deliveryPull, true
 	}
-	return true
+	return refuse(`delivery must be "push" or "pull"`)
 }
 
 // handlePendingState answers where a pairing stands.

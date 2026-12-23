@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -18,7 +19,11 @@ type Config struct {
 	//	              embedded SQLite, no server to run. Put it on a persistent
 	//	              volume: it IS the sessions.
 	DatabaseURL string
-	// Shared bearer token every call to the bridge carries.
+	// The receiver of every push session whose pairing names none (OPENBSP_URL), "" for
+	// a bridge whose pairings each name theirs.
+	OpenBSPURL string
+	// Shared bearer token, both ways: every call to the bridge carries it, and the
+	// bridge's posts to a push session's receiver do.
 	BridgeToken string
 	// HTTP listen address: host:port, or unix:<path> for a socket the bridge's
 	// own user alone may open.
@@ -64,6 +69,7 @@ var appHashPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 func ConfigFromEnv() (*Config, error) {
 	cfg := &Config{
 		DatabaseURL:   os.Getenv("DATABASE_URL"),
+		OpenBSPURL:    os.Getenv("OPENBSP_URL"),
 		BridgeToken:   os.Getenv("BRIDGE_TOKEN"),
 		ListenAddr:    os.Getenv("LISTEN_ADDR"),
 		ExitWithStdin: os.Getenv("EXIT_WITH_STDIN") != "",
@@ -78,6 +84,9 @@ func ConfigFromEnv() (*Config, error) {
 	}
 	if cfg.BridgeToken == "" {
 		return nil, fmt.Errorf("BRIDGE_TOKEN is required")
+	}
+	if cfg.OpenBSPURL != "" && !isReceiver(cfg.OpenBSPURL) {
+		return nil, fmt.Errorf("OPENBSP_URL must be an absolute http(s) URL (got %q)", cfg.OpenBSPURL)
 	}
 	var err error
 	if cfg.AppID, cfg.AppHash, err = telegramApp(os.Getenv("TELEGRAM_APP_ID"), os.Getenv("TELEGRAM_APP_HASH")); err != nil {
@@ -106,6 +115,12 @@ func ConfigFromEnv() (*Config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+// isReceiver answers whether a push session's items can be posted under raw.
+func isReceiver(raw string) bool {
+	at, err := url.Parse(raw)
+	return err == nil && (at.Scheme == "http" || at.Scheme == "https") && at.Host != ""
 }
 
 // telegramApp reads TELEGRAM_APP_ID and TELEGRAM_APP_HASH: the application's

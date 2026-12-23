@@ -115,7 +115,7 @@ open-bsp-gotd's, at 2.1:
   "contract": "2.1",
   "platform": "telegram",
   "bridge": "open-bsp-gotd/0.1.0",
-  "delivery": ["pull"],
+  "delivery": ["push", "pull"],
   "pairing": {"methods": ["qr", "phone"], "steps": ["code", "password"]},
   "window": {"default_hours": 12, "max_hours": 168},
   "filter": {"watch_only": ["broadcast", "min_members"]},
@@ -135,7 +135,6 @@ open-bsp-gotd's, at 2.1:
 
 | Key | WhatsApp | Telegram | Why they differ |
 |---|---|---|---|
-| `delivery` | push, pull | pull | Push is the OpenBSP webhook; nothing needs it on Telegram yet |
 | `pairing.steps` | none | `code`, `password` | Telegram's login sends a code back, then an optional password |
 | `chats.list` | `seen`: every group, plus the other chats seen since pairing | `all`: the account's dialogs | WhatsApp keeps no chat list on the server |
 | `chats.join` | none | by invite link or `@handle` | |
@@ -228,7 +227,8 @@ one owner holds the number, and answer `409 ambiguous_session` once two do.
 | `owner` | Required. Contract 1's name for it, `organization_id`, is taken when `owner` is absent. |
 | `agent_id` | Optional, carried on every word: the member a personal session belongs to. |
 | `phone_number` | Pair by phone. Absent: pair by QR. |
-| `delivery` | `push` (default where the bridge has it) or `pull`. A push session names `webhook_url`, or the bridge's default receiver takes it. |
+| `delivery` | `push` (default where the bridge has it) or `pull` ([Delivery](#delivery)). |
+| `webhook_url` | A push session's receiver: the absolute http(s) URL its items are posted under. Absent, the bridge's own (`OPENBSP_URL`); a bridge with none answers `400`. With `pull`, `400`. |
 | `history_since`, `no_history` | What history the pairing asks for, where `history.at_pairing`: from a time (RFC 3339), or none. Neither: the bridge's default. Telegram ignores both; history there is read on demand. |
 | `window_hours` | The session's delivery window ([below](#the-delivery-window)). |
 | `filter` | The first rule ([The filter](#the-filter)). It applies from the pairing's first event, its history included. Absent: everything passes. |
@@ -359,17 +359,58 @@ with their items.
 
 ### Push
 
-Where `delivery` has `push`, a session's batches are posted to its receiver
-(`POST <receiver>/whatsapp-web-webhook` on open-bsp-whatsmeow, the OpenBSP
-shape), its media before them, and its words to
-`<receiver>/whatsapp-web-management/sessions/events`. A batch is written to an
-outbox first, and posted oldest first per session; one waiting out a retry lets
-younger ones by. An outage (no answer, `408`, `429`, `502`, `503`, `504`) is
-retried until the window ends, a `500` for 5 minutes; any other answer is the
-receiver's final one. `gap` and `history_done` ride the outbox in their place
-among the batches; the other words are posted once, as they happen. Everything
-else in this document holds for push the same as for pull, `chat_seen` and
-`gap` included.
+Where `delivery` has `push`, what a session's stream would hold is posted to its
+receiver instead, one item a post, with `Authorization: Bearer <token>`, the
+token the bridge's own calls carry:
+
+| Item | Posted, under the receiver's base, to | Body |
+|---|---|---|
+| A batch | `/<platform>-webhook` | JSON, the batch |
+| A medium a batch or a word names | `/<platform>-webhook/media` | a form: `file`, and `organization_address`, `session`, `name`, `folder` (`pictures` for a profile's picture) where there is one; answered `{"uri": "…"}` |
+| A word | `/<platform>-management/sessions/events` | JSON, the word |
+
+`<platform>` is `whatsapp-web` on open-bsp-whatsmeow and `telegram` on
+open-bsp-gotd, and nothing else differs. The base is the pairing's
+`webhook_url`, or the bridge's own (`OPENBSP_URL`).
+
+An item is written to an outbox before anything is posted, so the bridge's
+restart loses none. What the receiver answers decides what becomes of it:
+
+| Answer | |
+|---|---|
+| `2xx` | Delivered. A medium's names a `uri`, by which the item then names it |
+| `400`, `413`, `422` | The receiver refuses what the item says. It is dropped, and a `gap` of cause `refused` says so |
+| Anything else: no answer, any other `4xx`, any `5xx`, any `3xx` | Nothing about the item. It is posted again, after 1 second at first and a minute at most, until the session's window ends, and then a `gap` of cause `window` says it is lost |
+
+- **Redirects are not followed.** A receiver that moved is named by pairing
+  again.
+- **`Retry-After`** on any answer (seconds or a date, an hour at most) is
+  honoured, by everything owed to that receiver.
+- **Twice is possible.** A post that timed out may have been taken, and is
+  posted again as it was. File a message by its `external_id`, and a word by its
+  `id`.
+- **Order.** Items are posted oldest first, one at a time per session. A batch
+  that waits lets younger ones by: each of its lines carries its own time. A
+  word that waits holds back the words behind it, so the last one heard is the
+  last that happened; a pairing's `connected` holds back everything behind it,
+  since it is what makes the account known; a `history_done` waits for its
+  request's batches and for nothing else.
+- **A receiver that refuses a word** (`3xx`, or a `4xx` other than `408` and
+  `429`: no route for words, a token it does not know) is asked again for as long
+  as for any item, but the word holds back what is behind it for 5 minutes only.
+  No answer, `408`, `429` and `5xx` hold it for as long as they last: what is
+  behind would fail as well.
+- **Media come before the item that names them,** and only that item waits for
+  one. A medium the receiver refuses (`400`, `402`, `413`, `415`, `422`), or
+  that the platform cannot hand over, costs its item the file alone, with no
+  `gap`: the message arrives as `media_placeholder`, all else it said kept and
+  the reason in `status.errors`; an edit's `file` has no `uri`; a profile, no
+  picture. So does one the receiver could not take before the window ended. A
+  medium over `media.max_bytes` is tried once.
+
+A push session answers a pull with `409 push_session`. A receiver should answer
+fast and do its work after: a post is given 30 seconds, a medium from 30 seconds
+to 5 minutes by its size.
 
 ### Pull
 
@@ -388,7 +429,7 @@ the session's stream.
 {
   "items": [
     {"cursor": "1842", "type": "batch", "body": {"session": "5491155550100@acme", "organization_address": "5491155550100", "messages": [ … ]}},
-    {"cursor": "1843", "type": "event", "body": {"event": "gap", "session": "5491155550100@acme", "owner": "acme", "organization_id": "acme", "address": "5491155550100", "extra": { … }}}
+    {"cursor": "1843", "type": "event", "body": {"id": "5f0c2b7e91a4d368", "timestamp": "2026-12-14T10:40:33Z", "event": "gap", "session": "5491155550100@acme", "owner": "acme", "organization_id": "acme", "address": "5491155550100", "extra": { … }}}
   ],
   "cursor": "1843",
   "filter_revision": "9f2c41d0"
@@ -541,7 +582,8 @@ When items are lost, the stream says so with a `gap` word, at the place the
 loss is found:
 
 ```json
-{"event": "gap", "session": "5491155550100@acme", "owner": "acme", "organization_id": "acme", "address": "5491155550100",
+{"id": "5f0c2b7e91a4d368", "timestamp": "2026-12-14T10:40:33Z",
+ "event": "gap", "session": "5491155550100@acme", "owner": "acme", "organization_id": "acme", "address": "5491155550100",
  "extra": {"cause": "window", "from": "2026-12-14T09:12:00Z", "to": "2026-12-14T10:40:31Z", "count": 312,
            "chats": ["120363000000000001@g.us", "5491166660200"]}}
 ```
@@ -549,12 +591,13 @@ loss is found:
 | `cause` | Platform | What was lost |
 |---|---|---|
 | `window` | both | Items unread (or undelivered) past the session's window |
+| `refused` | both | An item a push session's receiver refused for what it says ([Push](#push)); `status` is its answer |
 | `intake` | both | Traffic the bridge received and could not write, after its retries |
 | `too_long` | Telegram | The server's catch-up after an outage was cut short |
 
-- `from` and `to` bound the loss: when the lost items were queued (`window`),
-  or when the lost traffic happened (`intake`). `count` is how many items
-  (`window`) or lines (`intake`) were lost, absent when the bridge cannot tell.
+- `from` and `to` bound the loss: when the lost items were queued (`window`,
+  `refused`), or when the lost traffic happened (`intake`). `count` is how many
+  items (`window`, `refused`) or lines (`intake`) were lost, absent when the bridge cannot tell.
   `chats` names the chats it was in, when the bridge knows; absent means any
   chat. At most 100 chats, with `chats_truncated: true` past that.
 - A gap is appended when the loss is found, so it may follow items newer than
@@ -987,8 +1030,9 @@ resolves to `GET /sessions/{session}/media/{id}` with the same bearer.
   expired platform reference is renewed by the bridge. A flood answers `429`.
 - History media: a bridge that cannot fetch them (WhatsApp's are often gone from
   its CDN) sends `media_placeholder`.
-- A push session's media are posted to its receiver before the batch, as in
-  contract 1.
+- A push session's media are posted to its receiver before the item that names
+  them, whatever `media.fetch` says, and named by the `uri` it answers
+  ([Push](#push)).
 
 ## Intake and delivery guarantees
 
@@ -1148,7 +1192,9 @@ not declared, it answers `501`.
 ## Lifecycle words
 
 Each word is a stream item of `type: "event"`, in its place among the batches;
-for push it is posted to the receiver ([Push](#push)).
+for push it is posted to the receiver ([Push](#push)). Besides whose it is, it
+carries `id`, its own and the same however often it is delivered, and
+`timestamp`, when it was said.
 
 | Word | `extra` | WhatsApp | Telegram |
 |---|---|---|---|
@@ -1218,7 +1264,12 @@ into open-bsp-whatsmeow's copy when it serves 2.1:
 8. **What is sealed on Telegram** is gotd's session as a whole, which holds the
    auth key of every data center the account reached, not one key
    ([Sealing](#sealing)). Wording only; nothing changes for WhatsApp.
-9. **`session_sealed`** and `session` in an import's `auth`, and what its
+9. **Push** ([Push](#push)): `id` and `timestamp` on every word, `session` on a
+   medium's form, the `gap` cause `refused`, and what becomes of an item its
+   receiver does not take. At 2.0 any answer but `408`, `429`, `500`, `502`,
+   `503` and `504` drops the item in silence, a `500` after 5 minutes; redirects
+   are followed; and a word or a medium is posted once.
+10. **`session_sealed`** and `session` in an import's `auth`, and what its
    refusals and `start` answer ([Moving a
    session](#moving-a-session-import-start-release)). open-bsp-whatsmeow imports
    nothing.

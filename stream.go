@@ -8,19 +8,18 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
 
-// Stream is how a session reaches its consumer, who accepts no connections and
-// reads instead. Everything the bridge says of a session is kept here, in the
-// order it happened: the batches, the media they name, the lifecycle words. The
-// consumer reads it (POST /sessions/{session}/pull), saying with each read how
-// far it got. What it got to is deleted then and only then, so delivery is at
-// least once, and a restart of either side resumes where the consumer said it
-// was. Lifecycle words share the batches' order, so `logged_out` comes after the
-// last batch before it.
+// Stream is how a pull session reaches its consumer, who accepts no connections and
+// reads instead (a push session's items are the Outbox's to post). Everything the
+// bridge says of a session is kept here, in the order it happened: the batches, the
+// media they name, the lifecycle words. The consumer reads it (POST
+// /sessions/{session}/pull), saying with each read how far it got. What it got to is
+// deleted then and only then, so delivery is at least once, and a restart of either
+// side resumes where the consumer said it was. Lifecycle words share the batches'
+// order, so `logged_out` comes after the last batch before it.
 //
 // What is never read is owed for the session's window and then dropped, with a
 // gap in its place that says so.
@@ -113,18 +112,21 @@ func (s *Stream) landed(session string) <-chan struct{} {
 	return lane.landed
 }
 
-func (s *Stream) wake(lane *streamLane) {
+func (s *Stream) wake(session string) {
+	lane := s.lane(session)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	close(lane.landed)
 	lane.landed = make(chan struct{})
 }
 
-// streamEntry is an item to be written, with the media it names.
+// streamEntry is an item to be written, with the media it names, and the history
+// request it is of, when it is one's.
 type streamEntry struct {
 	kind    string
 	payload []byte
 	media   []StreamMedium
+	request string
 }
 
 // StreamMedium is a medium an item names: what it is, and where its bytes are
@@ -140,27 +142,31 @@ type StreamMedium struct {
 // uri is what the item's file part carries: a URL relative to the one the
 // consumer pulls from, which resolves to GET /sessions/{session}/media/<id>.
 func (m StreamMedium) uri() string {
-	return "media/" + m.ID
+	return keptPrefix + m.ID
 }
 
 // batchEntry is the item a batch becomes, stamped with its session.
 func batchEntry(key sessionKey, batch WebhookBatch, media ...StreamMedium) (streamEntry, error) {
 	batch.Session, batch.OrganizationAddress = key.String(), key.address
 	payload, err := json.Marshal(batch)
-	return streamEntry{kind: itemBatch, payload: payload, media: media}, err
+	return streamEntry{kind: itemBatch, payload: payload, media: media, request: batch.Request}, err
 }
 
-// wordEntry is the item a lifecycle word becomes.
-func wordEntry(word SessionEvent) (streamEntry, error) {
+// wordEntry is the item a lifecycle word becomes, said now.
+func (s *Stream) wordEntry(word SessionEvent) (streamEntry, error) {
+	word.ID, word.Timestamp = randomID(), stamp(s.now())
 	payload, err := json.Marshal(word)
-	return streamEntry{kind: itemEvent, payload: payload}, err
+	entry := streamEntry{kind: itemEvent, payload: payload}
+	if word.Event == "history_done" {
+		entry.request, _ = word.Extra["request"].(string)
+	}
+	return entry, err
 }
 
-// Append adds entries to the stream of session, a session key, in their order,
-// and wakes whoever waits on it. They are written in one transaction with their
-// media and with whatever the callers' own writes add to it, so nothing the
-// bridge remembers of an item is there without the item, or the other way round.
-func (s *Stream) Append(ctx context.Context, session string, entries []streamEntry, with ...func(context.Context, *sql.Tx) error) error {
+// write runs do in a transaction, committed unless it fails, while nothing else is
+// written of what session, a session key, is owed: so items take their places one write
+// after another, on an engine that runs several at once too.
+func (s *Stream) write(ctx context.Context, session string, do func(context.Context, *sql.Tx) error) error {
 	lane := s.lane(session)
 	lane.write.Lock()
 	defer lane.write.Unlock()
@@ -169,23 +175,10 @@ func (s *Stream) Append(ctx context.Context, session string, entries []streamEnt
 		return err
 	}
 	defer tx.Rollback()
-	for _, entry := range entries {
-		if err := s.insertEntry(ctx, tx, session, entry); err != nil {
-			return err
-		}
-	}
-	for _, write := range with {
-		if err := write(ctx, tx); err != nil {
-			return err
-		}
-	}
-	if err := tx.Commit(); err != nil {
+	if err := do(ctx, tx); err != nil {
 		return err
 	}
-	if len(entries) > 0 {
-		s.wake(lane)
-	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Stream) insertEntry(ctx context.Context, tx *sql.Tx, session string, entry streamEntry) error {
@@ -238,15 +231,6 @@ func (s *Stream) KeepMedia(ctx context.Context, session string, media []StreamMe
 		}
 	}
 	return tx.Commit()
-}
-
-// Say keeps a lifecycle word in the stream, in its place among the batches.
-func (s *Stream) Say(ctx context.Context, word SessionEvent, with ...func(context.Context, *sql.Tx) error) error {
-	entry, err := wordEntry(word)
-	if err != nil {
-		return err
-	}
-	return s.Append(ctx, word.Session, []streamEntry{entry}, with...)
 }
 
 // StreamItem is one item as a read answers it: Body is the batch or the word,
@@ -397,11 +381,14 @@ func (s *Stream) SetMediumSource(ctx context.Context, session, id string, source
 }
 
 // owedTerms is how a session's owed items are kept: how long they are owed, the
-// agent its words name, and whether the bridge still holds the session.
+// agent its words name, whether the bridge still holds the session, and where that
+// one's go.
 type owedTerms struct {
-	window  time.Duration
-	agentID string
-	held    bool
+	window     time.Duration
+	agentID    string
+	held       bool
+	delivery   string
+	webhookURL string
 }
 
 // terms reads a session's owedTerms off its row, not off the session in memory:
@@ -412,7 +399,8 @@ func (s *Stream) terms(ctx context.Context, session string) (owedTerms, error) {
 	var hours int
 	terms := owedTerms{window: s.window}
 	err := s.db.QueryRowContext(ctx, `
-		select window_hours, agent_id from bridge_sessions where session = $1`, session).Scan(&hours, &terms.agentID)
+		select window_hours, agent_id, delivery, webhook_url from bridge_sessions where session = $1`, session,
+	).Scan(&hours, &terms.agentID, &terms.delivery, &terms.webhookURL)
 	if errors.Is(err, sql.ErrNoRows) {
 		return terms, nil
 	}
@@ -485,73 +473,55 @@ func (s *Stream) streams(ctx context.Context) ([]string, error) {
 // items that are still there. It holds the session's write, so the gap takes
 // its place after every item written before it.
 func (s *Stream) expire(ctx context.Context, session string, terms owedTerms, cutoff int64) error {
-	lane := s.lane(session)
-	lane.write.Lock()
-	defer lane.write.Unlock()
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	// Every row is read before anything is written: a connection that streams a
-	// result takes no other statement until it is done.
-	rows, err := tx.QueryContext(ctx, `
-		select id, kind, payload, queued_at from bridge_stream
-		where session = $1 and queued_at < $2 order by id`, session, cutoff)
-	if err != nil {
-		return err
-	}
 	var (
 		lost loss
 		last int64
 	)
-	for rows.Next() {
-		var (
-			kind, payload string
-			queuedAt      int64
-		)
-		if err := rows.Scan(&last, &kind, &payload, &queuedAt); err != nil {
-			rows.Close()
-			return err
-		}
-		lost.add(kind, []byte(payload), time.UnixMilli(queuedAt))
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if last == 0 {
-		return nil
-	}
-
-	if _, err := tx.ExecContext(ctx, `
-		delete from bridge_stream where session = $1 and queued_at < $2 and id <= $3`,
-		session, cutoff, last); err != nil {
-		return err
-	}
-	if lost.reported(terms.held) {
-		gap, err := wordEntry(keyWord(session, terms.agentID, "gap", lost.extra(gapWindow)))
+	if err := s.write(ctx, session, func(ctx context.Context, tx *sql.Tx) error {
+		// Every row is read before anything is written: a connection that streams a
+		// result takes no other statement until it is done.
+		rows, err := tx.QueryContext(ctx, `
+			select id, kind, payload, queued_at from bridge_stream
+			where session = $1 and queued_at < $2 order by id`, session, cutoff)
 		if err != nil {
 			return err
 		}
-		if err := s.insertEntry(ctx, tx, session, gap); err != nil {
+		defer rows.Close()
+		for rows.Next() {
+			var (
+				kind, payload string
+				queuedAt      int64
+			)
+			if err := rows.Scan(&last, &kind, &payload, &queuedAt); err != nil {
+				return err
+			}
+			lost.add(kind, []byte(payload), time.UnixMilli(queuedAt))
+		}
+		if err := rows.Err(); err != nil || last == 0 {
 			return err
 		}
-	}
-	if err := tx.Commit(); err != nil {
+		rows.Close()
+
+		if _, err := tx.ExecContext(ctx, `
+			delete from bridge_stream where session = $1 and queued_at < $2 and id <= $3`,
+			session, cutoff, last); err != nil {
+			return err
+		}
+		if !lost.reported(terms.held && terms.delivery == deliveryPull) {
+			return nil
+		}
+		gap, err := s.wordEntry(keyWord(session, terms.agentID, "gap", lost.extra(gapWindow)))
+		if err != nil {
+			return err
+		}
+		return s.insertEntry(ctx, tx, session, gap)
+	}); err != nil || last == 0 {
 		return err
 	}
 	if lost.fresh > 0 {
 		s.log.Error("items went unread past the window: dropped, and said with a gap",
 			"session", session, "items", lost.fresh, "since", lost.from.UTC().Format(time.RFC3339))
 	}
-	s.wake(lane)
+	s.wake(session)
 	return nil
-}
-
-// isMediumID is whether id is one the stream hands out: 16 lowercase hex digits.
-func isMediumID(id string) bool {
-	return len(id) == 16 && strings.Trim(id, "0123456789abcdef") == ""
 }

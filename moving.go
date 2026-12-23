@@ -168,7 +168,7 @@ func (m *Manager) Import(ctx context.Context, ask importRequest) (*Session, erro
 	}
 	row := sessionRow{
 		key: key, agentID: ask.AgentID, userID: data.UserID, device: hex.EncodeToString(data.AuthKeyID), windowHours: ask.WindowHours,
-		stopped: true,
+		stopped: true, delivery: ask.Delivery, webhookURL: ask.WebhookURL,
 	}
 
 	m.pairing.Lock() // a pairing of the number, or another import of it, comes before or after
@@ -292,7 +292,8 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "", "owner is required, and address, the account's number in digits alone", nil)
 		return
 	}
-	if !s.takesSession(w, ask.WindowHours, ask.Filter, ask.Delivery, ask.WebhookURL) {
+	var ok bool
+	if ask.Delivery, ok = s.takesSession(w, ask.WindowHours, ask.Filter, ask.Delivery, ask.WebhookURL); !ok {
 		return
 	}
 	if err := ask.State.check(); err != nil {

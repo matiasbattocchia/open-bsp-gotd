@@ -37,7 +37,7 @@ func (b *bridge) sealed(owner, address string, keys []byte) string {
 // importing is an import of the test's account, with fields of its own.
 func (b *bridge) importing(fields map[string]any) (int, string) {
 	b.t.Helper()
-	body := map[string]any{"owner": testOwner, "address": testAddress}
+	body := map[string]any{"owner": testOwner, "address": testAddress, "delivery": deliveryPull}
 	maps.Copy(body, fields)
 	resp, data := b.request("POST", "/sessions/import", jsonOf(b.t, body))
 	return resp.StatusCode, string(data)
@@ -207,7 +207,7 @@ func TestWhatAnImportRefuses(t *testing.T) {
 		"a window too long":    {map[string]any{"auth": good, "window_hours": 1000}, 422, "invalid"},
 		"a number spelled out": {map[string]any{"auth": good, "address": "+54 9 11 5555-0100"}, 400, "bad_request"},
 		"no owner":             {map[string]any{"auth": good, "owner": ""}, 400, "bad_request"},
-		"a push session":       {map[string]any{"auth": good, "delivery": "push"}, 501, "unsupported"},
+		"a push session":       {map[string]any{"auth": good, "delivery": "push"}, 400, "bad_request"},
 	} {
 		code, body := b.importing(tc.fields)
 		var why refusal

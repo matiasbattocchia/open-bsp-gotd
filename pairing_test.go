@@ -38,7 +38,7 @@ func (b *bridge) step(method, path, body string) (int, PairingState, map[string]
 func (b *bridge) signIn(f *fakeTelegram, owner string) *Session {
 	b.t.Helper()
 	f.takesCode("12345", false)
-	_, state, _ := b.step("POST", "/sessions", `{"owner":"`+owner+`","phone_number":"+54 9 11 5555-0100"}`)
+	_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"`+owner+`","phone_number":"+54 9 11 5555-0100"}`)
 	if state.Status != pairNeedsCode {
 		b.t.Fatalf("the pairing answered %+v", state)
 	}
@@ -59,7 +59,7 @@ func (b *bridge) signIn(f *fakeTelegram, owner string) *Session {
 func TestPairingByPhoneTakesACodeThenAPassword(t *testing.T) {
 	b, f := newWiredBridge(t)
 	f.takesCode("12345", true)
-	status, state, _ := b.step("POST", "/sessions", `{"owner":"acme","agent_id":"ana","phone_number":"+54 9 11 5555-0100"}`)
+	status, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","agent_id":"ana","phone_number":"+54 9 11 5555-0100"}`)
 	if status != http.StatusOK || state.Status != pairNeedsCode || state.Code == nil ||
 		*state.Code != (PairingCode{Type: "app", NextType: "sms", Length: 5, Timeout: 60}) {
 		t.Fatalf("the pairing answered %d %+v", status, state)
@@ -124,12 +124,12 @@ func TestACodeTheBridgeCannotTakeFailsThePairingWithItsReason(t *testing.T) {
 		"flood": func(*tg.AuthSendCodeRequest) (bin.Encoder, error) { return nil, tgerr.New(420, "FLOOD_WAIT_3600") },
 	} {
 		when(f, answer)
-		_, state, _ := b.step("POST", "/sessions", `{"owner":"acme","phone_number":"5491155550100"}`)
+		_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491155550100"}`)
 		if state.Status != pairError || state.Reason != reason || state.Error == "" || (reason == "flood") != (state.RetryAfter == 3600) {
 			t.Errorf("%s: answered %+v", reason, state)
 		}
 	}
-	if _, state, _ := b.step("POST", "/sessions", `{"owner":"acme","phone_number":"none"}`); state.Reason != "phone_invalid" {
+	if _, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"none"}`); state.Reason != "phone_invalid" {
 		t.Errorf("a number with no digits answered %+v", state)
 	}
 	if len(b.Sessions("")) != 0 {
@@ -153,7 +153,7 @@ func TestACodeIsSentAgain(t *testing.T) {
 		}
 		return nil, tgerr.New(406, "SEND_CODE_UNAVAILABLE")
 	})
-	_, state, _ := b.step("POST", "/sessions", `{"owner":"acme","phone_number":"5491155550100"}`)
+	_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491155550100"}`)
 	if state.Status != pairNeedsCode || state.Code.Type != "sms" || state.Code.Length != 0 {
 		t.Fatalf("answered %+v", state)
 	}
@@ -183,7 +183,7 @@ func TestPairingByQRWaitsForTheScan(t *testing.T) {
 		}
 		return &tg.AuthLoginToken{Token: []byte("token"), Expires: int(time.Now().Add(30 * time.Second).Unix())}, nil
 	})
-	_, state, _ := b.step("POST", "/sessions", `{"owner":"acme"}`)
+	_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme"}`)
 	if state.Status != pairPending || state.QRCode != "tg://login?token=dG9rZW4=" {
 		t.Fatalf("answered %+v", state)
 	}
@@ -263,7 +263,7 @@ func TestPairingAgainGoesOnWhereTheSessionWas(t *testing.T) {
 func TestAPairingIsKeptWholeOnceTheStoreTakesIt(t *testing.T) {
 	b, f := newWiredBridge(t)
 	f.takesCode("12345", false)
-	_, state, _ := b.step("POST", "/sessions", `{"owner":"acme","phone_number":"5491155550100"}`)
+	_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491155550100"}`)
 	if _, err := b.store.DB.Exec(`alter table bridge_sessions rename to elsewhere`); err != nil {
 		t.Fatal(err)
 	}

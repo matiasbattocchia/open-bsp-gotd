@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"maps"
+	"testing"
+)
 
 // The bridge stops at start without what every session needs: its store, its
 // bearer, and the operator's Telegram application.
@@ -13,7 +16,7 @@ func TestConfigRequiresStoreTokenAndApplication(t *testing.T) {
 	}
 	set := func(env map[string]string) {
 		for _, name := range []string{"DATABASE_URL", "BRIDGE_TOKEN", "TELEGRAM_APP_ID", "TELEGRAM_APP_HASH",
-			"LISTEN_ADDR", "PORT", "WINDOW_HOURS", "WINDOW_MAX_HOURS", "SEALER", "ALLOW_IMPORT"} {
+			"LISTEN_ADDR", "PORT", "OPENBSP_URL", "WINDOW_HOURS", "WINDOW_MAX_HOURS", "SEALER", "ALLOW_IMPORT"} {
 			t.Setenv(name, env[name])
 		}
 	}
@@ -35,6 +38,14 @@ func TestConfigRequiresStoreTokenAndApplication(t *testing.T) {
 		set(env)
 		if _, err := ConfigFromEnv(); err == nil {
 			t.Errorf("without %s the bridge started", missing)
+		}
+	}
+	for at, ok := range map[string]bool{"https://receiver.example/functions": true, "receiver.example": false, "ftp://receiver.example": false} {
+		env := maps.Clone(full)
+		env["OPENBSP_URL"] = at
+		set(env)
+		if cfg, err := ConfigFromEnv(); (err == nil) != ok || (ok && cfg.OpenBSPURL != at) {
+			t.Errorf("OPENBSP_URL %s: %v", at, err)
 		}
 	}
 }

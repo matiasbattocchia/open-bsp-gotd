@@ -168,13 +168,14 @@ func (r *run) say(word SessionEvent, media ...StreamMedium) {
 
 // entries are the run's items as the stream keeps them: lines of one feed that
 // follow each other in one batch, so the order things happened in is the order
-// they are read in.
+// they are read in. A push session's line that names media is a batch of its own: a
+// batch waits until its receiver has them, and what waits is that line alone.
 func (r *run) entries(mark func(*WebhookBatch)) ([]streamEntry, error) {
 	var entries []streamEntry
 	for i := 0; i < len(r.items); {
 		first := r.items[i]
 		if first.word != nil {
-			entry, err := wordEntry(*first.word)
+			entry, err := r.m.stream.wordEntry(*first.word)
 			if err != nil {
 				return nil, err
 			}
@@ -187,6 +188,9 @@ func (r *run) entries(mark func(*WebhookBatch)) ([]streamEntry, error) {
 			media []StreamMedium
 		)
 		for n := 0; i < len(r.items) && n < BATCH_LINES && r.items[i].word == nil && r.items[i].feed == first.feed; i, n = i+1, n+1 {
+			if n > 0 && !r.session.pulls() && len(media)+len(r.items[i].media) > 0 {
+				break
+			}
 			r.items[i].put(&batch)
 			media = append(media, r.items[i].media...)
 		}
@@ -241,7 +245,7 @@ func (r *run) write(ctx context.Context, mark func(*WebhookBatch)) error {
 		if err != nil {
 			return err
 		}
-		if err := r.m.stream.Append(ctx, r.session.key().String(), entries, r.remember); err != nil {
+		if err := r.m.outbox.Append(ctx, r.session, entries, r.remember); err != nil {
 			return err
 		}
 	}
@@ -363,7 +367,7 @@ func (m *Manager) landRun(ctx context.Context, r *run) error {
 // written and taken back.
 func (m *Manager) takesWrites(ctx context.Context, session *Session) error {
 	undo := errors.New("only asking")
-	err := m.stream.Append(ctx, session.key().String(), []streamEntry{{kind: itemEvent, payload: []byte("{}")}},
+	err := m.outbox.Append(ctx, session, []streamEntry{{kind: itemEvent, payload: []byte("{}")}},
 		func(context.Context, *sql.Tx) error { return undo })
 	if errors.Is(err, undo) {
 		return nil
