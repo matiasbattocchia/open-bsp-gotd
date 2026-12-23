@@ -128,11 +128,12 @@ it. Every call carries `Authorization: Bearer <BRIDGE_TOKEN>`.
 
 ## The mapping package
 
-`github.com/matiasbattocchia/open-bsp-gotd/mapping` is how the bridge turns
-Telegram into contract items, as a Go module of its own: a consumer that holds
-Telegram sessions itself imports it to build the same addresses, items and keys
-as the bridge, without the bridge's dependencies. Today it spells chat
-addresses.
+`github.com/matiasbattocchia/open-bsp-gotd/mapping` is how the bridge names what
+Telegram brings, as a Go module of its own: a consumer that holds Telegram
+sessions itself imports it to build the same addresses and keys as one that
+reads the bridge, without the bridge's dependencies. It spells chat addresses, and
+names a basic group's message the same for every account in the group
+(`GroupMessage.GroupKey`), which Telegram's own number does not.
 
 ## Development
 

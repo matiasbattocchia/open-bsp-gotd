@@ -60,7 +60,8 @@ groups, and per chat in `-100` chats. A message's `external_id` is
 `tgd.<address>.<chat>.<id>`: one per message per session. Two accounts that see
 one message in a `-100` chat agree on its chat and id; in a basic group they
 agree on neither, and a consumer that merges accounts there keys the message
-by what every account sees alike (the [`mapping`](mapping) package). The id
+by what every account sees alike (`GroupMessage.GroupKey` in the
+[`mapping`](mapping) package). The id
 names no sender, unlike WhatsApp's: Telegram needs none to address a message.
 
 **Actions** on a message have no id of their own on Telegram, so the bridge
