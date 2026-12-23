@@ -120,11 +120,15 @@ func init() {
 }
 
 // restart ends the process and starts another on the same store, which holds the
-// sessions it finds; a bridge that dials something resumes them.
-func (b *bridge) restart() {
+// sessions it finds; a bridge that dials something resumes them. meanwhile runs
+// between the two, on a store no client writes.
+func (b *bridge) restart(meanwhile ...func()) {
 	b.t.Helper()
 	b.close()
 	b.open()
+	for _, do := range meanwhile {
+		do()
+	}
 	if b.fake != nil {
 		if err := b.Start(b.ctx); err != nil {
 			b.t.Fatal(err)

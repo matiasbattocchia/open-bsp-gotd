@@ -77,13 +77,14 @@ func TestASessionWhoseKeysDoNotOpenIsLockedUntilTheyDo(t *testing.T) {
 	b, f := newWiredBridge(t)
 	b.signIn(f, "acme")
 	var kept []byte
-	if err := b.store.DB.QueryRow(`select data from bridge_auth`).Scan(&kept); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := b.store.DB.Exec(`update bridge_auth set sealer = 'file'`); err != nil {
-		t.Fatal(err)
-	}
-	b.restart()
+	b.restart(func() { // a client saves its keys as it connects, over what is done to them here
+		if err := b.store.DB.QueryRow(`select data from bridge_auth`).Scan(&kept); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.store.DB.Exec(`update bridge_auth set sealer = 'file'`); err != nil {
+			t.Fatal(err)
+		}
+	})
 	session := b.Get(testKey)
 	eventually(t, "it is locked", func() bool { return session.state() == stateLocked })
 	f.mu.Lock()
@@ -211,7 +212,7 @@ func TestDeletingASessionLogsItOut(t *testing.T) {
 	session := b.signIn(f, "acme")
 	path := "/sessions/" + testKey.String()
 	when(f, func(*tg.AuthLogOutRequest) (bin.Encoder, error) { return nil, tgerr.New(500, "INTERNAL") })
-	if resp, body := b.request("DELETE", path, ""); resp.StatusCode != http.StatusBadGateway || !b.holds(session) {
+	if resp, body := b.request("DELETE", path, ""); resp.StatusCode != http.StatusServiceUnavailable || !b.holds(session) {
 		t.Errorf("a logout Telegram refused answered %d %s", resp.StatusCode, body)
 	}
 	when(f, func(*tg.AuthLogOutRequest) (bin.Encoder, error) { return &tg.AuthLoggedOut{}, nil })

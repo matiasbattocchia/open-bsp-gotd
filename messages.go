@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -96,6 +97,15 @@ func (f facts) on(line *WebhookMessage) {
 
 func sentStatus(at time.Time) map[string]any { return map[string]any{"sent": stamp(at)} }
 
+// with is a line's status with more said of it.
+func with(status, more map[string]any) map[string]any {
+	if status == nil {
+		return more
+	}
+	maps.Copy(status, more)
+	return status
+}
+
 // senderOf is who wrote a message: the account for its own, whatever it wrote it
 // as; the channel or the group for a post, or for one sent as either; the other
 // side of a direct chat, which Telegram leaves out.
@@ -133,10 +143,15 @@ func (r *run) content(ctx context.Context, msg *tg.Message) error {
 	}
 	r.message(line, medium...)
 	if r.history {
-		return nil
+		if err := r.carried(ctx, msg); err != nil || r.request == "" {
+			return err
+		}
+	} else {
+		r.newest(chat, msg.ID)
 	}
-	r.note(messageKey{chat, msg.ID}, kept)
-	r.newest(chat, msg.ID)
+	if r.m.now().Sub(at) < INDEX_KEPT {
+		r.note(messageKey{chat, msg.ID}, kept)
+	}
 	return r.meets(ctx, line.SenderAddress, chat, msg.ID)
 }
 
@@ -168,11 +183,10 @@ func (r *run) convert(ctx context.Context, msg *tg.Message) (line WebhookMessage
 		line.SenderName = msg.PostAuthor
 	}
 	f.on(&line)
-	if sender == r.session.Address && !r.history {
-		if line.Status == nil {
-			line.Status = map[string]any{}
-		}
-		line.Status["sent"] = stamp(at)
+	if r.history {
+		line.Status = with(line.Status, r.pastStatus(sender == r.session.Address, msg.ID, at))
+	} else if sender == r.session.Address {
+		line.Status = with(line.Status, sentStatus(at))
 	}
 	r.envelope(ctx, chat, msg, &line.Content)
 	return line, part.media, indexed{at: at, medium: part.medium, played: part.played, choices: part.choices}, nil

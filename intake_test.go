@@ -115,6 +115,34 @@ func inNews() tg.PeerClass  { return &tg.PeerChannel{ChannelID: news.ID} }
 func withBea() tg.PeerClass { return &tg.PeerUser{UserID: bea.ID} }
 func withMe() tg.PeerClass  { return &tg.PeerUser{UserID: testUser} }
 
+// reactedBy is a message's whole set: each person and the emoji they left.
+func (b *bridge) reactedBy(chat tg.PeerClass, id int, by map[int64][]string) *tg.UpdateMessageReactions {
+	set := tg.MessageReactions{CanSeeList: true}
+	var recent []tg.MessagePeerReaction
+	counts := map[string]int{}
+	for who, emojis := range by {
+		for _, emoji := range emojis {
+			recent = append(recent, tg.MessagePeerReaction{PeerID: &tg.PeerUser{UserID: who}, Date: b.date(), Reaction: &tg.ReactionEmoji{Emoticon: emoji}})
+			counts[emoji]++
+		}
+	}
+	for emoji, n := range counts {
+		set.Results = append(set.Results, tg.ReactionCount{Reaction: &tg.ReactionEmoji{Emoticon: emoji}, Count: n})
+	}
+	set.SetRecentReactions(recent)
+	return &tg.UpdateMessageReactions{Peer: chat, MsgID: id, Reactions: set}
+}
+
+// met has the session know everybody, as one update of anybody's does.
+func (b *bridge) met(session *Session) {
+	b.t.Helper()
+	b.hears(session)
+	users, chats := everybody()
+	if err := session.peers.meet(b.ctx, users, chats); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
 func jsonOf(t *testing.T, of any) string {
 	t.Helper()
 	raw, err := json.Marshal(of)

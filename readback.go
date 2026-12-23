@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/gotd/td/tg"
-	"github.com/gotd/td/tgerr"
 )
 
 // A chat owed a read-back (catchup.go) is read from its own history, oldest first,
@@ -85,12 +84,11 @@ func (m *Manager) readChatBack(ctx context.Context, session *Session, owed readB
 		}
 		return m.stream.Say(ctx, session.word("gap", lost.extra(gapTooLong)), settledReadBack(key, owed.chat))
 	}
-	refused := func(err error) bool { _, ok := tgerr.As(err); return ok }
 
 	if owed.until == 0 || owed.after == 0 {
 		if owed.until == 0 {
 			newest, err := m.newestThere(ctx, session, owed.chat, time.Time{})
-			if refused(err) {
+			if refusedForGood(err) {
 				return letGo(err)
 			} else if err != nil {
 				return err
@@ -99,7 +97,7 @@ func (m *Manager) readChatBack(ctx context.Context, session *Session, owed readB
 		}
 		if owed.after == 0 && !owed.since.IsZero() {
 			before, err := m.newestThere(ctx, session, owed.chat, owed.since)
-			if refused(err) {
+			if refusedForGood(err) {
 				return letGo(err)
 			} else if err != nil {
 				return err
@@ -117,7 +115,7 @@ func (m *Manager) readChatBack(ctx context.Context, session *Session, owed readB
 	}
 	for owed.after < owed.until {
 		page, err := m.historyAfter(ctx, session, owed.chat, owed.after)
-		if refused(err) {
+		if refusedForGood(err) {
 			return letGo(err)
 		} else if err != nil {
 			return err

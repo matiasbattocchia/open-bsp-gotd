@@ -61,6 +61,13 @@ type Session struct {
 	// client last started, both in milliseconds, 0 for never.
 	ownRead       atomic.Int64
 	connectedFrom atomic.Int64
+	// Held while its chat list is read (chatlist.go).
+	listing sync.Mutex
+	// Whom handles and numbers name (resolve.go), and its address book (reads.go).
+	resolved resolutions
+	book     addressBook
+	// Signalled when a history request is made (historyrequest.go).
+	asked chan struct{}
 }
 
 // sessionKey names a session: its owner and its number. Written
@@ -220,6 +227,7 @@ func (m *Manager) newSession(row sessionRow) *Session {
 		UserID:  row.userID,
 		Device:  row.device,
 		owed:    make(chan struct{}, 1),
+		asked:   make(chan struct{}, 1),
 	}
 	session.windowHours.Store(int32(row.windowHours))
 	session.link.changed = make(chan struct{}, 1)

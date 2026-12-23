@@ -1,0 +1,884 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
+
+	"github.com/matiasbattocchia/open-bsp-gotd/mapping"
+)
+
+// The chats of a session's account (API.md: Chats, Rooms), under
+// /sessions/{session}/chats. Telegram keeps the account's chat list, so the list is
+// chats.list "all": every chat of it as last read (chatlist.go), and every other
+// the bridge has seen since. A read keeps nothing.
+//
+// A write answers when Telegram has. What the consumer sees of the change is the
+// chat's own room line, which comes with the write's answer (heard).
+
+// chatListing is one chat of the list. A chat on ignore has no last activity: the
+// bridge keeps none for it.
+type chatListing struct {
+	Address      string `json:"address"`
+	Kind         string `json:"kind"`
+	Name         string `json:"name,omitempty"`
+	Members      int    `json:"members,omitempty"`
+	Admin        bool   `json:"admin"`
+	Muted        bool   `json:"muted"`
+	Archived     bool   `json:"archived"`
+	LastActivity string `json:"last_activity,omitempty"`
+}
+
+// chatStates is what is known of every chat of a session.
+func (s *Store) chatStates(ctx context.Context, session string) (map[string]*chatState, error) {
+	rows, err := s.DB.QueryContext(ctx, `select chat, state from bridge_chat_state where session = $1`, session)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	states := make(map[string]*chatState)
+	for rows.Next() {
+		var chat, raw string
+		if err := rows.Scan(&chat, &raw); err != nil {
+			return nil, err
+		}
+		state := &chatState{}
+		if err := json.Unmarshal([]byte(raw), state); err != nil {
+			return nil, fmt.Errorf("what is known of %s: %w", chat, err)
+		}
+		if _, _, err := mapping.ParseChatAddress(chat); err == nil { // else a key of the bridge's own
+			states[chat] = state
+		}
+	}
+	return states, rows.Err()
+}
+
+// everyChat is the address of every chat the account has, in the order the list
+// answers them, by address, which no traffic moves: a chat active between two
+// pages' reads is neither skipped nor answered twice.
+func (m *Manager) everyChat(ctx context.Context, session *Session) ([]string, error) {
+	if err := m.listOnce(ctx, session); err != nil {
+		return nil, err
+	}
+	states, err := m.store.chatStates(ctx, session.key().String())
+	if err != nil {
+		return nil, err
+	}
+	var chats []string
+	for chat, state := range states {
+		if state.Listed && !state.Left {
+			chats = append(chats, chat)
+		}
+	}
+	records := &session.chats
+	records.mu.Lock()
+	defer records.mu.Unlock()
+	if !records.gone {
+		if err := m.loadChats(ctx, session); err != nil {
+			return nil, err
+		}
+	}
+	for chat := range records.chats {
+		if state := states[chat]; state == nil || (!state.Listed && !state.Left) {
+			chats = append(chats, chat)
+		}
+	}
+	slices.Sort(chats)
+	return chats, nil
+}
+
+// listOnce reads the chat list if it never was, waiting for a read that runs.
+func (m *Manager) listOnce(ctx context.Context, session *Session) error {
+	read := func() (bool, error) {
+		state, err := m.newRun(session, nil, nil).chatState(ctx, chatListKey)
+		return state.ReadAt != 0, err
+	}
+	if done, err := read(); done || err != nil {
+		return err
+	}
+	session.listing.Lock()
+	defer session.listing.Unlock()
+	if done, err := read(); done || err != nil {
+		return err
+	}
+	return m.readChatListNow(ctx, session)
+}
+
+// handleChatList is GET /sessions/{session}/chats, a page at a time.
+func (s *Server) handleChatList(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.resolve(w, r)
+	if !ok {
+		return
+	}
+	after, limit, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	manager := s.manager()
+	chats, err := manager.everyChat(r.Context(), session)
+	if err != nil {
+		callRefused(w, err)
+		return
+	}
+	start, _ := slices.BinarySearch(chats, after)
+	if start < len(chats) && chats[start] == after {
+		start++
+	}
+	end := min(start+limit, len(chats))
+	page, reading := make([]chatListing, 0, end-start), manager.newRun(session, nil, nil)
+	for _, chat := range chats[start:end] {
+		one, err := reading.listing(r.Context(), chat)
+		if err != nil {
+			apiError(w, http.StatusInternalServerError, "", err.Error(), nil)
+			return
+		}
+		page = append(page, one)
+	}
+	var next *string
+	if end < len(chats) {
+		next = cursorOf(chats[end-1])
+	}
+	writeJSON(w, map[string]any{"chats": page, "next_cursor": next})
+}
+
+// listing is one chat as the list names it.
+func (r *run) listing(ctx context.Context, chat string) (chatListing, error) {
+	kind, name, _, err := r.chatFacts(ctx, chat)
+	if err != nil {
+		return chatListing{}, err
+	}
+	state, err := r.chatState(ctx, chat)
+	if err != nil {
+		return chatListing{}, err
+	}
+	known, err := r.m.knownChat(ctx, r.session, chat)
+	if err != nil {
+		return chatListing{}, err
+	}
+	one := chatListing{Address: chat, Kind: kind.String(), Name: name, Archived: state.Archived}
+	if chat == r.session.ownChat() {
+		one.Name = r.session.ownName()
+	}
+	if one.Name == "" {
+		one.Name = known.name
+	}
+	if kind != chatDirect {
+		one.Members, one.Admin = max(state.Members, 0), state.Admin
+		if one.Members == 0 {
+			one.Members = known.members
+		}
+	}
+	if one.Muted, err = r.muted(ctx, kind, state); err != nil {
+		return one, err
+	}
+	last := known.lastActivity
+	if at := fromMillis(state.LastAt); at.After(last) {
+		last = at
+	}
+	if !last.IsZero() {
+		one.LastActivity = stamp(last)
+	}
+	return one, nil
+}
+
+// chatAnswer is one chat's facts.
+type chatAnswer struct {
+	Address   string `json:"address"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name,omitempty"`
+	Members   int    `json:"members,omitempty"`
+	Admin     *bool  `json:"admin,omitempty"`
+	Broadcast bool   `json:"broadcast,omitempty"`
+}
+
+// factsAnswer is a chat's facts as the bridge holds them, a group's or a channel's
+// size read when nothing said it yet and the session has a link.
+func (m *Manager) factsAnswer(ctx context.Context, session *Session, chat string) (chatAnswer, error) {
+	one, err := m.newRun(session, nil, nil).listing(ctx, chat)
+	if err != nil {
+		return chatAnswer{}, err
+	}
+	answer := chatAnswer{Address: chat, Kind: one.Kind, Name: one.Name, Broadcast: one.Kind == chatChannel.String()}
+	if one.Kind != chatDirect.String() {
+		answer.Members, answer.Admin = one.Members, &one.Admin
+		if answer.Members == 0 {
+			answer.Members, _ = m.groupSize(ctx, session, chat)
+		}
+	}
+	return answer, nil
+}
+
+// handleChat is GET /sessions/{session}/chats/{chat}.
+func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.resolve(w, r)
+	if !ok {
+		return
+	}
+	chat, ok := s.chatOf(w, r, session)
+	if !ok {
+		return
+	}
+	answer, err := s.manager().factsAnswer(r.Context(), session, chat)
+	if err != nil {
+		apiError(w, http.StatusInternalServerError, "", err.Error(), nil)
+		return
+	}
+	writeJSON(w, answer)
+}
+
+// roomRequest is the body of a write: the fields each takes, the rest ignored.
+type roomRequest struct {
+	Name    string   `json:"name"`
+	Members []string `json:"members"`
+	Link    string   `json:"link"`
+	Handle  string   `json:"handle"`
+}
+
+// seatRefusal is a seat Telegram would not fill, or empty: the person as the
+// consumer wrote them, and why.
+type seatRefusal struct {
+	Address string `json:"address"`
+	Message string `json:"message"`
+}
+
+func readRoomRequest(w http.ResponseWriter, r *http.Request) (roomRequest, bool) {
+	var req roomRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		apiError(w, http.StatusBadRequest, "", "the body is no JSON: "+err.Error(), nil)
+		return req, false
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	return req, true
+}
+
+// seat is a person a write names, by their address and as a call names them.
+type seat struct {
+	address string
+	input   tg.InputUserClass
+}
+
+// seatsOf reads the people a write names, or writes the refusal: one the account
+// cannot address is refused before anything is sent.
+func (s *Server) seatsOf(w http.ResponseWriter, r *http.Request, session *Session, members []string) ([]seat, bool) {
+	var seats []seat
+	for _, raw := range members {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		address, err := s.manager().personOf(r.Context(), session, strings.TrimSpace(raw))
+		if err == nil {
+			var input tg.InputUserClass = &tg.InputUserSelf{}
+			if address != session.Address {
+				input, err = session.peers.person(r.Context(), address)
+			}
+			if err == nil {
+				seats = append(seats, seat{address: address, input: input})
+				continue
+			}
+		}
+		if errors.Is(err, errNoChat) {
+			apiError(w, http.StatusUnprocessableEntity, "invalid", fmt.Sprintf("%q is no person: an id, @handle or +<E.164>", raw), nil)
+		} else {
+			callRefused(w, err)
+		}
+		return nil, false
+	}
+	if len(seats) == 0 {
+		apiError(w, http.StatusUnprocessableEntity, "invalid", "no members named", nil)
+		return nil, false
+	}
+	return seats, true
+}
+
+func inputs(seats []seat) []tg.InputUserClass {
+	named := make([]tg.InputUserClass, len(seats))
+	for i, one := range seats {
+		named[i] = one.input
+	}
+	return named
+}
+
+// whyMissing is why Telegram would not seat somebody.
+func whyMissing(one tg.MissingInvitee) string {
+	why := "their settings keep the account from adding them: they join by an invite link"
+	if one.PremiumWouldAllowInvite {
+		why += ", or are added by a premium account"
+	}
+	return why
+}
+
+// asked makes a call that changes a chat, under the account's limits, meets whoever
+// its answer names, and has the session hear of the change (heard).
+func (m *Manager) asked(ctx context.Context, session *Session, chat string, call func(context.Context, *tg.Client) (tg.UpdatesClass, error)) (tg.UpdatesClass, error) {
+	api, err := session.api()
+	if err != nil {
+		return nil, err
+	}
+	var answer tg.UpdatesClass
+	if err := m.limitedIn(ctx, session, familyChats, chat, func(ctx context.Context) (err error) {
+		answer, err = call(ctx, api)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	if err := m.meetAnswer(ctx, session, answer); err != nil {
+		return nil, err
+	}
+	m.heard(session, chat, answer)
+	return answer, nil
+}
+
+// named are the people and the chats a call's answer names, and its updates.
+func named(answer tg.UpdatesClass) (updates []tg.UpdateClass, users []tg.UserClass, chats []tg.ChatClass) {
+	switch answer := answer.(type) {
+	case *tg.Updates:
+		return answer.Updates, answer.Users, answer.Chats
+	case *tg.UpdatesCombined:
+		return answer.Updates, answer.Users, answer.Chats
+	case *tg.UpdateShort:
+		return []tg.UpdateClass{answer.Update}, nil, nil
+	}
+	return nil, nil, nil
+}
+
+func (m *Manager) meetAnswer(ctx context.Context, session *Session, answer tg.UpdatesClass) error {
+	_, users, chats := named(answer)
+	return session.peers.meet(ctx, users, chats)
+}
+
+// chatIn is the chat a call's answer is of: the group made, the channel joined.
+func chatIn(answer tg.UpdatesClass) (address string, class tg.ChatClass) {
+	_, _, chats := named(answer)
+	for _, class := range chats {
+		if address, _, ok := chatPeer(class); ok {
+			return address, class
+		}
+	}
+	return "", nil
+}
+
+// answerChat answers a chat a write made or joined, as the write's own answer names
+// it: what it changes in what the bridge knows comes with the updates.
+func (s *Server) answerChat(w http.ResponseWriter, chat string, class tg.ChatClass, notAdded []seatRefusal) {
+	answer := struct {
+		chatAnswer
+		NotAdded []seatRefusal `json:"not_added,omitempty"`
+	}{chatAnswer{Address: chat, Kind: chatGroup.String()}, notAdded}
+	admin := false
+	switch made := class.(type) {
+	case *tg.Chat:
+		_, admin = made.GetAdminRights()
+		admin = admin || made.Creator
+		answer.Name, answer.Members = made.Title, made.ParticipantsCount
+	case *tg.Channel:
+		_, admin = made.GetAdminRights()
+		admin = admin || made.Creator
+		answer.Name, answer.Members, answer.Broadcast = made.Title, made.ParticipantsCount, made.Broadcast
+		if made.Broadcast {
+			answer.Kind = chatChannel.String()
+		}
+	}
+	answer.Admin = &admin
+	writeJSON(w, answer)
+}
+
+// handleChatCreate is POST /sessions/{session}/chats {name, members}: a group made
+// under the name, with these people in it and the account. The group exists whoever
+// Telegram would not seat, each of them named in not_added.
+func (s *Server) handleChatCreate(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.readSession(w, r)
+	if !ok {
+		return
+	}
+	req, ok := readRoomRequest(w, r)
+	if !ok {
+		return
+	}
+	if req.Name == "" {
+		apiError(w, http.StatusUnprocessableEntity, "invalid", "a group needs a name", nil)
+		return
+	}
+	seats, ok := s.seatsOf(w, r, session, req.Members)
+	if !ok {
+		return
+	}
+	var made *tg.MessagesInvitedUsers
+	answer, err := s.manager().asked(r.Context(), session, "", func(ctx context.Context, api *tg.Client) (_ tg.UpdatesClass, err error) {
+		if made, err = api.MessagesCreateChat(ctx, &tg.MessagesCreateChatRequest{Users: inputs(seats), Title: req.Name}); err != nil {
+			return nil, err
+		}
+		return made.Updates, nil
+	})
+	if err != nil {
+		callRefused(w, err)
+		return
+	}
+	chat, class := chatIn(answer)
+	if chat == "" {
+		apiError(w, http.StatusServiceUnavailable, "", "Telegram made the group and did not name it", nil)
+		return
+	}
+	s.answerChat(w, chat, class, missing(made))
+}
+
+func missing(invited *tg.MessagesInvitedUsers) []seatRefusal {
+	refused := make([]seatRefusal, len(invited.MissingInvitees))
+	for i, one := range invited.MissingInvitees {
+		refused[i] = seatRefusal{Address: userAddress(one.UserID), Message: whyMissing(one)}
+	}
+	return refused
+}
+
+// inviteHash is the hash of an invite link, "" when the link is no invite; and the
+// handle of a public chat's link, "" when it names none.
+func inviteHash(link string) (hash, handle string) {
+	link = strings.TrimSpace(link)
+	if !strings.Contains(link, "://") {
+		link = "https://" + link
+	}
+	at, err := url.Parse(link)
+	if err != nil {
+		return "", ""
+	}
+	if at.Scheme == "tg" { // tg://join?invite=<hash>, tg://resolve?domain=<handle>
+		return at.Query().Get("invite"), at.Query().Get("domain")
+	}
+	if host := strings.TrimPrefix(strings.ToLower(at.Host), "www."); host != "t.me" && host != "telegram.me" && host != "telegram.dog" {
+		return "", ""
+	}
+	first, rest, _ := strings.Cut(strings.Trim(at.Path, "/"), "/")
+	switch {
+	case first == "joinchat":
+		hash, _, _ = strings.Cut(rest, "/")
+		return hash, ""
+	case strings.HasPrefix(first, "+"):
+		return first[1:], ""
+	}
+	return "", first
+}
+
+// handleChatJoin is POST /sessions/{session}/chats/join {link} or {handle}: the
+// account comes into a chat by its invite link, or into a public one by its handle.
+// A chat whose admins let people in one by one answers 202, asked: nobody is in yet,
+// and the chat's own line says when they are.
+func (s *Server) handleChatJoin(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.readSession(w, r)
+	if !ok {
+		return
+	}
+	req, ok := readRoomRequest(w, r)
+	if !ok {
+		return
+	}
+	hash, handle := "", strings.TrimPrefix(strings.TrimSpace(req.Handle), "@")
+	if req.Link != "" {
+		hash, handle = inviteHash(req.Link)
+	}
+	if hash == "" && handle == "" {
+		apiError(w, http.StatusUnprocessableEntity, "invalid", "a chat is joined by its invite link (link) or its handle (handle)", nil)
+		return
+	}
+	manager := s.manager()
+	joined := func(result tg.MessagesChatInviteJoinResultClass, err error) (tg.UpdatesClass, error) {
+		if err != nil {
+			return nil, err
+		}
+		if ok, in := result.(*tg.MessagesChatInviteJoinResultOk); in {
+			return ok.Updates, nil
+		}
+		return nil, fmt.Errorf("Telegram asks for more than a join, which only its own app gives: %w", &tgerr.Error{
+			Code: http.StatusBadRequest, Type: "JOIN_NEEDS_APP", Message: "JOIN_NEEDS_APP",
+		})
+	}
+	var (
+		answer tg.UpdatesClass
+		err    error
+	)
+	if hash != "" {
+		answer, err = manager.asked(r.Context(), session, "", func(ctx context.Context, api *tg.Client) (tg.UpdatesClass, error) {
+			return joined(api.MessagesImportChatInvite(ctx, hash))
+		})
+	} else {
+		var chat string
+		if chat, err = manager.resolve(r.Context(), session, "@"+handle); err == nil {
+			if kind, _, _ := mapping.ParseChatAddress(chat); kind != mapping.Channel {
+				apiError(w, http.StatusUnprocessableEntity, "invalid", "@"+handle+" is a person: there is nothing to join", nil)
+				return
+			}
+			var channel tg.InputChannelClass
+			if channel, err = session.peers.channel(r.Context(), chat); err == nil {
+				answer, err = manager.asked(r.Context(), session, "", func(ctx context.Context, api *tg.Client) (tg.UpdatesClass, error) {
+					return joined(api.ChannelsJoinChannel(ctx, &tg.ChannelsJoinChannelRequest{Channel: channel}))
+				})
+			}
+		}
+	}
+	chat, class := chatIn(answer)
+	switch {
+	case tgerr.Is(err, "INVITE_REQUEST_SENT"):
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(map[string]any{"asked": true})
+		return
+	case tgerr.Is(err, "USER_ALREADY_PARTICIPANT") && hash != "":
+		if chat, class, err = manager.invitedTo(r.Context(), session, hash); err != nil {
+			callRefused(w, err)
+			return
+		}
+	case errors.Is(err, errNobody), tgerr.Is(err, "INVITE_HASH_INVALID", "INVITE_HASH_EXPIRED", "INVITE_HASH_EMPTY"):
+		apiError(w, http.StatusNotFound, "unknown_chat", err.Error(), nil)
+		return
+	case err != nil:
+		callRefused(w, err)
+		return
+	}
+	if chat == "" {
+		apiError(w, http.StatusServiceUnavailable, "", "Telegram let the account in and did not name the chat", nil)
+		return
+	}
+	if channel, ok := class.(*tg.Channel); ok { // followed from here, whatever it says next
+		if err := manager.followNow(r.Context(), session, channel); err != nil {
+			manager.log.Warn("a chat just joined is not followed yet", "session", session.key(), "chat", chat, "error", err)
+		}
+	}
+	s.answerChat(w, chat, class, nil)
+}
+
+// invitedTo is the chat an invite link leads to, for an account in it already.
+func (m *Manager) invitedTo(ctx context.Context, session *Session, hash string) (string, tg.ChatClass, error) {
+	api, err := session.api()
+	if err != nil {
+		return "", nil, err
+	}
+	var invite tg.ChatInviteClass
+	if err := m.limited(ctx, session, familyChats, func(ctx context.Context) (err error) {
+		invite, err = api.MessagesCheckChatInvite(ctx, hash)
+		return err
+	}); err != nil {
+		return "", nil, err
+	}
+	already, ok := invite.(*tg.ChatInviteAlready)
+	if !ok {
+		return "", nil, fmt.Errorf("Telegram answers the invite with %s", invite.TypeName())
+	}
+	if err := session.peers.meet(ctx, nil, []tg.ChatClass{already.Chat}); err != nil {
+		return "", nil, err
+	}
+	address, _, ok := chatPeer(already.Chat)
+	if !ok {
+		return "", nil, errors.New("Telegram does not name the invite's chat")
+	}
+	return address, already.Chat, nil
+}
+
+// followNow makes the session follow a `-100` chat it does not yet, from where the
+// chat stands now: Telegram tells of it only to a client that says where it was.
+func (m *Manager) followNow(ctx context.Context, session *Session, channel *tg.Channel) error {
+	if _, known, err := session.sync.GetChannelPts(ctx, 0, channel.ID); known || err != nil {
+		return err
+	}
+	full, err := m.readFullChat(ctx, session, channelAddress(channel.ID))
+	if err != nil || full.pts == 0 {
+		return err
+	}
+	_, err = session.sync.follow(ctx, channel.ID, full.pts)
+	return err
+}
+
+// roomOf answers the session and the chat a write on {chat} names: a group or a
+// channel, since a person's chat has no name and no members to change.
+func (s *Server) roomOf(w http.ResponseWriter, r *http.Request) (session *Session, chat string, kind mapping.PeerKind, id int64, ok bool) {
+	if session, ok = s.readSession(w, r); !ok {
+		return nil, "", 0, 0, false
+	}
+	if chat, ok = s.chatOf(w, r, session); !ok {
+		return nil, "", 0, 0, false
+	}
+	kind, id, _ = mapping.ParseChatAddress(chat)
+	if kind == mapping.User {
+		apiError(w, http.StatusUnprocessableEntity, "invalid", chat+" is a person's chat: only a group or a channel has a name and members", nil)
+		return nil, "", 0, 0, false
+	}
+	return session, chat, kind, id, true
+}
+
+// handleChatRename is PATCH /sessions/{session}/chats/{chat} {name}.
+func (s *Server) handleChatRename(w http.ResponseWriter, r *http.Request) {
+	session, chat, kind, id, ok := s.roomOf(w, r)
+	if !ok {
+		return
+	}
+	req, ok := readRoomRequest(w, r)
+	if !ok {
+		return
+	}
+	if req.Name == "" {
+		apiError(w, http.StatusUnprocessableEntity, "invalid", "a chat needs a name", nil)
+		return
+	}
+	_, err := s.manager().asked(r.Context(), session, chat, func(ctx context.Context, api *tg.Client) (tg.UpdatesClass, error) {
+		if kind == mapping.Chat {
+			return api.MessagesEditChatTitle(ctx, &tg.MessagesEditChatTitleRequest{ChatID: id, Title: req.Name})
+		}
+		channel, err := session.peers.channel(ctx, chat)
+		if err != nil {
+			return nil, err
+		}
+		return api.ChannelsEditTitle(ctx, &tg.ChannelsEditTitleRequest{Channel: channel, Title: req.Name})
+	})
+	if err != nil && !tgerr.Is(err, "CHAT_NOT_MODIFIED") { // it had that name
+		chatRefused(w, chat, err)
+		return
+	}
+	writeJSON(w, map[string]any{})
+}
+
+// handleChatLeave is DELETE /sessions/{session}/chats/{chat}: the account leaves.
+func (s *Server) handleChatLeave(w http.ResponseWriter, r *http.Request) {
+	session, chat, kind, id, ok := s.roomOf(w, r)
+	if !ok {
+		return
+	}
+	_, err := s.manager().asked(r.Context(), session, chat, func(ctx context.Context, api *tg.Client) (tg.UpdatesClass, error) {
+		if kind == mapping.Chat {
+			return api.MessagesDeleteChatUser(ctx, &tg.MessagesDeleteChatUserRequest{ChatID: id, UserID: &tg.InputUserSelf{}})
+		}
+		channel, err := session.peers.channel(ctx, chat)
+		if err != nil {
+			return nil, err
+		}
+		return api.ChannelsLeaveChannel(ctx, channel)
+	})
+	if err != nil {
+		chatRefused(w, chat, err)
+		return
+	}
+	writeJSON(w, map[string]any{})
+}
+
+// FORWARDED_TO_NEWCOMER is how many of a basic group's last messages somebody added
+// to it is shown, what Telegram's own apps offer.
+const FORWARDED_TO_NEWCOMER = 100
+
+// handleChatAdd is POST /sessions/{session}/chats/{chat}/members {members}. A seat
+// Telegram would not fill fails the call, 422 naming each in not_added: the consumer
+// asked for all of them, and the ones that made it are in the chat.
+func (s *Server) handleChatAdd(w http.ResponseWriter, r *http.Request) {
+	session, chat, kind, id, ok := s.roomOf(w, r)
+	if !ok {
+		return
+	}
+	req, ok := readRoomRequest(w, r)
+	if !ok {
+		return
+	}
+	seats, ok := s.seatsOf(w, r, session, req.Members)
+	if !ok {
+		return
+	}
+	var refused []seatRefusal
+	invite := func(call func(context.Context, *tg.Client) (*tg.MessagesInvitedUsers, error)) error {
+		_, err := s.manager().asked(r.Context(), session, chat, func(ctx context.Context, api *tg.Client) (tg.UpdatesClass, error) {
+			invited, err := call(ctx, api)
+			if err != nil {
+				return nil, err
+			}
+			refused = append(refused, missing(invited)...)
+			return invited.Updates, nil
+		})
+		return err
+	}
+	if kind == mapping.Channel {
+		channel, err := session.peers.channel(r.Context(), chat)
+		if err == nil {
+			err = invite(func(ctx context.Context, api *tg.Client) (*tg.MessagesInvitedUsers, error) {
+				return api.ChannelsInviteToChannel(ctx, &tg.ChannelsInviteToChannelRequest{Channel: channel, Users: inputs(seats)})
+			})
+		}
+		if err != nil && seatError(err) == "" {
+			chatRefused(w, chat, err)
+			return
+		} else if err != nil {
+			for _, one := range seats {
+				refused = append(refused, seatRefusal{Address: one.address, Message: seatError(err)})
+			}
+		}
+	} else {
+		for _, one := range seats { // a basic group takes them one at a time
+			err := invite(func(ctx context.Context, api *tg.Client) (*tg.MessagesInvitedUsers, error) {
+				return api.MessagesAddChatUser(ctx, &tg.MessagesAddChatUserRequest{ChatID: id, UserID: one.input, FwdLimit: FORWARDED_TO_NEWCOMER})
+			})
+			if err != nil && seatError(err) == "" {
+				chatRefused(w, chat, err)
+				return
+			} else if err != nil {
+				refused = append(refused, seatRefusal{Address: one.address, Message: seatError(err)})
+			}
+		}
+	}
+	if len(refused) > 0 {
+		apiError(w, http.StatusUnprocessableEntity, "refused", fmt.Sprintf("%d of %d not added", len(refused), len(seats)),
+			map[string]any{"not_added": refused})
+		return
+	}
+	writeJSON(w, map[string]any{})
+}
+
+// seatError is why Telegram refused a person's seat, "" when it refused the call for
+// another reason.
+func seatError(err error) string {
+	refused, ok := tgerr.As(err)
+	if !ok {
+		return ""
+	}
+	switch refused.Type {
+	case "USER_ALREADY_PARTICIPANT":
+		return "already in the chat"
+	case "USER_PRIVACY_RESTRICTED":
+		return whyMissing(tg.MissingInvitee{})
+	case "USER_NOT_MUTUAL_CONTACT":
+		return "they left the chat, and only a mutual contact brings them back"
+	case "USER_CHANNELS_TOO_MUCH", "USERS_TOO_MUCH":
+		return "too many: " + refused.Type
+	case "USER_KICKED", "USER_BANNED_IN_CHANNEL", "USER_BLOCKED", "USER_BOT", "BOT_GROUPS_BLOCKED", "INPUT_USER_DEACTIVATED", "USER_ID_INVALID":
+		return refused.Type
+	}
+	return ""
+}
+
+// notIn are the wanted people who are not in the chat.
+func (m *Manager) notIn(ctx context.Context, session *Session, chat string, kind mapping.PeerKind, seats []seat) ([]seatRefusal, error) {
+	var missing []seatRefusal
+	if kind == mapping.Chat {
+		seated := make(map[string]bool)
+		page, err := m.membersOf(ctx, session, chat, 0, 1<<20)
+		if err != nil {
+			return nil, err
+		}
+		for _, one := range page.Members {
+			seated[one.Address] = true
+		}
+		for _, one := range seats {
+			if !seated[one.address] {
+				missing = append(missing, seatRefusal{Address: one.address, Message: "not in the chat"})
+			}
+		}
+		return missing, nil
+	}
+	api, err := session.api()
+	if err != nil {
+		return nil, err
+	}
+	channel, err := session.peers.channel(ctx, chat)
+	if err != nil {
+		return nil, err
+	}
+	for _, one := range seats {
+		peer, err := session.peers.input(ctx, one.address)
+		if err != nil {
+			return nil, err
+		}
+		var found *tg.ChannelsChannelParticipant
+		err = m.limited(ctx, session, familyMembers, func(ctx context.Context) (err error) {
+			found, err = api.ChannelsGetParticipant(ctx, &tg.ChannelsGetParticipantRequest{Channel: channel, Participant: peer})
+			return err
+		})
+		if err != nil && !tgerr.Is(err, "USER_NOT_PARTICIPANT") {
+			return nil, err
+		}
+		if err == nil {
+			switch is := found.Participant.(type) {
+			case *tg.ChannelParticipantLeft:
+			case *tg.ChannelParticipantBanned:
+				if !is.Left {
+					continue
+				}
+			default:
+				continue
+			}
+		}
+		missing = append(missing, seatRefusal{Address: one.address, Message: "not in the chat"})
+	}
+	return missing, nil
+}
+
+// REMOVED_FOR is how long the ban lasts that takes somebody out of a large group,
+// which Telegram does no other way. It is lifted at once, and ends by itself should
+// the lift never come: Telegram takes one under half a minute for a ban without an
+// end.
+const REMOVED_FOR = time.Minute
+
+// handleChatRemove is DELETE /sessions/{session}/chats/{chat}/members {members}.
+// Somebody who is not in the chat fails the call, 422 naming each in not_removed,
+// before anything is sent.
+func (s *Server) handleChatRemove(w http.ResponseWriter, r *http.Request) {
+	session, chat, kind, id, ok := s.roomOf(w, r)
+	if !ok {
+		return
+	}
+	req, ok := readRoomRequest(w, r)
+	if !ok {
+		return
+	}
+	seats, ok := s.seatsOf(w, r, session, req.Members)
+	if !ok {
+		return
+	}
+	manager := s.manager()
+	absent, err := manager.notIn(r.Context(), session, chat, kind, seats)
+	if err != nil {
+		chatRefused(w, chat, err)
+		return
+	}
+	if len(absent) > 0 {
+		apiError(w, http.StatusUnprocessableEntity, "invalid", fmt.Sprintf("%d of %d not in the chat", len(absent), len(seats)),
+			map[string]any{"not_removed": absent})
+		return
+	}
+	for _, one := range seats {
+		if kind == mapping.Chat {
+			_, err = manager.asked(r.Context(), session, chat, func(ctx context.Context, api *tg.Client) (tg.UpdatesClass, error) {
+				return api.MessagesDeleteChatUser(ctx, &tg.MessagesDeleteChatUserRequest{ChatID: id, UserID: one.input})
+			})
+		} else {
+			err = manager.takeOut(r.Context(), session, chat, one)
+		}
+		if err != nil {
+			chatRefused(w, chat, err)
+			return
+		}
+	}
+	writeJSON(w, map[string]any{})
+}
+
+// takeOut takes somebody out of a `-100` chat: banned, and the ban lifted, so they
+// may come back.
+func (m *Manager) takeOut(ctx context.Context, session *Session, chat string, one seat) error {
+	channel, err := session.peers.channel(ctx, chat)
+	if err != nil {
+		return err
+	}
+	peer, err := session.peers.input(ctx, one.address)
+	if err != nil {
+		return err
+	}
+	for _, rights := range []tg.ChatBannedRights{
+		{ViewMessages: true, UntilDate: int(m.now().Add(REMOVED_FOR).Unix())}, {},
+	} {
+		if _, err := m.asked(ctx, session, chat, func(ctx context.Context, api *tg.Client) (tg.UpdatesClass, error) {
+			return api.ChannelsEditBanned(ctx, &tg.ChannelsEditBannedRequest{Channel: channel, Participant: peer, BannedRights: rights})
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}

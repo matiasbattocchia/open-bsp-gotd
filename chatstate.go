@@ -40,6 +40,10 @@ type chatState struct {
 	Admin bool `json:"admin,omitempty"`
 	// The account is not in it any more.
 	Left bool `json:"left,omitempty"`
+	// It was in the account's chat list when that was last read, and when it last had
+	// traffic by it, in milliseconds: nothing for a chat on ignore.
+	Listed bool  `json:"listed,omitempty"`
+	LastAt int64 `json:"last_at,omitempty"`
 	// The account's chat folders, kept under a key of their own (folders.go).
 	Folders map[int]folder `json:"folders,omitempty"`
 
@@ -203,7 +207,7 @@ func (r *run) hear(ctx context.Context, chat string) (chatState, error) {
 			next.Members = said.ParticipantsCount
 		}
 	}
-	if next.Members != state.Members || next.Admin != state.Admin || next.Title != state.Title {
+	if !r.history && (next.Members != state.Members || next.Admin != state.Admin || next.Title != state.Title) {
 		r.change(chat, next)
 	}
 	return next, nil
@@ -238,6 +242,9 @@ func (r *run) factsOf(ctx context.Context, chat string, at time.Time) (facts, er
 	}
 	if kind != chatDirect {
 		f.members, f.admin = state.Members, state.Admin
+	}
+	if r.history { // the marks are of what comes in now
+		return f, nil
 	}
 	f.archived = state.Archived
 	f.muted, err = r.muted(ctx, kind, state)

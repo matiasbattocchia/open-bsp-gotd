@@ -13,6 +13,9 @@ import (
 	"runtime/debug"
 	"sync/atomic"
 	"time"
+
+	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/tgerr"
 )
 
 // Server answers the bridge's consumers: API.md, contract 2.1, bearer
@@ -54,33 +57,30 @@ func (s *Server) manager() *Manager {
 func (s *Server) routes() http.Handler {
 	session := http.NewServeMux()
 	for pattern, handler := range map[string]http.HandlerFunc{
-		"POST /sessions/{session}/pull":  s.handlePull,
-		"GET /sessions/{session}/filter": s.handleFilter,
-		"PUT /sessions/{session}/filter": s.handleWriteFilter,
+		"POST /sessions/{session}/pull":      s.handlePull,
+		"GET /sessions/{session}/filter":     s.handleFilter,
+		"PUT /sessions/{session}/filter":     s.handleWriteFilter,
+		"GET /sessions/{session}/media/{id}": s.handleMedium,
+
+		"GET /sessions/{session}/people/{peer}":           s.handlePerson,
+		"GET /sessions/{session}/people/{peer}/picture":   s.handlePersonPicture,
+		"GET /sessions/{session}/contacts":                s.handleContacts,
+		"GET /sessions/{session}/chats":                   s.handleChatList,
+		"POST /sessions/{session}/chats":                  s.handleChatCreate,
+		"POST /sessions/{session}/chats/join":             s.handleChatJoin,
+		"GET /sessions/{session}/chats/{chat}":            s.handleChat,
+		"PATCH /sessions/{session}/chats/{chat}":          s.handleChatRename,
+		"DELETE /sessions/{session}/chats/{chat}":         s.handleChatLeave,
+		"GET /sessions/{session}/chats/{chat}/members":    s.handleMembers,
+		"POST /sessions/{session}/chats/{chat}/members":   s.handleChatAdd,
+		"DELETE /sessions/{session}/chats/{chat}/members": s.handleChatRemove,
+		"GET /sessions/{session}/chats/{chat}/messages":   s.handleHistoryPage,
+		"POST /sessions/{session}/chats/{chat}/history":   s.handleHistoryRequest,
 	} {
 		session.HandleFunc(pattern, s.auth(handler))
 	}
-	for pattern, capability := range map[string]string{
-		"GET /sessions/{session}/media/{id}":              "media",
-		"POST /sessions/{session}/start":                  "sessions.import",
-		"POST /sessions/{session}/dispatch":               "dispatch",
-		"GET /sessions/{session}/people/{peer}":           "people",
-		"GET /sessions/{session}/people/{peer}/picture":   "people",
-		"GET /sessions/{session}/contacts":                "people",
-		"GET /sessions/{session}/chats":                   "chats.list",
-		"POST /sessions/{session}/chats":                  "chats",
-		"POST /sessions/{session}/chats/join":             "chats.join",
-		"GET /sessions/{session}/chats/{chat}":            "chats",
-		"PATCH /sessions/{session}/chats/{chat}":          "chats",
-		"DELETE /sessions/{session}/chats/{chat}":         "chats",
-		"GET /sessions/{session}/chats/{chat}/members":    "members",
-		"POST /sessions/{session}/chats/{chat}/members":   "members",
-		"DELETE /sessions/{session}/chats/{chat}/members": "members",
-		"GET /sessions/{session}/chats/{chat}/messages":   "history.read",
-		"POST /sessions/{session}/chats/{chat}/history":   "history.request",
-	} {
-		session.HandleFunc(pattern, s.auth(notYet(capability)))
-	}
+	session.HandleFunc("POST /sessions/{session}/start", s.auth(notYet("sessions.import")))
+	session.HandleFunc("POST /sessions/{session}/dispatch", s.auth(notYet("dispatch")))
 
 	mux := http.NewServeMux()
 	for pattern, handler := range map[string]http.HandlerFunc{
@@ -106,7 +106,9 @@ func (s *Server) routes() http.Handler {
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
-			if rec := recover(); rec != nil {
+			if rec := recover(); rec == http.ErrAbortHandler {
+				panic(rec) // an answer cut short on purpose
+			} else if rec != nil {
 				s.log.Error("panic", "method", r.Method, "path", r.URL.Path, "panic", rec, "stack", string(debug.Stack()))
 				apiError(w, http.StatusInternalServerError, "", fmt.Sprintf("panic: %v", rec), nil)
 			}
@@ -170,17 +172,41 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) (*Session, bool
 }
 
 // callRefused answers a call the bridge could not make of Telegram, by why: no
-// link, keys that do not open, a rate, or what Telegram said.
+// link, keys that do not open, a rate, nobody the account can address, or what
+// Telegram said. What clears on its own is 503, for the consumer to try again: the
+// link, a timeout, Telegram saying it is busy; anything else is 422, since the same
+// call fails the same way.
 func callRefused(w http.ResponseWriter, err error) {
+	refuse(w, err, nil)
+}
+
+// refuse is callRefused with more in its answer.
+func refuse(w http.ResponseWriter, err error, extra map[string]any) {
 	switch {
 	case errors.Is(err, errKeysUnavailable):
-		apiError(w, http.StatusServiceUnavailable, "keys_unavailable", err.Error(), nil)
-	case errors.Is(err, errNotConnected):
-		apiError(w, http.StatusServiceUnavailable, "not_connected", err.Error(), nil)
-	case limitedAnswer(w, err, nil):
+		apiError(w, http.StatusServiceUnavailable, "keys_unavailable", err.Error(), extra)
+	case errors.Is(err, errNotConnected), telegram.IsAuthLost(err):
+		apiError(w, http.StatusServiceUnavailable, "not_connected", err.Error(), extra)
+	case errors.Is(err, errUnjudged):
+		ruleUnavailable(w, err)
+	case errors.Is(err, errUnknownPeer), errors.Is(err, errNobody):
+		apiError(w, http.StatusNotFound, "unknown_peer", err.Error(), extra)
+	case limitedAnswer(w, err, extra):
+	case telegram.IsFrozen(err):
+		frozen(w, extra)
+	case refusedForGood(err):
+		apiError(w, http.StatusUnprocessableEntity, "refused", err.Error(), extra)
 	default:
-		apiError(w, http.StatusBadGateway, "", err.Error(), nil)
+		apiError(w, http.StatusServiceUnavailable, "", err.Error(), extra)
 	}
+}
+
+// refusedForGood is whether Telegram answered a call with a refusal of its own,
+// which the same call meets again. Its 500s, and the negative codes a data center
+// too busy to answer gives, clear by themselves.
+func refusedForGood(err error) bool {
+	refused, ok := tgerr.As(err)
+	return ok && refused.Code >= 400 && refused.Code < 500 && !telegram.IsAuthLost(err)
 }
 
 // handleLogout logs a session out and forgets it; with ?logout=false, it releases

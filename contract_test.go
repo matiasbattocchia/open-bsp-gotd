@@ -144,22 +144,7 @@ func TestARouteNotServedYetNamesItsCapability(t *testing.T) {
 		{http.MethodPost, "/sessions/import", "sessions.import"},
 		{http.MethodDelete, s + "?logout=false", "sessions.release"},
 		{http.MethodPost, s + "/start", "sessions.import"},
-		{http.MethodGet, s + "/media/0123456789abcdef", "media"},
 		{http.MethodPost, s + "/dispatch", "dispatch"},
-		{http.MethodGet, s + "/people/self", "people"},
-		{http.MethodGet, s + "/people/@ana/picture", "people"},
-		{http.MethodGet, s + "/contacts?q=ana", "people"},
-		{http.MethodGet, s + "/chats", "chats.list"},
-		{http.MethodPost, s + "/chats", "chats"},
-		{http.MethodPost, s + "/chats/join", "chats.join"},
-		{http.MethodGet, s + "/chats/-4123456789", "chats"},
-		{http.MethodPatch, s + "/chats/-4123456789", "chats"},
-		{http.MethodDelete, s + "/chats/-4123456789", "chats"},
-		{http.MethodGet, s + "/chats/-4123456789/members", "members"},
-		{http.MethodPost, s + "/chats/-4123456789/members", "members"},
-		{http.MethodDelete, s + "/chats/-4123456789/members", "members"},
-		{http.MethodGet, s + "/chats/-1001234567890/messages?since=2026-12-01T00:00:00Z", "history.read"},
-		{http.MethodPost, s + "/chats/-1001234567890/history", "history.request"},
 	} {
 		resp, data := call(t, server, route.method, route.path, "t", "")
 		if resp.StatusCode != http.StatusNotImplemented {

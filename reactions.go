@@ -121,48 +121,63 @@ func (r *run) reactionsChanged(ctx context.Context, chat string, id int, set tg.
 			}
 		}
 	}
-	line := func(who, emoji, action string, at int) error {
-		content := reactionPart(emoji, action)
-		content.ReMessageID = r.session.messageID(chat, id)
-		if at == 0 {
-			at = int(r.m.now().Unix())
-		}
-		key := fmt.Sprintf("%s/reaction/%s/%s/%d", content.ReMessageID, who, emoji, at)
-		if action == "removed" {
-			key += "/removed"
-		}
-		message := WebhookMessage{ExternalID: key, ConversationAddress: chat, Content: content, Timestamp: stamp(unix(at))}
-		r.author(ctx, &message, who)
-		f.on(&message)
-		if who == r.session.Address {
-			message.Status = sentStatus(unix(at))
-		}
-		r.message(message)
-		return nil
-	}
 	for _, who := range sortedKeys(is) {
 		for _, emoji := range is[who] {
 			if !slices.Contains(was[who], emoji) {
-				if err := line(who, emoji, "added", when[who+" "+emoji]); err != nil {
-					return err
-				}
+				r.message(r.reactionLine(ctx, at, f, reacted{who, emoji, when[who+" "+emoji]}, "added"))
 			}
 		}
 	}
 	for _, who := range sortedKeys(was) {
 		for _, emoji := range was[who] {
 			if !slices.Contains(is[who], emoji) {
-				if err := line(who, emoji, "removed", 0); err != nil {
-					return err
-				}
+				r.message(r.reactionLine(ctx, at, f, reacted{who, emoji, 0}, "removed"))
 			}
 		}
 	}
+	r.reacted(at, is)
+	return nil
+}
+
+// reacted remembers who has what on a message from here on.
+func (r *run) reacted(at messageKey, set reactionSet) {
 	if r.reactions == nil {
 		r.reactions = make(map[messageKey]reactionSet)
 	}
-	r.reactions[at] = is
-	return nil
+	r.reactions[at] = set
+}
+
+// reactionID is a reaction's external id: its message's, who, what and when.
+func (s *Session) reactionID(at messageKey, one reacted, action string) string {
+	id := fmt.Sprintf("%s/reaction/%s/%s/%d", s.messageID(at.chat, at.id), one.who, one.emoji, one.at)
+	if action == "removed" {
+		id += "/removed"
+	}
+	return id
+}
+
+// reactionLine is somebody adding an emoji to a message, or taking it back: now,
+// when Telegram does not say when.
+func (r *run) reactionLine(ctx context.Context, at messageKey, f facts, one reacted, action string) WebhookMessage {
+	if one.at == 0 {
+		one.at = int(r.m.now().Unix())
+	}
+	when := unix(one.at)
+	content := reactionPart(one.emoji, action)
+	content.ReMessageID = r.session.messageID(at.chat, at.id)
+	line := WebhookMessage{
+		ExternalID: r.session.reactionID(at, one, action), ConversationAddress: at.chat,
+		Content: content, Timestamp: stamp(when),
+	}
+	r.author(ctx, &line, one.who)
+	f.on(&line)
+	switch {
+	case one.who == r.session.Address:
+		line.Status = sentStatus(when)
+	case r.history:
+		line.Status = map[string]any{"read": stamp(when)}
+	}
+	return line
 }
 
 // readReactors reads a message's reactions whole, answering whether it did. A read
@@ -186,7 +201,11 @@ func (r *run) readReactors(ctx context.Context, at messageKey) (named []reacted,
 			req.SetOffset(offset)
 		}
 		var page *tg.MessagesMessageReactionsList
-		if err := r.m.limited(ctx, r.session, familyMembers, func(ctx context.Context) error {
+		under := r.under
+		if under == nil {
+			under = r.m.limited
+		}
+		if err := under(ctx, r.session, familyMembers, func(ctx context.Context) error {
 			page, err = api.MessagesGetMessageReactionsList(ctx, req)
 			return err
 		}); err != nil {
@@ -233,7 +252,9 @@ func (r *run) reactionsOn(ctx context.Context, at messageKey) (reactionSet, erro
 	return set, json.Unmarshal([]byte(raw), &set)
 }
 
-func writeReactions(ctx context.Context, tx *sql.Tx, session string, at messageKey, set reactionSet, now time.Time) error {
+// writeReactions keeps who has what on a message, over what was, or only when
+// nothing was.
+func writeReactions(ctx context.Context, tx *sql.Tx, session string, at messageKey, set reactionSet, now time.Time, over bool) error {
 	if len(set) == 0 {
 		_, err := tx.ExecContext(ctx, `
 			delete from bridge_reactions where session = $1 and chat = $2 and id = $3`, session, at.chat, at.id)
@@ -245,8 +266,8 @@ func writeReactions(ctx context.Context, tx *sql.Tx, session string, at messageK
 	}
 	_, err = tx.ExecContext(ctx, `
 		insert into bridge_reactions (session, chat, id, who, at) values ($1, $2, $3, $4, $5)
-		on conflict (session, chat, id) do update set who = excluded.who, at = excluded.at`,
-		session, at.chat, at.id, string(raw), millis(now))
+		on conflict (session, chat, id) do update set who = excluded.who, at = excluded.at where $6`,
+		session, at.chat, at.id, string(raw), millis(now), over)
 	return err
 }
 

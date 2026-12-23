@@ -1,0 +1,447 @@
+package main
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
+)
+
+// read is a GET under the session's path: its status and its body.
+func (b *bridge) read(path string) (int, string) {
+	b.t.Helper()
+	resp, body := b.request("GET", "/sessions/"+testKey.String()+path, "")
+	return resp.StatusCode, strings.TrimSpace(string(body))
+}
+
+// goesBy makes the fake know bea by her handle and her number, and nobody else.
+func (f *fakeTelegram) goesBy() {
+	users, _ := everybody()
+	when(f, func(req *tg.ContactsResolveUsernameRequest) (bin.Encoder, error) {
+		if req.Username != "bea" {
+			return nil, tgerr.New(400, "USERNAME_NOT_OCCUPIED")
+		}
+		return &tg.ContactsResolvedPeer{Peer: withBea(), Users: users}, nil
+	})
+	when(f, func(req *tg.ContactsResolvePhoneRequest) (bin.Encoder, error) {
+		if req.Phone != "5491166660200" {
+			return nil, tgerr.New(400, "PHONE_NOT_OCCUPIED")
+		}
+		return &tg.ContactsResolvedPeer{Peer: withBea(), Users: users}, nil
+	})
+}
+
+// A person is found by id, handle or number, asked of Telegram once, and their
+// profile read afresh goes out on the contacts feed too; the account's own does
+// not. A number with no account is an answer, a handle or an id nobody has is not.
+// Catches a consumer told that a number it cannot reach does not exist, and the
+// other way round.
+func TestAPersonIsReadByIdHandleOrNumber(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	f.goesBy()
+	when(f, func(req *tg.UsersGetFullUserRequest) (bin.Encoder, error) {
+		user, about := *bea, "tea"
+		if _, self := req.ID.(*tg.InputUserSelf); self {
+			user, about = *me, "me"
+		}
+		return &tg.UsersUserFull{FullUser: tg.UserFull{ID: user.ID, About: about}, Users: []tg.UserClass{&user}}, nil
+	})
+	for _, who := range []string{"5001", "@Bea", "%2B5491166660200", "@bea"} {
+		code, body := b.read("/people/" + who)
+		if code != 200 || !strings.HasPrefix(body, `{"address":"5001","on_platform":true,"name":"Bea Ruiz","username":"bea","profile":{"about":"tea"`) {
+			t.Errorf("%s is %d %s", who, code, body)
+		}
+	}
+	if n := f.count("contacts.resolveUsername"); n != 1 {
+		t.Errorf("a handle was asked for %d times", n)
+	}
+	if posted := b.says(session).Contacts; len(posted) != 4 || posted[0].Address != "5001" || posted[0].Extra["profile"] == nil {
+		t.Errorf("the feed says %s", jsonOf(t, posted))
+	}
+	for _, who := range []string{"self", "%2B" + testAddress} {
+		if code, body := b.read("/people/" + who); code != 200 || !strings.Contains(body, `"address":"5491155550100"`) || !strings.Contains(body, `"about":"me"`) {
+			t.Errorf("%s is %d %s", who, code, body)
+		}
+	}
+	if items := b.items(session); len(items) != 0 {
+		t.Errorf("the account's own profile left %d items", len(items))
+	}
+	if code, body := b.read("/people/%2B15550001"); code != 200 || body != `{"address":"15550001","on_platform":false,"name":null,"username":null,"profile":null}` {
+		t.Errorf("a number with no account is %d %s", code, body)
+	}
+	for who, want := range map[string]int{"@nobody": 404, "999": 404, "-4001": 400, "Bea": 400} {
+		if code, body := b.read("/people/" + who); code != want {
+			t.Errorf("%s is %d %s", who, code, body)
+		}
+	}
+}
+
+// A person's picture is its bytes and its id, or none. Catches the picture of
+// somebody who took it down.
+func TestAPictureIsItsBytes(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	when(f, func(req *tg.UsersGetUsersRequest) (bin.Encoder, error) {
+		user := *bea
+		if req.ID[0].(*tg.InputUser).UserID == carl.ID {
+			user = *carl
+		}
+		return &tg.UserClassVector{Elems: []tg.UserClass{&user}}, nil
+	})
+	when(f, func(req *tg.UploadGetFileRequest) (bin.Encoder, error) {
+		at := req.Location.(*tg.InputPeerPhotoFileLocation)
+		return &tg.UploadFile{Type: &tg.StorageFileJpeg{}, Bytes: fmt.Append(nil, at.PhotoID, at.Big)}, nil
+	})
+	resp, body := b.request("GET", "/sessions/"+testKey.String()+"/people/5002/picture?size=large", "")
+	if resp.StatusCode != 200 || string(body) != "99 true" || resp.Header.Get("Picture-Id") != "99" || resp.Header.Get("Content-Type") != "image/jpeg" {
+		t.Errorf("a picture is %d %s %v", resp.StatusCode, body, resp.Header)
+	}
+	if code, body := b.read("/people/5001/picture"); code != 404 || !strings.Contains(body, "no_picture") {
+		t.Errorf("no picture is %d %s", code, body)
+	}
+	if code, _ := b.read("/people/5002/picture?size=huge"); code != 400 {
+		t.Errorf("a size of no kind is %d", code)
+	}
+}
+
+// The address book is searched by any words of a name, accents aside, or by the
+// digits of a number, which the answer does not carry; it is read once in a while,
+// and again after a write. Catches a lookup that dumps the book, or leaks it.
+func TestTheAddressBookIsSearched(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	when(f, func(*tg.ContactsGetContactsRequest) (bin.Encoder, error) {
+		return &tg.ContactsContacts{Users: []tg.UserClass{
+			&tg.User{ID: 1, AccessHash: 1, FirstName: "José", LastName: "de la Peña", Contact: true, Phone: "5491166660200"},
+			&tg.User{ID: 2, AccessHash: 1, FirstName: "Josefina", Contact: true, Phone: "15550001"},
+			&tg.User{ID: 3, AccessHash: 1, FirstName: "Bea", Contact: true},
+		}}, nil
+	})
+	for query, want := range map[string]string{
+		"jose":        `{"contacts":[{"address":"2","name":"Josefina"},{"address":"1","name":"José de la Peña"}]}`,
+		"pena+JOSE":   `{"contacts":[{"address":"1","name":"José de la Peña"}]}`,
+		"%2B1+555-00": `{"contacts":[{"address":"2","name":"Josefina"}]}`,
+		"nobody":      `{"contacts":[]}`,
+	} {
+		if code, body := b.read("/contacts?q=" + query); code != 200 || body != want {
+			t.Errorf("%s is %d %s", query, code, body)
+		}
+	}
+	if n := f.count("contacts.getContacts"); n != 1 {
+		t.Errorf("the book was read %d times", n)
+	}
+	if code, body := b.read("/contacts?q=+"); code != 422 {
+		t.Errorf("no query is %d %s", code, body)
+	}
+	session.book.forget()
+	b.read("/contacts?q=bea")
+	if n := f.count("contacts.getContacts"); n != 2 {
+		t.Errorf("after a write the book was read %d times", n)
+	}
+}
+
+// lists makes the fake's chat list everybody's chats, news left out.
+func (f *fakeTelegram) lists(b *bridge) {
+	users, chats := everybody()
+	when(f, func(*tg.AccountGetNotifySettingsRequest) (bin.Encoder, error) { return &tg.PeerNotifySettings{}, nil })
+	when(f, func(*tg.MessagesGetDialogFiltersRequest) (bin.Encoder, error) {
+		return &tg.MessagesDialogFilters{}, nil
+	})
+	when(f, func(req *tg.MessagesGetDialogsRequest) (bin.Encoder, error) {
+		if req.FolderID == 1 || req.OffsetID != 0 {
+			return &tg.MessagesDialogs{}, nil
+		}
+		muted := &tg.Dialog{Peer: withBea(), TopMessage: 3}
+		muted.NotifySettings.SetMuteUntil(MUTED_FOREVER)
+		inForumNow := &tg.Dialog{Peer: inForum(), TopMessage: 40}
+		inForumNow.SetPts(11)
+		return &tg.MessagesDialogs{
+			Dialogs: []tg.DialogClass{&tg.Dialog{Peer: inTeam(), TopMessage: 5}, inForumNow, muted},
+			Messages: []tg.MessageClass{
+				b.wrote(5, inTeam(), bea.ID, "x"), b.wrote(40, inForum(), bea.ID, "x"), b.wrote(3, withBea(), 0, "x"),
+			},
+			Users: users, Chats: chats,
+		}, nil
+	})
+}
+
+// The chat list is every chat Telegram lists and every other the bridge saw, by
+// address, in pages that neither skip nor repeat; a chat on ignore keeps no last
+// activity. Catches a chat a consumer can never choose to watch, and the traces of
+// one it asked to forget.
+func TestTheChatListIsEveryChat(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	f.lists(b)
+	b.rule(session, `{"revision":"r1","mode":"all","ignore":["-4001"]}`)
+	b.hears(session, message(b.wrote(9, &tg.PeerUser{UserID: carl.ID}, 0, "hi")))
+	at := stamp(b.now())
+	code, body := b.read("/chats?limit=3")
+	want := `{"chats":[{"address":"-1000000007001","kind":"group","name":"Forum","admin":false,"muted":false,"archived":false,"last_activity":"` + at + `"},` +
+		`{"address":"-4001","kind":"group","name":"Team","members":4,"admin":false,"muted":false,"archived":false},` +
+		`{"address":"5001","kind":"direct","name":"Bea Ruiz","admin":false,"muted":true,"archived":false,"last_activity":"` + at + `"}],"next_cursor":`
+	if code != 200 || !strings.HasPrefix(body, want) {
+		t.Fatalf("the list is %d\n%s\nnot\n%s", code, body, want)
+	}
+	var page struct {
+		Chats []chatListing `json:"chats"`
+		Next  *string       `json:"next_cursor"`
+	}
+	decode(t, []byte(body), &page)
+	b.hears(session, message(b.wrote(41, inForum(), bea.ID, "busy"))) // which moves nobody's place
+	code, body = b.read("/chats?limit=3&cursor=" + *page.Next)
+	page.Next = nil
+	decode(t, []byte(body), &page)
+	if code != 200 || len(page.Chats) != 1 || page.Chats[0].Address != "5002" || page.Next != nil {
+		t.Errorf("the next page is %d %s", code, body)
+	}
+	if n := f.count("messages.getDialogs"); n != 2 {
+		t.Errorf("the list was read in %d calls", n)
+	}
+	for chat, want := range map[string]string{
+		"-4001":          `{"address":"-4001","kind":"group","name":"Team","members":4,"admin":false}`,
+		"-1000000008001": `{"address":"-1000000008001","kind":"channel","name":"News","members":300,"admin":false,"broadcast":true}`,
+		"5001":           `{"address":"5001","kind":"direct","name":"Bea Ruiz"}`,
+	} {
+		if code, body := b.read("/chats/" + chat); code != 200 || body != want {
+			t.Errorf("%s is %d %s", chat, code, body)
+		}
+	}
+	if code, body := b.read("/chats/-4999"); code != 404 || !strings.Contains(body, "unknown_chat") {
+		t.Errorf("a chat never met is %d %s", code, body)
+	}
+	if code, body := b.read("/chats/Team"); code != 400 {
+		t.Errorf("no address is %d %s", code, body)
+	}
+}
+
+// Who is in a chat, with their role, when they came and by whom; a large group in
+// pages, one that lists less than it counts said to be incomplete, one that hides
+// its members said so. Catches somebody taken to have left because the list was cut.
+func TestWhoIsInAChat(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	joined := b.date() - 3600
+	users, chats := everybody()
+	when(f, func(req *tg.MessagesGetFullChatRequest) (bin.Encoder, error) {
+		return &tg.MessagesChatFull{Users: users, Chats: chats, FullChat: &tg.ChatFull{ID: req.ChatID, Participants: &tg.ChatParticipants{
+			ChatID: req.ChatID, Participants: []tg.ChatParticipantClass{
+				&tg.ChatParticipantCreator{UserID: bea.ID}, &tg.ChatParticipantAdmin{UserID: testUser, InviterID: bea.ID, Date: joined},
+				&tg.ChatParticipant{UserID: carl.ID, InviterID: testUser, Date: joined},
+			},
+		}}}, nil
+	})
+	at := stamp(unix(joined))
+	code, body := b.read("/chats/-4001/members")
+	want := `{"members":[{"address":"5001","name":"Bea Ruiz","role":"creator"},{"address":"5491155550100","name":"Ana Test","role":"admin","joined_at":"` + at +
+		`","invited_by":"5001"},{"address":"5002","name":"Carl","role":"member","joined_at":"` + at + `","invited_by":"5491155550100"}],"next_cursor":null,"complete":true,"hidden":false}`
+	if code != 200 || body != want {
+		t.Errorf("a group's members are %d\n%s\nnot\n%s", code, body, want)
+	}
+
+	when(f, func(req *tg.ChannelsGetParticipantsRequest) (bin.Encoder, error) {
+		all := []tg.ChannelParticipantClass{
+			&tg.ChannelParticipantCreator{UserID: bea.ID}, &tg.ChannelParticipantSelf{UserID: testUser, InviterID: bea.ID, Date: joined},
+			&tg.ChannelParticipant{UserID: carl.ID, Date: joined},
+		}
+		from := min(req.Offset, len(all))
+		return &tg.ChannelsChannelParticipants{Count: 3, Participants: all[from:min(from+req.Limit, 3)], Users: users, Chats: chats}, nil
+	})
+	var page membersPage
+	var seen []string
+	query := "?limit=2"
+	for range 3 {
+		code, body := b.read("/chats/" + forumChat + "/members" + query)
+		if code != 200 {
+			t.Fatalf("a large group's members are %d %s", code, body)
+		}
+		page = membersPage{}
+		decode(t, []byte(body), &page)
+		for _, one := range page.Members {
+			seen = append(seen, one.Address+" "+one.Role)
+		}
+		if page.NextCursor == nil {
+			break
+		}
+		query = "?limit=2&cursor=" + *page.NextCursor
+	}
+	if want := []string{"5001 creator", "5491155550100 member", "5002 member"}; !slices.Equal(seen, want) || page.Complete || page.Hidden {
+		t.Errorf("3 of a group's 300 members are %v, complete %v", seen, page.Complete)
+	}
+	when(f, func(*tg.ChannelsGetFullChannelRequest) (bin.Encoder, error) {
+		full := &tg.ChannelFull{ID: forum.ID, ChatPhoto: &tg.PhotoEmpty{}}
+		full.SetParticipantsCount(3)
+		return &tg.MessagesChatFull{FullChat: full}, nil
+	})
+	if _, body := b.read("/chats/" + forumChat + "/members"); !strings.Contains(body, `"complete":true`) {
+		t.Errorf("3 of 3 members are %s", body)
+	}
+	when(f, func(*tg.ChannelsGetParticipantsRequest) (bin.Encoder, error) {
+		return nil, tgerr.New(400, "CHAT_ADMIN_REQUIRED")
+	})
+	if code, body := b.read("/chats/" + newsChat + "/members"); code != 200 || body != `{"members":[],"next_cursor":null,"complete":false,"hidden":true}` {
+		t.Errorf("hidden members are %d %s", code, body)
+	}
+	if code, body := b.read("/chats/5001/members"); code != 422 {
+		t.Errorf("a person's members are %d %s", code, body)
+	}
+}
+
+// write is a write under the session's path.
+func (b *bridge) writes(method, path, body string) (int, string) {
+	b.t.Helper()
+	resp, data := b.request(method, "/sessions/"+testKey.String()+path, body)
+	return resp.StatusCode, strings.TrimSpace(string(data))
+}
+
+// A group is made with whoever Telegram seats, naming whom it did not; a chat is
+// joined by link or handle, whether or not the account was in it, and one that asks
+// its admins first says so. Catches a group made without the person it was made for
+// and nobody told.
+func TestAChatIsMadeOrJoined(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	f.goesBy()
+	made := &tg.Chat{ID: 4100, Title: "Plans", ParticipantsCount: 2, Creator: true, Photo: &tg.ChatPhotoEmpty{}}
+	when(f, func(req *tg.MessagesCreateChatRequest) (bin.Encoder, error) {
+		return &tg.MessagesInvitedUsers{
+			Updates:         &tg.Updates{Chats: []tg.ChatClass{made}},
+			MissingInvitees: []tg.MissingInvitee{{UserID: carl.ID}},
+		}, nil
+	})
+	code, body := b.writes("POST", "/chats", `{"name":" Plans ","members":["@bea","5002"]}`)
+	if code != 200 || !strings.HasPrefix(body, `{"address":"-4100","kind":"group","name":"Plans","members":2,"admin":true,"not_added":[{"address":"5002","message":`) {
+		t.Errorf("a group made is %d %s", code, body)
+	}
+	if req := last[*tg.MessagesCreateChatRequest](f); req.Title != "Plans" || len(req.Users) != 2 {
+		t.Errorf("asked for %+v", req)
+	}
+	for body, want := range map[string]int{
+		`{"name":"","members":["5001"]}`: 422, `{"name":"x","members":[]}`: 422, `{"name":"x","members":["999"]}`: 404,
+		`{"name":"x","members":["@nobody"]}`: 404, `{"name":"x","members":["Bea"]}`: 422, `{`: 400,
+	} {
+		if code, answer := b.writes("POST", "/chats", body); code != want {
+			t.Errorf("%s answered %d %s", body, code, answer)
+		}
+	}
+
+	_, chats := everybody()
+	in := func(class tg.ChatClass) bin.Encoder {
+		return &tg.MessagesChatInviteJoinResultOk{Updates: &tg.Updates{Chats: []tg.ChatClass{class}}}
+	}
+	when(f, func(req *tg.MessagesImportChatInviteRequest) (bin.Encoder, error) {
+		switch req.Hash {
+		case "new":
+			return in(chats[1]), nil
+		case "in":
+			return nil, tgerr.New(400, "USER_ALREADY_PARTICIPANT")
+		case "ask":
+			return nil, tgerr.New(400, "INVITE_REQUEST_SENT")
+		}
+		return nil, tgerr.New(400, "INVITE_HASH_EXPIRED")
+	})
+	when(f, func(*tg.MessagesCheckChatInviteRequest) (bin.Encoder, error) {
+		return &tg.ChatInviteAlready{Chat: chats[0]}, nil
+	})
+	when(f, func(req *tg.ContactsResolveUsernameRequest) (bin.Encoder, error) {
+		return &tg.ContactsResolvedPeer{Peer: inNews(), Chats: chats}, nil
+	})
+	when(f, func(*tg.ChannelsJoinChannelRequest) (bin.Encoder, error) { return in(chats[2]), nil })
+	for body, want := range map[string]string{
+		`{"link":"https://t.me/+new"}`:        `200 {"address":"-1000000007001","kind":"group","name":"Forum","admin":false}`,
+		`{"link":"t.me/joinchat/in"}`:         `200 {"address":"-4001","kind":"group","name":"Team","members":4,"admin":false}`,
+		`{"link":"tg://join?invite=ask"}`:     `202 {"asked":true}`,
+		`{"handle":"@News"}`:                  `200 {"address":"-1000000008001","kind":"channel","name":"News","admin":false,"broadcast":true}`,
+		`{"link":"https://t.me/news"}`:        `200 {"address":"-1000000008001","kind":"channel","name":"News","admin":false,"broadcast":true}`,
+		`{"link":"https://t.me/+gone"}`:       `404 {"code":"unknown_chat"`,
+		`{"link":"https://example.com/+new"}`: `422 {"code":"invalid"`,
+		`{"handle":"@bea"}`:                   `422 {"code":"invalid"`,
+	} {
+		if code, answer := b.writes("POST", "/chats/join", body); !strings.HasPrefix(fmt.Sprint(code, " ", answer), want) {
+			t.Errorf("%s answered %d %s", body, code, answer)
+		}
+	}
+}
+
+// A chat is renamed and left, and people come into it and are taken out; a refusal
+// says why, a seat Telegram would not fill is named, and nobody is taken out when
+// one of them is not there. Catches a refusal taken for a fault of the bridge's.
+func TestAChatIsChanged(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	users, chats := everybody()
+	done := func() bin.Encoder { return &tg.Updates{Users: users, Chats: chats} }
+	when(f, func(*tg.MessagesEditChatTitleRequest) (bin.Encoder, error) { return done(), nil })
+	when(f, func(*tg.ChannelsEditTitleRequest) (bin.Encoder, error) {
+		return nil, tgerr.New(400, "CHAT_ADMIN_REQUIRED")
+	})
+	if code, body := b.writes("PATCH", "/chats/-4001", `{"name":"Crew"}`); code != 200 || last[*tg.MessagesEditChatTitleRequest](f).Title != "Crew" {
+		t.Errorf("a rename answered %d %s", code, body)
+	}
+	if code, body := b.writes("PATCH", "/chats/"+forumChat, `{"name":"Crew"}`); code != 403 {
+		t.Errorf("a rename by no admin answered %d %s", code, body)
+	}
+	if code, body := b.writes("PATCH", "/chats/5001", `{"name":"Crew"}`); code != 422 {
+		t.Errorf("a person's rename answered %d %s", code, body)
+	}
+
+	when(f, func(req *tg.MessagesAddChatUserRequest) (bin.Encoder, error) {
+		if req.UserID.(*tg.InputUser).UserID == carl.ID {
+			return nil, tgerr.New(403, "USER_PRIVACY_RESTRICTED")
+		}
+		return &tg.MessagesInvitedUsers{Updates: done().(tg.UpdatesClass)}, nil
+	})
+	if code, body := b.writes("POST", "/chats/-4001/members", `{"members":["5001"]}`); code != 200 {
+		t.Errorf("somebody added answered %d %s", code, body)
+	}
+	if code, body := b.writes("POST", "/chats/-4001/members", `{"members":["5001","5002"]}`); code != 422 ||
+		!strings.Contains(body, `"not_added":[{"address":"5002"`) {
+		t.Errorf("somebody not added answered %d %s", code, body)
+	}
+	when(f, func(*tg.ChannelsInviteToChannelRequest) (bin.Encoder, error) {
+		return &tg.MessagesInvitedUsers{Updates: done().(tg.UpdatesClass), MissingInvitees: []tg.MissingInvitee{{UserID: carl.ID}}}, nil
+	})
+	if code, body := b.writes("POST", "/chats/"+forumChat+"/members", `{"members":["5001","5002"]}`); code != 422 || strings.Contains(body, `"5001"`) {
+		t.Errorf("a large group's answered %d %s", code, body)
+	}
+
+	when(f, func(req *tg.ChannelsGetParticipantRequest) (bin.Encoder, error) {
+		if req.Participant.(*tg.InputPeerUser).UserID == carl.ID {
+			return nil, tgerr.New(400, "USER_NOT_PARTICIPANT")
+		}
+		return &tg.ChannelsChannelParticipant{Participant: &tg.ChannelParticipant{UserID: bea.ID}}, nil
+	})
+	var bans []bool
+	when(f, func(req *tg.ChannelsEditBannedRequest) (bin.Encoder, error) {
+		bans = append(bans, req.BannedRights.ViewMessages)
+		return done(), nil
+	})
+	if code, body := b.writes("DELETE", "/chats/"+forumChat+"/members", `{"members":["5001","5002"]}`); code != 422 ||
+		!strings.Contains(body, `"not_removed":[{"address":"5002"`) || len(bans) != 0 {
+		t.Errorf("somebody who is not there answered %d %s, and %v were banned", code, body, bans)
+	}
+	if code, body := b.writes("DELETE", "/chats/"+forumChat+"/members", `{"members":["5001"]}`); code != 200 || !slices.Equal(bans, []bool{true, false}) {
+		t.Errorf("somebody taken out answered %d %s, by %v", code, body, bans)
+	}
+
+	when(f, func(*tg.MessagesDeleteChatUserRequest) (bin.Encoder, error) { return done(), nil })
+	when(f, func(*tg.ChannelsLeaveChannelRequest) (bin.Encoder, error) {
+		return nil, tgerr.New(400, "USER_NOT_PARTICIPANT")
+	})
+	if code, body := b.writes("DELETE", "/chats/-4001", ""); code != 200 {
+		t.Errorf("a leave answered %d %s", code, body)
+	}
+	if code, body := b.writes("DELETE", "/chats/"+forumChat, ""); code != 404 {
+		t.Errorf("a chat the account is not in answered %d %s", code, body)
+	}
+}

@@ -366,10 +366,11 @@ center's digit five times as the code: a pairing end to end with no phone.
   The handler writes every item durably before it returns, retrying until the
   write lands, and never fails: an error would let the state move past an
   update never written (API.md, Intake and delivery guarantees).
-- **The bridge's own sends** are left out of the update state on purpose:
-  Telegram answers a send with a bare id and its pts, and taking that pts would
-  step over the message itself. The bridge asks for the difference after a send
-  instead, and the echo comes by it, whole.
+- **What the bridge does itself** Telegram tells it only in the answer to the
+  call, so an answer goes through the update state as any update does, and the
+  echo comes by it. A send in a direct chat is answered with a bare id and its
+  pts, and taking that pts would step over the message itself: the bridge asks
+  for the difference after it instead.
 - **The chat list** is read on connect, at most daily, paced and waiting out
   floods: each chat's marks (muted, archived, pinned), its size, and the peers a
   send needs, for chats quiet since the bridge first heard them.
@@ -385,7 +386,7 @@ center's digit five times as the code: a pairing end to end with no phone.
   `FLOOD_WAIT_X` lasts, every caller of that family gets `429` with
   `Retry-After`, at once; a `SLOWMODE_WAIT_X` holds back sends to its group
   alone. The bridge waits out 5 seconds or less on
-  a read itself, and waits out every flood on intake's own reads (catch-up,
+  a consumer's call itself, and waits out every flood on intake's own reads (catch-up,
   reading a chat back), which must not fail. `PEER_FLOOD` is `422 refused`.
 - **Peers.** Telegram needs an access hash to address anybody. The bridge keeps
   each person's and chat's, from every update, chat list and history page it
@@ -402,6 +403,28 @@ center's digit five times as the code: a pairing end to end with no phone.
   answers a data center's "no such key" by making another, which belongs to
   nobody; the bridge keeps the session's own and dials with it again, so a data
   center's hiccup never ends a session.
+
+## Reads and history
+
+- **Who is asked for.** A read takes a person's id, `@handle` or `+<E.164>`, and
+  a chat's address or its `@handle`. A handle or a number is asked of Telegram
+  once an hour at most. The account's own number, with `+` or without, is its
+  own chat.
+- **The address book** (`GET /contacts`) is read whole at most every 5 minutes
+  and matched in the bridge. On WhatsApp an address is a number, so digits match
+  it; here they match the number Telegram gives the account for its contact, or
+  the id, and the answer never carries the number.
+- **Members** of a large group come in Telegram's own order, the newest first.
+  Telegram lists at most some thousands of a group's, and may hide them from all
+  but its admins: `complete` compares what was listed with the group's size, and
+  `hidden` says Telegram refused the list.
+- **A page of history** is Telegram's own, any chat, whatever the rule. What came
+  in is `read`; what the account sent is `read` as far as the other side has
+  read, else `sent`. Its media are served like any, for the session's window.
+- **A history request** is served from the same pages, one of the session's
+  requests after another, a page each, waiting out every flood. It goes on where
+  it was after a restart. The rule judges the chat again with each page: a chat
+  let go meanwhile ends it, `refused`.
 
 ## Capabilities
 

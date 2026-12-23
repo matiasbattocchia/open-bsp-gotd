@@ -876,6 +876,10 @@ Writes on chats, where the platform allows:
 | `POST /sessions/{session}/chats/{chat}/members` | `{members}` | Add |
 | `DELETE /sessions/{session}/chats/{chat}/members` | `{members}` | Remove |
 
+A chat whose admins let people in one by one answers a join with `202
+{"asked": true}`: the request is made, and the chat's own room line says when
+the account is in.
+
 The platform's refusals pass through: `403` when the account is no admin, `404`
 for a chat it is not in, `422` naming each seat it would not fill. What the
 consumer sees of a change afterwards is the chat's own room line.
@@ -1195,6 +1199,8 @@ into open-bsp-whatsmeow's copy when it serves 2.1:
    references. On open-bsp-whatsmeow it is the session's number.
 6. **`email_code_unsupported`**, a pairing's reason ([When pairing
    fails](#when-pairing-fails)).
-7. **What is sealed on Telegram** is gotd's session as a whole, which holds the
+7. **`202 {"asked": true}`** on a join ([Rooms](#rooms)). open-bsp-whatsmeow
+   joins nothing.
+8. **What is sealed on Telegram** is gotd's session as a whole, which holds the
    auth key of every data center the account reached, not one key
    ([Sealing](#sealing)). Wording only; nothing changes for WhatsApp.

@@ -116,6 +116,18 @@ func (s *Server) capabilities() map[string]any {
 		"pairing":  map[string][]string{"methods": {"qr", "phone"}, "steps": {"code", "password"}},
 		"window":   map[string]int{"default_hours": s.cfg.WindowHours, "max_hours": s.cfg.WindowMaxHours},
 		"filter":   map[string]any{"watch_only": []string{"broadcast", "min_members"}},
+		"chats":    map[string]any{"list": "all", "join": []string{"link", "handle"}},
+		"history":  map[string]any{"at_pairing": false, "read": "page", "request": "since"},
+		"members": map[string]any{
+			"roles": []string{roleCreator, roleAdmin, roleMember}, "joined_at": true, "invited_by": true, "paged": true,
+		},
+		"people":     map[string]any{"kinds": []string{"id", "username", "phone"}, "about": true, "picture_visibility": true},
+		"media":      map[string]any{"fetch": "lazy", "until": "ack", "max_bytes": MEDIA_MAX},
+		"formatting": "entities",
+		"revokes":    map[string]bool{"chatless": true},
+		"words": []string{
+			"connected", "disconnected", "logged_out", "banned", "restricted", "profile", "gap", "history_done",
+		},
 	}
 }
 
@@ -123,6 +135,16 @@ func (s *Server) capabilities() map[string]any {
 // naming the capability that would.
 func unsupported(w http.ResponseWriter, capability, message string) {
 	apiError(w, http.StatusNotImplemented, "unsupported", message, map[string]any{"capability": capability})
+}
+
+// frozen answers a write for an account Telegram froze, which only reads: what its
+// session's own capabilities say (dispatch.sends false).
+func frozen(w http.ResponseWriter, extra map[string]any) {
+	body := map[string]any{"capability": "dispatch.sends"}
+	for key, value := range extra {
+		body[key] = value
+	}
+	apiError(w, http.StatusNotImplemented, "unsupported", "Telegram froze the account: it reads, and sends nothing", body)
 }
 
 // notYet answers a route of API.md this build does not serve yet, naming the

@@ -14,6 +14,8 @@ import (
 	"github.com/gotd/td/telegram/updates"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
+
+	"github.com/matiasbattocchia/open-bsp-gotd/mapping"
 )
 
 // A session's link is its Telegram client, from the moment the bridge holds the
@@ -48,9 +50,12 @@ const (
 	wordDisconnected = "disconnected"
 )
 
-// updateSink is where a link's updates go in: gotd's update manager.
+// updateSink is where a link's updates go in: gotd's update manager. HandleAffected
+// moves its place past what a call of the account's own did, which it says no more
+// of.
 type updateSink interface {
 	Handle(ctx context.Context, u tg.UpdatesClass) error
+	HandleAffected(ctx context.Context, channelID int64, pts, ptsCount int) error
 }
 
 // link is a session's client and what is known of it.
@@ -90,6 +95,42 @@ func (s *Session) api() (*tg.Client, error) {
 		return nil, errNotConnected
 	}
 	return l.api, nil
+}
+
+// heard hands the session's updates the answer to a call it made. Telegram tells the
+// client that makes a change of it there alone, so it is an update like any other,
+// in its turn: what was sent or changed comes out on the stream as the account's
+// own. An answer that says less than what happened (a short one, or none) has the
+// session ask for what it missed instead, in the chat's own sequence for a `-100`
+// chat.
+func (m *Manager) heard(session *Session, chat string, answer tg.UpdatesClass) {
+	l := &session.link
+	l.mu.Lock()
+	updates := l.updates
+	l.mu.Unlock()
+	if updates == nil {
+		return
+	}
+	switch answer.(type) {
+	case *tg.Updates, *tg.UpdatesCombined, *tg.UpdateShort:
+	default:
+		answer = &tg.UpdatesTooLong{}
+		if kind, id, err := mapping.ParseChatAddress(chat); err == nil && kind == mapping.Channel {
+			answer = &tg.Updates{Updates: []tg.UpdateClass{&tg.UpdateChannelTooLong{ChannelID: id}}}
+		}
+	}
+	go func() { _ = updates.Handle(m.life, answer) }()
+}
+
+// affected moves the session's place past what a call of its own did to its
+// messages, which nobody needs told: a chat it marked read.
+func (l *link) affected(ctx context.Context, done *tg.MessagesAffectedMessages) {
+	l.mu.Lock()
+	updates := l.updates
+	l.mu.Unlock()
+	if updates != nil {
+		go func() { _ = updates.HandleAffected(ctx, 0, done.Pts, done.PtsCount) }()
+	}
 }
 
 // open says the link is up: its connection, and its updates being applied. It
@@ -412,6 +453,7 @@ func (m *Manager) beside(ctx context.Context, session *Session) {
 	defer together.Wait()
 	together.Go(func() { m.watchChatList(ctx, session) })
 	together.Go(func() { m.readChatsBack(ctx, session) })
+	together.Go(func() { m.serveHistory(ctx, session) })
 	together.Go(func() { m.readProfiles(ctx, session) })
 	together.Go(func() { m.watchOwnProfile(ctx, session) })
 	state, err := client.FreezeState(ctx)

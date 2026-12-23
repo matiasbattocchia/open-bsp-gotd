@@ -159,7 +159,9 @@ func (r *run) holding(ctx context.Context, medium string) (at messageKey, found 
 	return at, true, nil
 }
 
-func writeIndexed(ctx context.Context, db execer, session string, at messageKey, message *indexed) error {
+// writeIndexed keeps what is remembered of a message, over what was, or only when
+// nothing was.
+func writeIndexed(ctx context.Context, db execer, session string, at messageKey, message *indexed, over bool) error {
 	choices := ""
 	if message.choices != nil {
 		raw, err := json.Marshal(message.choices)
@@ -172,8 +174,9 @@ func writeIndexed(ctx context.Context, db execer, session string, at messageKey,
 		insert into bridge_messages (session, chat, id, shared, at, medium, played, choices)
 		values ($1, $2, $3, $4, $5, $6, $7, $8)
 		on conflict (session, chat, id) do update set
-			medium = excluded.medium, played = excluded.played, choices = excluded.choices`,
-		session, at.chat, at.id, !strings.HasPrefix(at.chat, "-100"), millis(message.at), message.medium, message.played, choices)
+			medium = excluded.medium, played = excluded.played, choices = excluded.choices
+			where $9`,
+		session, at.chat, at.id, !strings.HasPrefix(at.chat, "-100"), millis(message.at), message.medium, message.played, choices, over)
 	return err
 }
 

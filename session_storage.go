@@ -134,8 +134,9 @@ func homeKey(ctx context.Context, data []byte) authKey {
 }
 
 // readRow reads the row once, and again while its keys do not open, since the
-// key that opens them may come back, or while a paired session has none. A store that cannot be read is an error of
-// its own, never remembered and never "not found".
+// key that opens them may come back, or while a paired session has none. A store
+// that cannot be read is an error of its own, never remembered and never "not
+// found".
 func (s *sessionStorage) readRow(ctx context.Context) error {
 	if s.read && s.unreadable == nil && (s.current != nil || !s.paired) {
 		return nil

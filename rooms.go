@@ -46,12 +46,12 @@ func (r *run) service(ctx context.Context, msg *tg.MessageService) error {
 		moment, id = time.Time{}, 0
 	case *tg.MessageActionChatMigrateTo:
 		judged, moment, id = lineAlways, time.Time{}, 0
-		if err := r.m.movedChat(ctx, r.session, chat, channelAddress(action.ChannelID)); err != nil {
+		if err := r.moved(ctx, chat, channelAddress(action.ChannelID)); err != nil {
 			return err
 		}
 	case *tg.MessageActionChannelMigrateFrom:
 		judged, moment, id = lineAlways, time.Time{}, 0
-		if err := r.m.movedChat(ctx, r.session, groupAddress(action.ChatID), chat); err != nil {
+		if err := r.moved(ctx, groupAddress(action.ChatID), chat); err != nil {
 			return err
 		}
 	}
@@ -151,6 +151,14 @@ func (r *run) service(ctx context.Context, msg *tg.MessageService) error {
 		r.newest(chat, msg.ID)
 	}
 	return r.chatLine(ctx, line, at)
+}
+
+// moved keeps a group's upgrade, once it is said live.
+func (r *run) moved(ctx context.Context, from, to string) error {
+	if r.history {
+		return nil
+	}
+	return r.m.movedChat(ctx, r.session, from, to)
 }
 
 // actionName is a service message's action, by Telegram's own word.

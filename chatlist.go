@@ -54,7 +54,14 @@ func (m *Manager) watchChatList(ctx context.Context, session *Session) {
 	}
 }
 
+// One read runs at a time.
 func (m *Manager) readChatList(ctx context.Context, session *Session) error {
+	session.listing.Lock()
+	defer session.listing.Unlock()
+	return m.readChatListNow(ctx, session)
+}
+
+func (m *Manager) readChatListNow(ctx context.Context, session *Session) error {
 	api, err := session.api()
 	if err != nil {
 		return err
@@ -76,7 +83,22 @@ func (m *Manager) readChatList(ctx context.Context, session *Session) error {
 		}
 	}
 	m.log.Info("the chat list is read", "session", session.key(), "chats", len(seen))
+	states, err := m.store.chatStates(ctx, session.key().String())
+	if err != nil {
+		return err
+	}
 	return m.inTurn(ctx, session, func(r *run) error {
+		for chat, state := range states { // the ones taken off the list since
+			if !state.Listed || seen[chat] {
+				continue
+			}
+			now, err := r.chatState(ctx, chat)
+			if err != nil {
+				return err
+			}
+			now.Listed, now.LastAt = false, 0
+			r.change(chat, now)
+		}
 		r.change(chatListKey, chatState{ReadAt: millis(m.now())})
 		return nil
 	})
@@ -143,6 +165,7 @@ func (m *Manager) readChatFolder(ctx context.Context, session *Session, api *tg.
 		fresh := 0
 		if err := m.inTurn(ctx, session, func(r *run) error {
 			r.name(page.GetUsers(), page.GetChats())
+			dates := datesOf(page)
 			for _, class := range page.GetDialogs() {
 				dialog, ok := class.(*tg.Dialog)
 				if !ok || seen[peerAddress(dialog.Peer)] {
@@ -150,7 +173,7 @@ func (m *Manager) readChatFolder(ctx context.Context, session *Session, api *tg.
 				}
 				seen[peerAddress(dialog.Peer)] = true
 				fresh++
-				if err := r.listed(ctx, dialog, archive); err != nil {
+				if err := r.listed(ctx, dialog, archive, unix(dates[messageKey{peerAddress(dialog.Peer), dialog.TopMessage}])); err != nil {
 					return err
 				}
 			}
@@ -173,19 +196,7 @@ func (m *Manager) readChatFolder(ctx context.Context, session *Session, api *tg.
 // nextDialogs moves the read past a page: past its last chat whose newest message
 // came with it.
 func nextDialogs(ctx context.Context, session *Session, page tg.ModifiedMessagesDialogs, req *tg.MessagesGetDialogsRequest) bool {
-	type place struct {
-		peer string
-		id   int
-	}
-	dates := make(map[place]int)
-	for _, class := range page.GetMessages() {
-		switch msg := class.(type) {
-		case *tg.Message:
-			dates[place{peerAddress(msg.PeerID), msg.ID}] = msg.Date
-		case *tg.MessageService:
-			dates[place{peerAddress(msg.PeerID), msg.ID}] = msg.Date
-		}
-	}
+	dates := datesOf(page)
 	dialogs := page.GetDialogs()
 	for i := len(dialogs) - 1; i >= 0; i-- {
 		dialog, ok := dialogs[i].(*tg.Dialog)
@@ -193,7 +204,7 @@ func nextDialogs(ctx context.Context, session *Session, page tg.ModifiedMessages
 			continue
 		}
 		chat := peerAddress(dialog.Peer)
-		date, found := dates[place{chat, dialog.TopMessage}]
+		date, found := dates[messageKey{chat, dialog.TopMessage}]
 		if !found {
 			continue
 		}
@@ -207,14 +218,36 @@ func nextDialogs(ctx context.Context, session *Session, page tg.ModifiedMessages
 	return false
 }
 
-// listed takes in what the list says of one chat.
-func (r *run) listed(ctx context.Context, dialog *tg.Dialog, archive int) error {
+// datesOf is when each message a page of the list came with was sent.
+func datesOf(page tg.ModifiedMessagesDialogs) map[messageKey]int {
+	dates := make(map[messageKey]int)
+	for _, class := range page.GetMessages() {
+		switch msg := class.(type) {
+		case *tg.Message:
+			dates[messageKey{peerAddress(msg.PeerID), msg.ID}] = msg.Date
+		case *tg.MessageService:
+			dates[messageKey{peerAddress(msg.PeerID), msg.ID}] = msg.Date
+		}
+	}
+	return dates
+}
+
+// listed takes in what the list says of one chat, its newest message sent at at.
+func (r *run) listed(ctx context.Context, dialog *tg.Dialog, archive int, at time.Time) error {
 	chat := peerAddress(dialog.Peer)
 	state, err := r.hear(ctx, chat)
 	if err != nil {
 		return err
 	}
 	state.Archived, state.MutedUntil = archive == folderArchive, muteOf(dialog.NotifySettings)
+	state.Listed, state.LastAt = true, millis(at)
+	if kind, name, _, err := r.chatFacts(ctx, chat); err != nil {
+		return err
+	} else if verdict, err := r.m.judgeChat(ctx, r.session, sighting{
+		chat: chat, kind: kind, line: lineTraffic, name: name, members: state.Members,
+	}); err != nil || verdict == refuseIgnored {
+		state.LastAt = 0 // a chat turned away keeps no trace of its activity
+	}
 	r.change(chat, state)
 	channel, ok := r.chats[chat].(*tg.Channel)
 	if pts, known := dialog.GetPts(); ok && known {

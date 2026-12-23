@@ -382,6 +382,9 @@ func (m *Manager) forgetIgnored(ctx context.Context, session *Session, rule *fil
 	if rule == nil || len(rule.ignore) == 0 {
 		return nil
 	}
+	if err := m.forgetIgnoredListed(ctx, session, rule); err != nil {
+		return err
+	}
 	records := &session.chats
 	records.mu.Lock()
 	defer records.mu.Unlock()
@@ -407,4 +410,33 @@ func (m *Manager) forgetIgnored(ctx context.Context, session *Session, rule *fil
 		}
 	}
 	return nil
+}
+
+// forgetIgnoredListed is forgetIgnored for what the chat list said (chatlist.go).
+func (m *Manager) forgetIgnoredListed(ctx context.Context, session *Session, rule *filterRule) error {
+	states, err := m.store.chatStates(ctx, session.key().String())
+	if err != nil {
+		return err
+	}
+	return m.inTurn(ctx, session, func(r *run) error {
+		for chat, state := range states {
+			if state.LastAt == 0 {
+				continue
+			}
+			kind, _, _, err := r.chatFacts(ctx, chat)
+			if err != nil {
+				return err
+			}
+			if rule.admit(filterItem{chat: chat, kind: kind}) != refuseIgnored {
+				continue
+			}
+			now, err := r.chatState(ctx, chat)
+			if err != nil {
+				return err
+			}
+			now.LastAt = 0
+			r.change(chat, now)
+		}
+		return nil
+	})
 }

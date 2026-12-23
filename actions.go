@@ -201,7 +201,7 @@ func (r *run) edited(ctx context.Context, update tg.UpdateClass, class tg.Messag
 	if err != nil {
 		return err
 	}
-	now := r.part(ctx, chat, msg)
+	now := r.standing(ctx, chat, msg)
 	// what the bridge does not remember may have moved: said, it is remembered from here
 	buttons := (was == nil && now.choices != nil) || (was != nil && !sameChoices(was.choices, now.choices))
 	medium := was == nil || was.medium != now.medium
@@ -220,7 +220,6 @@ func (r *run) edited(ctx context.Context, update tg.UpdateClass, class tg.Messag
 	}
 	sender := r.senderOf(msg.Out, msg.FromID, msg.PeerID)
 	original := r.session.messageID(chat, msg.ID)
-	r.envelope(ctx, chat, msg, &now.content)
 	if now.content.Type == "data" && now.content.Kind != "interactive" && medium && was != nil {
 		// a checklist ticked, an invoice paid: what it holds, not its words
 		line := WebhookMessage{ConversationAddress: chat, Content: now.content, Timestamp: stamp(at)}
@@ -248,6 +247,13 @@ func (r *run) edited(ctx context.Context, update tg.UpdateClass, class tg.Messag
 	}
 	r.edit(line)
 	return nil
+}
+
+// standing is what a message says now, whole.
+func (r *run) standing(ctx context.Context, chat string, msg *tg.Message) part {
+	now := r.part(ctx, chat, msg)
+	r.envelope(ctx, chat, msg, &now.content)
+	return now
 }
 
 // editID is an edit's own id: when it was made, and a hash of what the message

@@ -62,8 +62,13 @@ type run struct {
 	states    map[string]*chatState
 	met       map[string]metPerson // profiles.go
 
-	// Lines read back or answered to a history request, not live.
+	// Lines of the past (history.go), of a chat judged before they were read: for the
+	// request named, or for a page, when it names none. seen is the account's newest
+	// message there that was read, and under how the calls they need are made.
 	history bool
+	request string
+	seen    int
+	under   calls
 }
 
 // outItem is one line of a batch, or a word.
@@ -98,7 +103,10 @@ func (r *run) name(users []tg.UserClass, chats []tg.ChatClass) {
 
 // fork is a run under r, for one update.
 func (r *run) fork() *run {
-	return &run{m: r.m, session: r.session, parent: r, users: r.users, chats: r.chats, history: r.history}
+	return &run{
+		m: r.m, session: r.session, parent: r, users: r.users, chats: r.chats,
+		history: r.history, request: r.request, seen: r.seen, under: r.under,
+	}
 }
 
 // join takes in what a fork became.
@@ -198,12 +206,12 @@ func (r *run) entries(mark func(*WebhookBatch)) ([]streamEntry, error) {
 func (r *run) remember(ctx context.Context, tx *sql.Tx) error {
 	key := r.session.key().String()
 	for at, message := range r.index {
-		if err := writeIndexed(ctx, tx, key, at, message); err != nil {
+		if err := writeIndexed(ctx, tx, key, at, message, !r.history); err != nil {
 			return err
 		}
 	}
 	for at, set := range r.reactions {
-		if err := writeReactions(ctx, tx, key, at, set, r.m.now()); err != nil {
+		if err := writeReactions(ctx, tx, key, at, set, r.m.now(), !r.history); err != nil {
 			return err
 		}
 	}
@@ -383,8 +391,12 @@ func (r *run) loss() loss {
 }
 
 // admits judges an item of a chat, naming the chat as far as the bridge knows it
-// without a read. A refused one yields nothing but its chat_seen.
+// without a read. A refused one yields nothing but its chat_seen. A line of the
+// past was judged by its chat before it was read, and is no activity of it.
 func (r *run) admits(ctx context.Context, line itemLine, chat string, at time.Time, message int) (bool, error) {
+	if r.history {
+		return true, nil
+	}
 	kind, name, members, err := r.chatFacts(ctx, chat)
 	if err != nil {
 		return false, err

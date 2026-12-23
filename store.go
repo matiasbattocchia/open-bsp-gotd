@@ -310,7 +310,8 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 // sessionTables are the tables whose rows end with their session, beside its row,
 // its keys, its rule and the chats it has seen, which end by calls of their own.
 var sessionTables = []string{"bridge_sync", "bridge_sync_chats", "bridge_readbacks", "bridge_peers",
-	"bridge_chat_state", "bridge_messages", "bridge_reactions", "bridge_profiles"}
+	"bridge_chat_state", "bridge_messages", "bridge_reactions", "bridge_profiles", "bridge_history_requests",
+	"bridge_dispatches"}
 
 // createTables makes the bridge's tables, the same on both engines but for how
 // each spells bytes and an id drawn in order.
@@ -469,6 +470,34 @@ func (s *Store) createTables(ctx context.Context) error {
 			picture_id text not null default '',
 			primary key (session, person)
 		)`,
+		// The history requests running (historyrequest.go), one a chat: what each asks
+		// for, the oldest message it read and how many it delivered.
+		`create table if not exists bridge_history_requests (
+			session        text not null,
+			chat           text not null,
+			id             text not null,
+			since_at       bigint not null default 0,
+			count          integer not null default 0,
+			before_message integer not null default 0,
+			messages       integer not null default 0,
+			started_at     bigint not null,
+			primary key (session, chat)
+		)`,
+		// Each keyed dispatch and its answer (dispatches.go): when it was last sent, and
+		// when it first was.
+		`create table if not exists bridge_dispatches (
+			session      text not null,
+			idem_key     text not null,
+			body_hash    text not null,
+			state        text not null,
+			status       integer not null default 0,
+			content_type text not null default '',
+			answer       text not null default '',
+			at           bigint not null,
+			first_at     bigint not null,
+			primary key (session, idem_key)
+		)`,
+		`create index if not exists bridge_dispatches_at on bridge_dispatches (at)`,
 	} {
 		if _, err := s.DB.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("create the tables: %w: %s", err, statement)
