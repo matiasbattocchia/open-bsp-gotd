@@ -497,10 +497,21 @@ func (r *run) checklist(media *tg.MessageMediaToDo) ChecklistData {
 // gone is a medium Telegram no longer holds.
 func gone(mime string) part {
 	return part{
-		content: MessageContent{Version: "1", Type: "file", Kind: "media_placeholder", File: &FilePayload{MimeType: mime}},
-		status:  map[string]any{"error": "Telegram no longer has this medium"},
+		content: mediaPlaceholder(MessageContent{}, FilePayload{MimeType: mime}),
+		status:  map[string]any{"errors": []string{errGone.Error()}},
 		medium:  "gone",
 	}
+}
+
+// mediaPlaceholder is what a message carries for a medium there are no bytes of,
+// around whatever else it says. A file part is a promise of bytes, which a consumer
+// offers to open; with none to open it is a data part of its own kind, as the Cloud
+// API and open-bsp-whatsmeow send it, and says what the medium was.
+func mediaPlaceholder(content MessageContent, file FilePayload) MessageContent {
+	file.URI = ""
+	content.Version, content.Type, content.Kind = "1", "data", "media_placeholder"
+	content.Data, content.File = json.RawMessage("{}"), &file
+	return content
 }
 
 func filePart(kind string, file FilePayload, source mediumSource, medium string) part {

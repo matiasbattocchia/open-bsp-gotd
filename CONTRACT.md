@@ -113,7 +113,7 @@ meaning, so there the way it arrives decides: an unread medium is content
 | … a video, a round video (`round_message`), an animation (`documentAttributeAnimated`, a GIF) | sends `file`, kind `video` (`round: true`, `animation: true`) |
 | … a sticker (`documentAttributeSticker`; animated or video stickers too) | sends `file`, kind `sticker` |
 | … any other document | sends `file`, kind `document`, named by `documentAttributeFilename` |
-| A medium Telegram no longer holds (`photoEmpty`, `documentEmpty`) | sends `media_placeholder`, the reason in `status` |
+| A medium Telegram no longer holds (`photoEmpty`, `documentEmpty`) | sends `media_placeholder`, a data part whose `file` has no `uri`, the reason in `status.errors` |
 | A self-destructing photo or video (`ttl_seconds`) | sends `unsupported` `viewOnce`, its caption as text: Telegram would serve it once, and the sender meant that for a person |
 | Location (`messageMediaGeo`) | sends `location` |
 | Live location (`messageMediaGeoLive`) | sends `location`, `live: true`, `period`; its later points are hidden edits, and drop: no content of their own |

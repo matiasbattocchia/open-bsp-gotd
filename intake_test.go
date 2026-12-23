@@ -232,7 +232,7 @@ func TestEachMediumIsItsPart(t *testing.T) {
 		want  string // of the content, a file's uri as URI
 	}{
 		{"a photo", photo, `"type":"file","kind":"image","text":"look","file":{"mime_type":"image/jpeg","uri":"URI","size":900}`},
-		{"a photo gone", &tg.MessageMediaPhoto{}, `"type":"file","kind":"media_placeholder","text":"look","file":{"mime_type":"image/jpeg"}`},
+		{"a photo gone", &tg.MessageMediaPhoto{}, `"type":"data","kind":"media_placeholder","text":"look","file":{"mime_type":"image/jpeg"},"data":{}`},
 		{"a voice note", file("audio/ogg", &tg.DocumentAttributeAudio{Voice: true, Duration: 3}), `"type":"file","kind":"audio","text":"look","file":{"mime_type":"audio/ogg","uri":"URI","size":9,"voice":true}`},
 		{"a song", file("audio/mpeg", &tg.DocumentAttributeAudio{Duration: 3}, &tg.DocumentAttributeFilename{FileName: "a.mp3"}), `"type":"file","kind":"audio","text":"look","file":{"mime_type":"audio/mpeg","uri":"URI","name":"a.mp3","size":9}`},
 		{"a round video", file("video/mp4", &tg.DocumentAttributeVideo{RoundMessage: true}), `"type":"file","kind":"video","text":"look","file":{"mime_type":"video/mp4","uri":"URI","size":9,"round":true}`},
@@ -279,7 +279,7 @@ func TestEachMediumIsItsPart(t *testing.T) {
 		if got, want := jsonOf(t, line.Content), `{"version":"1",`+tc.want+`}`; got != want {
 			t.Errorf("%s is\n%s\nnot\n%s", tc.name, got, want)
 		}
-		if placeholder := line.Content.Kind == "media_placeholder"; placeholder != (line.Status["error"] != nil) {
+		if placeholder := line.Content.Kind == "media_placeholder"; placeholder != (line.Status["errors"] != nil) {
 			t.Errorf("%s: its status is %v", tc.name, line.Status)
 		}
 		b.drain(session)

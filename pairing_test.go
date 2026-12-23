@@ -247,8 +247,8 @@ func TestPairingAgainGoesOnWhereTheSessionWas(t *testing.T) {
 	}
 	var devices []any
 	for _, word := range b.words(second) {
-		if word.Event == "connected" {
-			devices = append(devices, word.Extra["device"])
+		if device := word.Extra["device"]; device != nil { // a link that came back names none
+			devices = append(devices, device)
 		}
 	}
 	if len(devices) != 2 || devices[0] != before || devices[1] != second.Device {
