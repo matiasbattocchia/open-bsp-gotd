@@ -962,11 +962,13 @@ answer and the echo carry one external id.
 ### Errors
 
 `400 bad_request` (a body or a key that cannot be read); `404
-unknown_session`; `409 outside_filter`, `in_flight` or, for a session named by
+unknown_session`, or `unknown_peer` for a chat the bridge cannot address (on
+Telegram, one the account never met); `409 outside_filter`, `in_flight` or, for a session named by
 its number alone, `ambiguous_session`; `422 invalid`, `refused` or
 `key_reused`; `429 rate_limited`; `503 not_connected`, `keys_unavailable`,
 `filter_unavailable` or `unavailable` (a medium that could not be fetched or
-uploaded). Every `409`, `422`, `429` and `503` means this call sent nothing.
+uploaded); `501 unsupported` (`dispatch.sends`) while the platform lets the
+account read and not write. Every one of them means this call sent nothing.
 Without `Bridge-Contract: 2`, a rate limit is `503`, as in contract 1.
 
 ## Media
@@ -1199,8 +1201,9 @@ into open-bsp-whatsmeow's copy when it serves 2.1:
    references. On open-bsp-whatsmeow it is the session's number.
 6. **`email_code_unsupported`**, a pairing's reason ([When pairing
    fails](#when-pairing-fails)).
-7. **`202 {"asked": true}`** on a join ([Rooms](#rooms)). open-bsp-whatsmeow
-   joins nothing.
+7. **`202 {"asked": true}`** on a join ([Rooms](#rooms)), and a dispatch's `404
+   unknown_peer` and `501` while the account is restricted ([its
+   errors](#errors-1)). open-bsp-whatsmeow joins nothing, and answers neither.
 8. **What is sealed on Telegram** is gotd's session as a whole, which holds the
    auth key of every data center the account reached, not one key
    ([Sealing](#sealing)). Wording only; nothing changes for WhatsApp.

@@ -28,6 +28,9 @@ type Server struct {
 	// API.md). Until then every call answers 503 standby: another process may be
 	// running them, and two clients on one auth key revoke it.
 	held atomic.Pointer[Manager]
+
+	// The keyed dispatches this process is sending (dispatches.go).
+	keys dispatchKeys
 }
 
 func NewServer(cfg *Config, log *slog.Logger) *Server {
@@ -61,6 +64,7 @@ func (s *Server) routes() http.Handler {
 		"GET /sessions/{session}/filter":     s.handleFilter,
 		"PUT /sessions/{session}/filter":     s.handleWriteFilter,
 		"GET /sessions/{session}/media/{id}": s.handleMedium,
+		"POST /sessions/{session}/dispatch":  s.handleDispatch,
 
 		"GET /sessions/{session}/people/{peer}":           s.handlePerson,
 		"GET /sessions/{session}/people/{peer}/picture":   s.handlePersonPicture,
@@ -80,7 +84,6 @@ func (s *Server) routes() http.Handler {
 		session.HandleFunc(pattern, s.auth(handler))
 	}
 	session.HandleFunc("POST /sessions/{session}/start", s.auth(notYet("sessions.import")))
-	session.HandleFunc("POST /sessions/{session}/dispatch", s.auth(notYet("dispatch")))
 
 	mux := http.NewServeMux()
 	for pattern, handler := range map[string]http.HandlerFunc{

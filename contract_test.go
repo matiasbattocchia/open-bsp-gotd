@@ -144,7 +144,6 @@ func TestARouteNotServedYetNamesItsCapability(t *testing.T) {
 		{http.MethodPost, "/sessions/import", "sessions.import"},
 		{http.MethodDelete, s + "?logout=false", "sessions.release"},
 		{http.MethodPost, s + "/start", "sessions.import"},
-		{http.MethodPost, s + "/dispatch", "dispatch"},
 	} {
 		resp, data := call(t, server, route.method, route.path, "t", "")
 		if resp.StatusCode != http.StatusNotImplemented {

@@ -68,6 +68,9 @@ type Session struct {
 	book     addressBook
 	// Signalled when a history request is made (historyrequest.go).
 	asked chan struct{}
+	// What it is sending, and until when it shows itself online (dispatches.go,
+	// presence.go).
+	online onlineHold
 }
 
 // sessionKey names a session: its owner and its number. Written

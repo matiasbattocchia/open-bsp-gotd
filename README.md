@@ -34,10 +34,12 @@ The contract comes first, then the code. What is here:
 - What a consumer asks: people, pictures, contacts, chats and their members,
   history in pages or through the stream, a medium's bytes, and changes to a
   chat.
+- What it sends: texts, files, places, cards, reactions, edits, revokes,
+  forwards, presses on a bot's buttons, reads and typing, each once per
+  `Idempotency-Key`.
 
-What is not, yet: dispatch, and moving a session in or out. `GET /capabilities`
-declares only what is served, and grows to API.md's Telegram declaration by the
-first release.
+What is not, yet: moving a session in or out. `GET /capabilities` declares only
+what is served, and grows to API.md's Telegram declaration by the first release.
 
 ## Architecture
 

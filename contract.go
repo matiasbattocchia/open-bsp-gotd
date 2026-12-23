@@ -124,6 +124,7 @@ func (s *Server) capabilities() map[string]any {
 		"people":     map[string]any{"kinds": []string{"id", "username", "phone"}, "about": true, "picture_visibility": true},
 		"media":      map[string]any{"fetch": "lazy", "until": "ack", "max_bytes": MEDIA_MAX},
 		"formatting": "entities",
+		"dispatch":   map[string]bool{"sends": true, "idempotency": true},
 		"revokes":    map[string]bool{"chatless": true},
 		"words": []string{
 			"connected", "disconnected", "logged_out", "banned", "restricted", "profile", "gap", "history_done",

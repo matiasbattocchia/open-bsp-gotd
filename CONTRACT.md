@@ -426,6 +426,40 @@ center's digit five times as the code: a pairing end to end with no phone.
   it was after a restart. The rule judges the chat again with each page: a chat
   let go meanwhile ends it, `refused`.
 
+## Dispatch
+
+What a dispatch becomes. Its shape is open-bsp-whatsmeow's, so is what it means;
+a cell says what is Telegram's own.
+
+| Dispatch | On Telegram |
+|---|---|
+| A text | a message: its markdown, or the `entities` it brings, never both. `content.mentions` names somebody the text calls `@Name`. Telegram's limit is 4096 characters (1024 under a file): a longer one is `422 refused`, never cut |
+| … answering a message (`re_message_id`), `quote` | a reply, quoting the part given; to a message of another chat too. One gone meanwhile leaves a message that answers none |
+| … naming an option of a bot's message | the option's press ([Buttons](#buttons)) |
+| … `forwarded` with `re_message_id` | that message, forwarded as Telegram marks it, from any chat of the account's. With none, the content as it is: Telegram marks nothing else as forwarded |
+| A file, kind `image` | a photo; as a file above 10 MB, or when Telegram does not take it for one (its shape, its format) |
+| … `audio` | a voice note when it is Opus in an Ogg file, its length read from it, whatever its name says; else a song |
+| … `video` | a video, its shape and length read from an MP4's headers; `round`, `animation` |
+| … `sticker`, `document` | a sticker, a file. Up to 100 MB each |
+| `media_url` | absolute: a session that pulls has no receiver to resolve a relative one against |
+| `location` | a point, or a venue when it has a name or an address |
+| `contacts` | a card. Telegram's holds one person, so a dispatch carries one: two are `422 invalid` |
+| `reaction` | the account's emoji, in the place of whatever it had on the message, as on WhatsApp; Telegram lets a person hold several, and only its own app adds a second. `removed` takes back the one named, or all of them. `name: "custom:<id>"` sends a custom emoji, where the account may |
+| `edit`, `revoke` | the message's new text or caption; the message taken back for everyone |
+| `status` `read`, `typing` | the chat read up to the message; the account shown typing. Each only when the row says it happened within the last minute, as on WhatsApp |
+| `contact` | the address book. A name's first word is Telegram's first name; none is the name they go by. The account's number is not shared with them |
+| `engaged_until` | the account shows online until then, as on WhatsApp: said again every 2 minutes, since Telegram forgets it |
+
+- **A chat the account never met** cannot be written to: Telegram takes nobody's
+  id without the access hash that comes with meeting them. It answers `404
+  unknown_peer`, and may be sent again: a handle or a number (`@ana`,
+  `+5491166660200`) meets them.
+- **A resend that Telegram refuses** (`RANDOM_ID_DUPLICATE`, after a crash between
+  a send and its answer) went out the first time. Telegram does not say as which
+  message, so the bridge finds it among the account's own in the chat since the
+  first try, by what it says, and answers its id; not found, it answers `sent`
+  with no id.
+
 ## Capabilities
 
 `GET /capabilities` declares, as API.md shows:
