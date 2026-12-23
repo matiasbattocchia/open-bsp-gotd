@@ -54,7 +54,12 @@ func main() {
 		} else if sealed > 0 {
 			log.Info("sealed the sessions found in the clear", "sessions", sealed)
 		}
-		server.hold(store)
+		manager := NewManager(cfg, store, log.With("part", "sessions"))
+		if err := manager.Start(ctx); err != nil {
+			log.Error("sessions", "error", err)
+			os.Exit(1)
+		}
+		server.hold(manager)
 		go func() {
 			<-ctx.Done()
 			store.Close()

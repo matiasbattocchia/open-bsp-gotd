@@ -4,7 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -18,19 +21,26 @@ type Server struct {
 	cfg *Config
 	log *slog.Logger
 
-	// The store, once this process holds it (One process per store, API.md).
-	// Until then every call answers 503 standby: another process may be
-	// running the sessions, and two clients on one auth key revoke it.
-	store atomic.Pointer[Store]
+	// The sessions, once this process holds the store (One process per store,
+	// API.md). Until then every call answers 503 standby: another process may be
+	// running them, and two clients on one auth key revoke it.
+	held atomic.Pointer[Manager]
 }
 
 func NewServer(cfg *Config, log *slog.Logger) *Server {
 	return &Server{cfg: cfg, log: log}
 }
 
-// hold marks the store held: the bridge serves from here on.
-func (s *Server) hold(store *Store) {
-	s.store.Store(store)
+// hold gives the server the sessions of a store this process holds: the bridge
+// serves from here on.
+func (s *Server) hold(manager *Manager) {
+	s.held.Store(manager)
+}
+
+// manager is what holds the sessions; auth lets no call through before it is
+// there.
+func (s *Server) manager() *Manager {
+	return s.held.Load()
 }
 
 // routes is the whole HTTP surface, every route of API.md. A route this build
@@ -43,11 +53,15 @@ func (s *Server) hold(store *Store) {
 // pattern that every pairing route is more specific than.
 func (s *Server) routes() http.Handler {
 	session := http.NewServeMux()
+	for pattern, handler := range map[string]http.HandlerFunc{
+		"POST /sessions/{session}/pull":  s.handlePull,
+		"GET /sessions/{session}/filter": s.handleFilter,
+		"PUT /sessions/{session}/filter": s.handleWriteFilter,
+	} {
+		session.HandleFunc(pattern, s.auth(handler))
+	}
 	for pattern, capability := range map[string]string{
-		"POST /sessions/{session}/pull":                   "delivery",
 		"GET /sessions/{session}/media/{id}":              "media",
-		"GET /sessions/{session}/filter":                  "filter",
-		"PUT /sessions/{session}/filter":                  "filter",
 		"POST /sessions/{session}/start":                  "sessions.import",
 		"POST /sessions/{session}/dispatch":               "dispatch",
 		"GET /sessions/{session}/people/{peer}":           "people",
@@ -69,15 +83,19 @@ func (s *Server) routes() http.Handler {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /capabilities", s.auth(s.handleCapabilities))
+	for pattern, handler := range map[string]http.HandlerFunc{
+		"GET /capabilities":         s.handleCapabilities,
+		"GET /sessions":             s.handleSessions,
+		"GET /sessions/{session}":   s.handleSession,
+		"PATCH /sessions/{session}": s.handleSessionUpdate,
+	} {
+		mux.HandleFunc(pattern, s.auth(handler))
+	}
 	for pattern, capability := range map[string]string{
 		"POST /sessions":              "pairing",
-		"GET /sessions":               "sessions",
 		"POST /sessions/import":       "sessions.import",
 		"GET /sessions/pending/{id}":  "pairing",
 		"POST /sessions/pending/{id}": "pairing.steps",
-		"GET /sessions/{session}":     "sessions",
-		"PATCH /sessions/{session}":   "window",
 	} {
 		mux.HandleFunc(pattern, s.auth(notYet(capability)))
 	}
@@ -107,7 +125,7 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			apiError(w, http.StatusUnauthorized, "unauthorized", "unauthorized", nil)
 			return
 		}
-		if s.store.Load() == nil {
+		if s.held.Load() == nil {
 			apiError(w, http.StatusServiceUnavailable, "standby",
 				"another process holds the store: this one serves once it holds it", nil)
 			return
@@ -145,4 +163,169 @@ func (s *Server) Serve(ctx context.Context) error {
 		return err
 	}
 	return <-stopped
+}
+
+// resolve answers the session a route names, `<address>@<owner>`, whatever its
+// state: its stream, its rule and its window need no keys. ok is false once the
+// 404 of one the bridge does not hold is written.
+func (s *Server) resolve(w http.ResponseWriter, r *http.Request) (*Session, bool) {
+	ref := r.PathValue("session")
+	key, _ := parseSessionKey(ref)
+	session := s.manager().Get(key)
+	if session == nil {
+		apiError(w, http.StatusNotFound, "unknown_session", "unknown session "+ref, nil)
+		return nil, false
+	}
+	return session, true
+}
+
+// pullRequest is a read of a session's stream. After is the cursor the last read
+// answered, which acknowledges everything through it; empty, nothing, and the
+// read starts at the oldest item still owed. Wait is how many seconds to wait
+// for an item when none is owed: absent, STREAM_WAIT, which is also the most; 0
+// answers at once. Limit is how many items to answer at most.
+type pullRequest struct {
+	After string   `json:"after"`
+	Wait  *float64 `json:"wait"`
+	Limit int      `json:"limit"`
+}
+
+// pullAnswer is what a read answers: the items, oldest first, and the cursor
+// to send as the next read's after, the last item's, or after itself when there
+// was none. FilterRevision is the session's rule's revision as stored now, null
+// with no rule.
+type pullAnswer struct {
+	Items          []StreamItem `json:"items"`
+	Cursor         string       `json:"cursor"`
+	FilterRevision *string      `json:"filter_revision"`
+}
+
+// handlePull is a consumer reading its session's stream: it acknowledges what the
+// consumer got through, which leaves the bridge, and answers what follows. A
+// session the bridge no longer holds is still read for what it owes (its
+// logout's word, the batches before it); one that owes nothing is a 404, the end
+// of that stream.
+func (s *Server) handlePull(w http.ResponseWriter, r *http.Request) {
+	ref := r.PathValue("session")
+	var req pullRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		apiError(w, http.StatusBadRequest, "", err.Error(), nil)
+		return
+	}
+	after, err := streamCursor(req.After)
+	if err != nil {
+		apiError(w, http.StatusBadRequest, "", err.Error(), nil)
+		return
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = STREAM_LIMIT
+	}
+	limit = min(limit, STREAM_LIMIT_MAX)
+	wait := STREAM_WAIT
+	if req.Wait != nil {
+		wait = min(max(time.Duration(*req.Wait*float64(time.Second)), 0), STREAM_WAIT)
+	}
+
+	manager := s.manager()
+	if key, _ := parseSessionKey(ref); manager.Get(key) == nil {
+		holds, err := manager.stream.Holds(r.Context(), ref)
+		if err != nil {
+			apiError(w, http.StatusInternalServerError, "", err.Error(), nil)
+			return
+		}
+		if !holds {
+			apiError(w, http.StatusNotFound, "unknown_session", "unknown session "+ref, nil)
+			return
+		}
+		// Nothing lands in a stream no session feeds: there is nothing to wait for.
+		wait = 0
+	}
+
+	items, err := manager.stream.Read(r.Context(), ref, after, limit, wait)
+	if err != nil {
+		apiError(w, http.StatusInternalServerError, "", err.Error(), nil)
+		return
+	}
+	answer := pullAnswer{Items: items, Cursor: req.After}
+	if len(items) > 0 {
+		answer.Cursor = items[len(items)-1].Cursor
+	} else {
+		answer.Items = []StreamItem{}
+	}
+	if answer.FilterRevision, err = manager.store.FilterRevision(r.Context(), ref); err != nil {
+		apiError(w, http.StatusInternalServerError, "", err.Error(), nil)
+		return
+	}
+	writeJSON(w, answer)
+}
+
+// handleSession answers a session.
+func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.resolve(w, r)
+	if !ok {
+		return
+	}
+	s.answerSession(w, r, session)
+}
+
+func (s *Server) answerSession(w http.ResponseWriter, r *http.Request, session *Session) {
+	status, err := s.manager().statusOf(r.Context(), session)
+	if err != nil {
+		apiError(w, http.StatusInternalServerError, "", err.Error(), nil)
+		return
+	}
+	writeJSON(w, status)
+}
+
+// handleSessions answers every session the bridge holds, or the owner's.
+func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
+	sessions := s.manager().Sessions(r.URL.Query().Get("owner"))
+	answer := make([]SessionStatus, len(sessions))
+	for i, session := range sessions {
+		status, err := s.manager().statusOf(r.Context(), session)
+		if err != nil {
+			apiError(w, http.StatusInternalServerError, "", err.Error(), nil)
+			return
+		}
+		answer[i] = status
+	}
+	writeJSON(w, map[string]any{"sessions": answer})
+}
+
+// checkWindow refuses a window no session may ask: past WINDOW_MAX_HOURS, or less
+// than none. 0 asks none.
+func (s *Server) checkWindow(hours int) error {
+	if hours < 0 || hours > s.cfg.WindowMaxHours {
+		return fmt.Errorf("window_hours must be from 1 to %d, or 0 for the bridge's %d", s.cfg.WindowMaxHours, s.cfg.WindowHours)
+	}
+	return nil
+}
+
+// handleSessionUpdate changes what a session asks of the bridge: its window,
+// from now on, the items it already owes included. It answers the session. A
+// locked session's window changes too: it needs no keys.
+func (s *Server) handleSessionUpdate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		WindowHours *int `json:"window_hours"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		apiError(w, http.StatusBadRequest, "", err.Error(), nil)
+		return
+	}
+	session, ok := s.resolve(w, r)
+	if !ok {
+		return
+	}
+	if req.WindowHours != nil {
+		if err := s.checkWindow(*req.WindowHours); err != nil {
+			apiError(w, http.StatusUnprocessableEntity, "invalid", err.Error(), nil)
+			return
+		}
+		if err := s.manager().SetWindow(r.Context(), session, *req.WindowHours); err != nil {
+			apiError(w, http.StatusInternalServerError, "", err.Error(), nil)
+			return
+		}
+	}
+	s.answerSession(w, r, session)
 }

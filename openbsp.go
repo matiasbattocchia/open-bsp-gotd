@@ -1,0 +1,450 @@
+package main
+
+import "encoding/json"
+
+// The shapes the bridge delivers (CONTRACT.md): OpenBSP's connector webhook's,
+// as open-bsp-whatsmeow posts them, plus what Telegram says and WhatsApp does
+// not. A consumer of both bridges reads one shape.
+
+// WebhookBatch is a stream item of type "batch": the traffic of one session.
+type WebhookBatch struct {
+	// The session the batch is of, `<address>@<owner>`.
+	Session             string `json:"session,omitempty"`
+	OrganizationAddress string `json:"organization_address"`
+	// True on a history request's batches and on a history page, so a consumer's
+	// automation skips them; never on live traffic.
+	History bool `json:"history,omitempty"`
+	// The history request a history batch answers (historyrequest.go).
+	Request  string           `json:"request,omitempty"`
+	Messages []WebhookMessage `json:"messages,omitempty"`
+	Statuses []WebhookStatus  `json:"statuses,omitempty"`
+	Contacts []WebhookContact `json:"contacts,omitempty"`
+	Rooms    []WebhookRoom    `json:"rooms,omitempty"`
+	Edits    []WebhookEdit    `json:"edits,omitempty"`
+	Revokes  []WebhookRevoke  `json:"revokes,omitempty"`
+	Typing   []WebhookTyping  `json:"typing,omitempty"`
+	// Chats the session's rule refuses, announced so its consumer can offer to
+	// watch them (chats.go): content-free, never a message or a sender.
+	ChatSeen []ChatSeen `json:"chat_seen,omitempty"`
+}
+
+// WebhookTyping is a chat's typing state as Telegram reports it: somebody began
+// writing ("composing", with media "audio" while recording a voice note) or
+// stopped ("paused"). It names a chat and a writer, never a message, and the
+// timestamp is when the bridge heard it: the wire carries none.
+type WebhookTyping struct {
+	ConversationAddress string `json:"conversation_address"`
+	SenderAddress       string `json:"sender_address"`
+	State               string `json:"state"`
+	Media               string `json:"media,omitempty"`
+	Timestamp           string `json:"timestamp"`
+}
+
+// WebhookRoom is a chat's line about itself, a group's, a channel's or a direct
+// chat's: a change as Telegram announced it, in WhatsApp's fields where the
+// meaning is the same.
+//
+// A group's change: Renamed marks Name as the title just set and Was the one
+// before, when the bridge knew it; Created a chat just made, its founding
+// members Joined. Joined were added or came in, Left went out or were taken
+// out, Promoted and Demoted gained or lost an admin seat. By made the change:
+// absent when the joiner came in by themselves (Reason "invite", by a link;
+// "approved", their request granted). Description is the chat's about text, ""
+// when deleted; Announce whether only admins may send, Locked whether only
+// admins may edit the chat's info, Disappearing the message timer in seconds (0
+// is off), Approval whether joining needs an admin's yes. InviteLink is the
+// chat's link as it now stands. Linked and Unlinked are chats tied to this one
+// or cut from it, Type "discussion" for a channel's group and its group's
+// channel. Picture is "set" or "removed". Moved is a group's upgrade: Telegram
+// gives a basic group a new id, and the line comes on both. Unknown names, by
+// Telegram's own word, a change the bridge does not read, so none passes in
+// silence.
+//
+// Pinned is a message pinned in the chat for everyone in it, false when it is
+// unpinned. Message names the message a pin is of: its external id. Call is a
+// call in the chat. View is how the account's own app shows the chat; nobody
+// else in it sees that.
+//
+// Timestamp is when the change happened. Muted and Archived are the chat's
+// marks then, as on a message, on every line but the one that archives or mutes
+// the chat or lifts it: that line is the news of the silence, and a silenced
+// line would hide it. A line carries what the chat's messages say of it:
+// Members, how many are in it; Admin, the account an admin there; Broadcast, a
+// channel.
+type WebhookRoom struct {
+	Address      string        `json:"address"`
+	Name         string        `json:"name,omitempty"`
+	Renamed      bool          `json:"renamed,omitempty"`
+	Was          string        `json:"was,omitempty"`
+	Created      bool          `json:"created,omitempty"`
+	Joined       []groupMember `json:"joined,omitempty"`
+	Left         []groupMember `json:"left,omitempty"`
+	Promoted     []groupMember `json:"promoted,omitempty"`
+	Demoted      []groupMember `json:"demoted,omitempty"`
+	By           *groupMember  `json:"by,omitempty"`
+	Reason       string        `json:"reason,omitempty"`
+	Description  *string       `json:"description,omitempty"`
+	Announce     *bool         `json:"announce,omitempty"`
+	Locked       *bool         `json:"locked,omitempty"`
+	Disappearing *uint32       `json:"disappearing,omitempty"`
+	Approval     *bool         `json:"approval,omitempty"`
+	InviteLink   *string       `json:"invite_link,omitempty"`
+	Linked       []roomLink    `json:"linked,omitempty"`
+	Unlinked     []roomLink    `json:"unlinked,omitempty"`
+	Moved        *roomMove     `json:"moved,omitempty"`
+	Picture      string        `json:"picture,omitempty"`
+	Unknown      []string      `json:"unknown,omitempty"`
+	Pinned       *bool         `json:"pinned,omitempty"`
+	Message      string        `json:"message,omitempty"`
+	Call         *roomCall     `json:"call,omitempty"`
+	View         *roomView     `json:"view,omitempty"`
+	Timestamp    string        `json:"timestamp,omitempty"`
+	Muted        bool          `json:"muted,omitempty"`
+	Archived     bool          `json:"archived,omitempty"`
+	Members      int           `json:"members,omitempty"`
+	Admin        bool          `json:"admin,omitempty"`
+	Broadcast    bool          `json:"broadcast,omitempty"`
+}
+
+// groupMember is a person as a room line or a roster names them.
+type groupMember struct {
+	Address string `json:"address"`
+	Name    string `json:"name,omitempty"`
+	Admin   bool   `json:"admin,omitempty"`
+}
+
+// roomLink is another chat tied to this one.
+type roomLink struct {
+	Address string `json:"address"`
+	Name    string `json:"name,omitempty"`
+	Type    string `json:"type,omitempty"`
+}
+
+// roomMove is a group's upgrade: To on the line of the id it leaves, From on
+// the line of the one it takes.
+type roomMove struct {
+	To   string `json:"to,omitempty"`
+	From string `json:"from,omitempty"`
+}
+
+// roomCall is a call as the chat saw it: State started, scheduled, ended,
+// missed or rejected; Kind audio or video; Seconds from its answer to its end.
+type roomCall struct {
+	State   string `json:"state"`
+	Kind    string `json:"kind,omitempty"`
+	Seconds int    `json:"seconds,omitempty"`
+}
+
+// roomView is the account's own view of a chat, each field present only when it
+// moved: archived, muted (Until when the mute ends, if it does), pinned to the
+// top, read or unread, cleared, the peer blocked, and the chat folders it was
+// put in or taken from.
+type roomView struct {
+	Archived *bool       `json:"archived,omitempty"`
+	Muted    *bool       `json:"muted,omitempty"`
+	Until    string      `json:"until,omitempty"`
+	Pinned   *bool       `json:"pinned,omitempty"`
+	Read     *bool       `json:"read,omitempty"`
+	Cleared  bool        `json:"cleared,omitempty"`
+	Blocked  *bool       `json:"blocked,omitempty"`
+	Labels   *roomLabels `json:"labels,omitempty"`
+}
+
+type roomLabels struct {
+	Added   []string `json:"added,omitempty"`
+	Removed []string `json:"removed,omitempty"`
+}
+
+type WebhookMessage struct {
+	ExternalID string `json:"external_id"`
+	// The chat itself, by Telegram's marked id (mapping.ChatAddress).
+	ConversationAddress string `json:"conversation_address"`
+	// Who wrote the message: a user's id, a channel's marked id, or the
+	// account's own number when the account did.
+	SenderAddress string `json:"sender_address,omitempty"`
+	// Who the addresses are, denormalized onto every message: SenderName is what
+	// this account calls the author, ConversationName the chat's title or a
+	// direct chat's peer's name.
+	SenderName       string `json:"sender_name,omitempty"`
+	SenderUsername   string `json:"sender_username,omitempty"`
+	ConversationName string `json:"conversation_name,omitempty"`
+	// SenderName is the account's own word for the author: they are in its
+	// address book, and Telegram names them as the account saved them.
+	SenderSaved bool `json:"sender_saved,omitempty"`
+	// The author's profile photo, so that a consumer knows when it changed
+	// without a read.
+	SenderPicture *senderPicture `json:"sender_picture,omitempty"`
+	// What a message says of its chat when it arrived: how many members it has,
+	// whether the account is its creator or an admin there, and whether it is a
+	// broadcast channel, the fact a rule's watch_only.broadcast judges.
+	ConversationMembers   int            `json:"conversation_members,omitempty"`
+	ConversationAdmin     bool           `json:"conversation_admin,omitempty"`
+	ConversationBroadcast bool           `json:"conversation_broadcast,omitempty"`
+	Content               MessageContent `json:"content"`
+	// Omitted for live messages; explicit for history and for the account's own,
+	// so that a consumer's automation leaves them alone.
+	Status    map[string]any `json:"status,omitempty"`
+	Timestamp string         `json:"timestamp"`
+	// The chat's marks when this message arrived, the account's own mute and
+	// archive. Live traffic only.
+	Muted    bool `json:"muted,omitempty"`
+	Archived bool `json:"archived,omitempty"`
+}
+
+// senderPicture names an author's profile photo by Telegram's id, and who is
+// shown it.
+type senderPicture struct {
+	ID         string            `json:"id"`
+	Visibility pictureVisibility `json:"visibility"`
+}
+
+// pictureVisibility says whose photo a person's is: Personal, one this account
+// set for them, which nobody else sees; Min, taken from an update that carries
+// less than Telegram knows; Contact and Mutual, whether the account has them in
+// its address book, and they it. A photo is public only when it is none of the
+// account's own making.
+type pictureVisibility struct {
+	Personal bool `json:"personal"`
+	Min      bool `json:"min"`
+	Contact  bool `json:"contact"`
+	Mutual   bool `json:"mutual"`
+}
+
+type WebhookStatus struct {
+	ExternalID          string         `json:"external_id"`
+	ConversationAddress string         `json:"conversation_address"`
+	Status              map[string]any `json:"status"`
+	// The status speaks for every earlier message of its kind in its chat as
+	// well: Telegram says how far a chat is read, not which message.
+	UpTo bool `json:"up_to,omitempty"`
+}
+
+// WebhookContact is a person's line on the contacts feed: their name and
+// @handle, or their profile.
+type WebhookContact struct {
+	Address string         `json:"address"`
+	Extra   map[string]any `json:"extra,omitempty"`
+}
+
+// WebhookEdit is a message as it now stands. An edit is an event of its own, so
+// it carries the chat's facts and marks as a message does.
+type WebhookEdit struct {
+	ExternalID          string       `json:"external_id,omitempty"`
+	OriginalMessageID   string       `json:"original_message_id"`
+	ConversationAddress string       `json:"conversation_address,omitempty"`
+	SenderAddress       string       `json:"sender_address,omitempty"`
+	ConversationName    string       `json:"conversation_name,omitempty"`
+	Text                string       `json:"text"`
+	Entities            []TextEntity `json:"entities,omitempty"`
+	Mentions            []Mention    `json:"mentions,omitempty"`
+	// The medium, when the edit changed it, fetched as any.
+	File *FilePayload `json:"file,omitempty"`
+	// The choices the message now offers.
+	Interactive           *InteractiveData `json:"interactive,omitempty"`
+	Timestamp             string           `json:"timestamp"`
+	Muted                 bool             `json:"muted,omitempty"`
+	Archived              bool             `json:"archived,omitempty"`
+	ConversationMembers   int              `json:"conversation_members,omitempty"`
+	ConversationAdmin     bool             `json:"conversation_admin,omitempty"`
+	ConversationBroadcast bool             `json:"conversation_broadcast,omitempty"`
+}
+
+// WebhookRevoke is a message deleted. ConversationAddress is null when Telegram
+// named only the message's id and the bridge's index of admitted messages has
+// no such one (API.md, revokes.chatless).
+type WebhookRevoke struct {
+	ExternalID          string  `json:"external_id,omitempty"`
+	OriginalMessageID   string  `json:"original_message_id"`
+	ConversationAddress *string `json:"conversation_address"`
+	Timestamp           string  `json:"timestamp"`
+}
+
+// MessageContent is a v1 content Part: TextPart (type "text", kinds
+// text/reaction), FilePart (type "file", Text carries the caption), or DataPart
+// (type "data", payload in Data). A message the bridge cannot read is the
+// DataPart kind "unsupported", Data {type} naming its kind.
+//
+// Outbound, three data kinds act on a message already sent rather than carrying
+// content of their own, each naming its referent in ReMessageID: "reaction"
+// (Data {action, unicode}: a removal is the empty reaction), "edit" (the
+// replacement body in Text) and "revoke".
+type MessageContent struct {
+	Version string          `json:"version"`
+	Type    string          `json:"type"`
+	Kind    string          `json:"kind"`
+	Text    string          `json:"text,omitempty"`
+	File    *FilePayload    `json:"file,omitempty"`
+	Data    json.RawMessage `json:"data,omitempty"`
+	// The text's formatting (API.md, Formatting). Outbound, nil and empty differ:
+	// none is a text read as markdown, an empty list a plain one.
+	Entities      []TextEntity     `json:"entities,omitempty"`
+	ReMessageID   string           `json:"re_message_id,omitempty"`
+	Quote         *Quote           `json:"quote,omitempty"`
+	Forwarded     bool             `json:"forwarded,omitempty"`
+	ForwardedFrom *ForwardedFrom   `json:"forwarded_from,omitempty"`
+	ViaBot        string           `json:"via_bot,omitempty"`
+	Mentions      []Mention        `json:"mentions,omitempty"`
+	Interactive   *InteractiveData `json:"interactive,omitempty"`
+}
+
+// TextEntity is one stretch of a text's formatting, offsets and lengths in
+// UTF-16 code units, as Telegram counts them.
+type TextEntity struct {
+	Type      string `json:"type"`
+	Offset    int    `json:"offset"`
+	Length    int    `json:"length"`
+	URL       string `json:"url,omitempty"`
+	Address   string `json:"address,omitempty"`
+	Language  string `json:"language,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Collapsed bool   `json:"collapsed,omitempty"`
+}
+
+// Quote is the part of the message replied to that a reply quotes.
+type Quote struct {
+	Text     string       `json:"text"`
+	Entities []TextEntity `json:"entities,omitempty"`
+	Offset   int          `json:"offset"`
+}
+
+// ForwardedFrom is where a forwarded message came from: the person or the
+// channel when Telegram says, else only the name its author hides behind.
+type ForwardedFrom struct {
+	Address string `json:"address,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Date    string `json:"date,omitempty"`
+}
+
+// Mention is a person a text names, by address, or by Username when Telegram
+// says only their @handle. Name is the text that names them.
+type Mention struct {
+	Address  string `json:"address,omitempty"`
+	AgentID  string `json:"agent_id,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Username string `json:"username,omitempty"`
+}
+
+// LocationData is a place (DataPart kind "location"), Live and Period (seconds)
+// on one its sender shares as they move.
+type LocationData struct {
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+	Name      string  `json:"name,omitempty"`
+	Address   string  `json:"address,omitempty"`
+	Live      bool    `json:"live,omitempty"`
+	Period    int     `json:"period,omitempty"`
+}
+
+// PollData is a poll as its author wrote it (DataPart kind "poll").
+// SelectableCount is how many options one voter may pick, 0 meaning any number
+// of them.
+type PollData struct {
+	Question        string   `json:"question"`
+	Options         []string `json:"options"`
+	SelectableCount uint32   `json:"selectable_count"`
+	Quiz            bool     `json:"quiz,omitempty"`
+}
+
+// PollVoteData is a poll's tally as it now stands (DataPart kind "poll_vote",
+// its re_message_id the poll). Telegram counts votes without saying whose, so
+// Results names no voters and Selected is the account's own answer, empty when
+// it gave none.
+type PollVoteData struct {
+	Question string       `json:"question"`
+	Selected []string     `json:"selected"`
+	Results  []PollResult `json:"results,omitempty"`
+}
+
+// PollResult is one option's tally.
+type PollResult struct {
+	Option string `json:"option"`
+	Votes  int    `json:"votes"`
+}
+
+// DiceData is a dice thrown (DataPart kind "dice"): Telegram's animated emoji
+// whose value its server draws.
+type DiceData struct {
+	Emoji string `json:"emoji"`
+	Value int    `json:"value"`
+}
+
+// ChecklistData is a checklist as it stands (DataPart kind "checklist").
+type ChecklistData struct {
+	Title string          `json:"title"`
+	Items []ChecklistItem `json:"items"`
+}
+
+// ChecklistItem is one line of a checklist, By who ticked it.
+type ChecklistItem struct {
+	ID    int    `json:"id"`
+	Title string `json:"title"`
+	Done  bool   `json:"done"`
+	By    string `json:"by,omitempty"`
+}
+
+// InvoiceData is a bot's request for a payment (DataPart kind "invoice"), Total
+// in the currency's smallest unit.
+type InvoiceData struct {
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	Currency    string `json:"currency"`
+	Total       int64  `json:"total"`
+	Paid        bool   `json:"paid"`
+}
+
+// GameData is a bot's game (DataPart kind "game").
+type GameData struct {
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	ShortName   string `json:"short_name"`
+}
+
+// ContactData mirrors the Cloud API contacts object (subset).
+type ContactData struct {
+	Name   ContactName    `json:"name"`
+	Phones []ContactPhone `json:"phones,omitempty"`
+	// The person's user id, when they are on Telegram.
+	Address string `json:"address,omitempty"`
+}
+
+type ContactName struct {
+	FormattedName string `json:"formatted_name"`
+	FirstName     string `json:"first_name,omitempty"`
+	LastName      string `json:"last_name,omitempty"`
+	MiddleName    string `json:"middle_name,omitempty"`
+	Prefix        string `json:"prefix,omitempty"`
+	Suffix        string `json:"suffix,omitempty"`
+}
+
+type ContactPhone struct {
+	Phone string `json:"phone"`
+	Type  string `json:"type,omitempty"`
+}
+
+// FilePayload describes a medium. A FilePart always carries a URI; a
+// media_placeholder carries the same struct with the URI omitted, which is the
+// whole of what it is saying. Voice is a voice note, Round a round video,
+// Animation a GIF.
+type FilePayload struct {
+	MimeType  string `json:"mime_type"`
+	URI       string `json:"uri,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Size      int64  `json:"size,omitempty"`
+	Voice     bool   `json:"voice,omitempty"`
+	Round     bool   `json:"round,omitempty"`
+	Animation bool   `json:"animation,omitempty"`
+}
+
+// SessionEvent is a lifecycle word (API.md, Lifecycle words), a stream item of
+// type "event". It names its session as a batch does, by the owner and the
+// address too, and by contract 1's name for the owner.
+type SessionEvent struct {
+	Event          string `json:"event"`
+	Session        string `json:"session"`
+	Owner          string `json:"owner"`
+	OrganizationID string `json:"organization_id"`
+	Address        string `json:"address"`
+	// Empty for a shared account; set for a member's personal one.
+	AgentID string         `json:"agent_id,omitempty"`
+	Extra   map[string]any `json:"extra,omitempty"`
+}

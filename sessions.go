@@ -1,0 +1,334 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Session is one owner's pairing of one Telegram account. Address is the
+// account's own phone number in bare digits. Two owners may pair one number, each
+// a session of its own, with its own authorization and its own stream.
+type Session struct {
+	Owner   string
+	Address string
+	// Empty for a shared account; set, the member whose personal session this is.
+	AgentID string
+	// The account's own user id, its own chat's address (own_chat); 0 until the
+	// session first signs in.
+	UserID int64
+	// The authorization the pairing made, as the account's list of sessions names
+	// it, "" when it was never read.
+	Device string
+
+	// The session's delivery window in hours, 0 the bridge's. Its row keeps it
+	// too, which is what the stream reads.
+	windowHours atomic.Int32
+
+	// The chats it has seen, admitted or refused (chats.go).
+	chats chatRecords
+}
+
+// sessionKey names a session: its owner and its number. Written
+// `<address>@<owner>`, it is what a consumer names a session by in a path (the
+// owner percent-encoded there), what the bridge answers as `session` on the
+// pairing and on every batch and word, and what the session's rows in the store
+// are kept under.
+type sessionKey struct {
+	owner, address string
+}
+
+func (k sessionKey) String() string {
+	return k.address + "@" + k.owner
+}
+
+// parseSessionKey reads `<address>@<owner>`. An address is digits and holds no @,
+// so the first one splits.
+func parseSessionKey(raw string) (sessionKey, bool) {
+	address, owner, found := strings.Cut(raw, "@")
+	if !found {
+		return sessionKey{}, false
+	}
+	return sessionKey{owner: owner, address: address}, true
+}
+
+func (s *Session) key() sessionKey {
+	return sessionKey{owner: s.Owner, address: s.Address}
+}
+
+// word is a lifecycle word about the session.
+func (s *Session) word(event string, extra map[string]any) SessionEvent {
+	return keyWord(s.key().String(), s.AgentID, event, extra)
+}
+
+// ownChat is the address of the account's own chat, "" while its user id is not
+// known.
+func (s *Session) ownChat() string {
+	if s.UserID == 0 {
+		return ""
+	}
+	return userAddress(s.UserID)
+}
+
+// Manager owns every session of this bridge.
+type Manager struct {
+	cfg    *Config
+	store  *Store
+	stream *Stream
+	log    *slog.Logger
+
+	mu       sync.RWMutex
+	sessions map[sessionKey]*Session
+
+	// How a group's member count is read when a rule needs it and nothing says it,
+	// ok false when the read fails; nil reads none.
+	readGroupSize func(ctx context.Context, session *Session, chat string) (members int, ok bool)
+
+	// The manager's clock.
+	clock func() time.Time
+}
+
+func NewManager(cfg *Config, store *Store, log *slog.Logger) *Manager {
+	return &Manager{
+		cfg:      cfg,
+		store:    store,
+		stream:   NewStream(store.DB, time.Duration(cfg.WindowHours)*time.Hour, store.now, log.With("part", "stream")),
+		log:      log,
+		sessions: make(map[sessionKey]*Session),
+		clock:    store.now,
+	}
+}
+
+func (m *Manager) now() time.Time {
+	return m.clock()
+}
+
+func randomID() string {
+	buf := make([]byte, 8)
+	_, _ = rand.Read(buf)
+	return hex.EncodeToString(buf)
+}
+
+// Start registers every session the store holds and resumes them. What an earlier
+// process still owes stays in the stream, read from where the consumer was.
+func (m *Manager) Start(ctx context.Context) error {
+	rows, err := m.store.Sessions(ctx)
+	if err != nil {
+		return fmt.Errorf("load the sessions: %w", err)
+	}
+	for _, row := range rows {
+		m.register(row)
+	}
+	m.stream.Start(ctx)
+	go m.writeChatsBehind(ctx)
+	return nil
+}
+
+// register makes the session a row names one the bridge holds.
+func (m *Manager) register(row sessionRow) *Session {
+	session := &Session{
+		Owner:   row.key.owner,
+		Address: row.key.address,
+		AgentID: row.agentID,
+		UserID:  row.userID,
+		Device:  row.device,
+	}
+	session.windowHours.Store(int32(row.windowHours))
+	m.mu.Lock()
+	m.sessions[session.key()] = session
+	m.mu.Unlock()
+	return session
+}
+
+// Get is the session key names, nil when the bridge holds none.
+func (m *Manager) Get(key sessionKey) *Session {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.sessions[key]
+}
+
+// holds answers whether session is still the one the bridge holds under its key:
+// not logged out, and not replaced by a pairing of its owner since.
+func (m *Manager) holds(session *Session) bool {
+	return m.Get(session.key()) == session
+}
+
+// Sessions is every session the bridge holds, or the owner's when one is named,
+// in the order of their keys.
+func (m *Manager) Sessions(owner string) []*Session {
+	m.mu.RLock()
+	found := make([]*Session, 0, len(m.sessions))
+	for key, session := range m.sessions {
+		if owner == "" || key.owner == owner {
+			found = append(found, session)
+		}
+	}
+	m.mu.RUnlock()
+	slices.SortFunc(found, func(a, b *Session) int { return strings.Compare(a.key().String(), b.key().String()) })
+	return found
+}
+
+// SessionStatus is GET /sessions/{session}. WindowHours is the session's window,
+// the bridge's when it asked none; FilterRevision is null while no rule is
+// stored; OwnChat is the account's own chat, as items address it. Capabilities
+// hold only what differs for this session.
+type SessionStatus struct {
+	Session        string         `json:"session"`
+	Owner          string         `json:"owner"`
+	Address        string         `json:"address"`
+	AgentID        string         `json:"agent_id"`
+	Delivery       string         `json:"delivery"`
+	State          string         `json:"state"`
+	Connected      bool           `json:"connected"`
+	LoggedIn       bool           `json:"logged_in"`
+	WindowHours    int            `json:"window_hours"`
+	FilterRevision *string        `json:"filter_revision"`
+	OwnChat        string         `json:"own_chat,omitempty"`
+	Capabilities   map[string]any `json:"capabilities"`
+}
+
+// What a session's state says (API.md, A session).
+const (
+	stateConnected    = "connected"
+	stateConnecting   = "connecting"
+	stateDisconnected = "disconnected"
+)
+
+// state is the session's state.
+func (s *Session) state() string {
+	return stateDisconnected
+}
+
+// statusOf is a session's status, with its rule's revision.
+func (m *Manager) statusOf(ctx context.Context, session *Session) (SessionStatus, error) {
+	state := session.state()
+	status := SessionStatus{
+		Session:      session.key().String(),
+		Owner:        session.Owner,
+		Address:      session.Address,
+		AgentID:      session.AgentID,
+		Delivery:     "pull",
+		State:        state,
+		Connected:    state == stateConnected,
+		LoggedIn:     state == stateConnected,
+		WindowHours:  int(m.windowOf(int(session.windowHours.Load())).Hours()),
+		OwnChat:      session.ownChat(),
+		Capabilities: map[string]any{},
+	}
+	var err error
+	status.FilterRevision, err = m.store.FilterRevision(ctx, status.Session)
+	return status, err
+}
+
+// SetWindow gives the session the window it asks from now on, hours 0 the
+// bridge's: its row first, which the stream reads, then the session.
+func (m *Manager) SetWindow(ctx context.Context, session *Session, hours int) error {
+	if err := m.store.SaveWindow(ctx, session.key(), hours); err != nil {
+		return err
+	}
+	session.windowHours.Store(int32(hours))
+	return nil
+}
+
+// forget drops everything the bridge keeps about a session that ended: the live
+// entry, so a dispatch into it is answered "unknown", which it now is; its row
+// and its keys, so a start looks for it no more; its rule, the chats it has seen,
+// and its rows in every other table. Its stream stays: it is what its consumer is
+// still owed, the word of its end among it.
+func (m *Manager) forget(ctx context.Context, session *Session) error {
+	m.mu.Lock()
+	if m.sessions[session.key()] == session {
+		delete(m.sessions, session.key())
+	}
+	m.mu.Unlock()
+	return errors.Join(
+		m.store.ForgetSession(ctx, session.key()),
+		m.store.ForgetFilter(ctx, session.key().String()),
+		m.forgetChats(ctx, session),
+	)
+}
+
+// sessionRow is a session as the store keeps it.
+type sessionRow struct {
+	key         sessionKey
+	agentID     string
+	userID      int64
+	device      string
+	windowHours int
+}
+
+// SaveSession keeps a session's row.
+func (s *Store) SaveSession(ctx context.Context, db execer, row sessionRow) error {
+	_, err := db.ExecContext(ctx, `
+		insert into bridge_sessions (session, owner, address, agent_id, user_id, device, window_hours)
+		values ($1, $2, $3, $4, $5, $6, $7)
+		on conflict (session) do update set
+			agent_id = excluded.agent_id, user_id = excluded.user_id, device = excluded.device,
+			window_hours = excluded.window_hours`,
+		row.key.String(), row.key.owner, row.key.address, row.agentID, row.userID, row.device, row.windowHours)
+	if err != nil {
+		return fmt.Errorf("keep session %s: %w", row.key, err)
+	}
+	return nil
+}
+
+// Sessions reads every session the store holds.
+func (s *Store) Sessions(ctx context.Context) ([]sessionRow, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		select owner, address, agent_id, user_id, device, window_hours from bridge_sessions order by session`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var found []sessionRow
+	for rows.Next() {
+		var row sessionRow
+		if err := rows.Scan(&row.key.owner, &row.key.address, &row.agentID, &row.userID, &row.device, &row.windowHours); err != nil {
+			return nil, err
+		}
+		found = append(found, row)
+	}
+	return found, rows.Err()
+}
+
+// SaveWindow keeps the window a session asked for since its pairing.
+func (s *Store) SaveWindow(ctx context.Context, key sessionKey, hours int) error {
+	_, err := s.DB.ExecContext(ctx, `
+		update bridge_sessions set window_hours = $2 where session = $1`, key.String(), hours)
+	return err
+}
+
+// ForgetSession drops a session's row, its keys, and its rows in each table that
+// ends with it (sessionTables), at once.
+func (s *Store) ForgetSession(ctx context.Context, key sessionKey) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		for _, table := range append([]string{"bridge_sessions", "bridge_auth"}, sessionTables...) {
+			if _, err := tx.ExecContext(ctx, `delete from `+table+` where session = $1`, key.String()); err != nil {
+				return fmt.Errorf("forget %s: %w", table, err)
+			}
+		}
+		return nil
+	})
+}
+
+// write runs do in a transaction, committed unless it fails.
+func (s *Store) write(ctx context.Context, do func(tx *sql.Tx) error) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := do(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

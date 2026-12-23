@@ -19,18 +19,24 @@ var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 // in-memory store unless standby.
 func testServer(t *testing.T, standby bool) (*httptest.Server, *Server) {
 	t.Helper()
-	s := NewServer(&Config{BridgeToken: "t"}, quiet)
+	s := NewServer(&Config{BridgeToken: "t", WindowHours: 12, WindowMaxHours: 168}, quiet)
 	if !standby {
-		store, err := OpenStore(context.Background(), "file::memory:", "", nil, quiet)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { store.Close() })
-		s.hold(store)
+		s.hold(testManager(t, s.cfg))
 	}
 	server := httptest.NewServer(s.routes())
 	t.Cleanup(server.Close)
 	return server, s
+}
+
+// testManager holds an in-memory store.
+func testManager(t *testing.T, cfg *Config) *Manager {
+	t.Helper()
+	store, err := OpenStore(context.Background(), "file::memory:", "", nil, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	return NewManager(cfg, store, quiet)
 }
 
 // call is one call to the bridge, with the bearer and, when contract is not
@@ -127,28 +133,22 @@ func TestCapabilitiesAreAPIMdsTelegramDeclaration(t *testing.T) {
 	}
 }
 
-// Each route of API.md answers: /capabilities its declaration, every other one
-// 501 in JSON naming the capability that will declare it, never a 404, which
-// keeps its meaning of an unknown session. A release (DELETE ?logout=false)
-// names sessions.release, not the logout it would otherwise be taken for.
-func TestEveryRouteOfAPIMdAnswersOr501s(t *testing.T) {
+// Each route of API.md this build does not serve yet answers 501 in JSON naming
+// the capability that will declare it, never a 404, which keeps its meaning of an
+// unknown session. A release (DELETE ?logout=false) names sessions.release, not
+// the logout it would otherwise be taken for.
+func TestARouteNotServedYetNamesItsCapability(t *testing.T) {
 	server, _ := testServer(t, false)
 	s := "/sessions/5491155550100@acme"
 	for _, route := range []struct{ method, path, capability string }{
 		{http.MethodPost, "/sessions", "pairing"},
-		{http.MethodGet, "/sessions?owner=acme", "sessions"},
 		{http.MethodPost, "/sessions/import", "sessions.import"},
 		{http.MethodGet, "/sessions/pending/4be0a1c39f2d7e18", "pairing"},
 		{http.MethodPost, "/sessions/pending/4be0a1c39f2d7e18", "pairing.steps"},
-		{http.MethodGet, s, "sessions"},
-		{http.MethodPatch, s, "window"},
 		{http.MethodDelete, s, "sessions"},
 		{http.MethodDelete, s + "?logout=false", "sessions.release"},
 		{http.MethodPost, s + "/start", "sessions.import"},
-		{http.MethodPost, s + "/pull", "delivery"},
 		{http.MethodGet, s + "/media/0123456789abcdef", "media"},
-		{http.MethodGet, s + "/filter", "filter"},
-		{http.MethodPut, s + "/filter", "filter"},
 		{http.MethodPost, s + "/dispatch", "dispatch"},
 		{http.MethodGet, s + "/people/self", "people"},
 		{http.MethodGet, s + "/people/@ana/picture", "people"},
@@ -227,12 +227,7 @@ func TestAProcessServesOnlyOnceItHoldsTheStore(t *testing.T) {
 	if r := refusalOf(t, resp, data); resp.StatusCode != http.StatusServiceUnavailable || r.Code != "standby" {
 		t.Errorf("in standby: %d %s", resp.StatusCode, data)
 	}
-	store, err := OpenStore(context.Background(), "file::memory:", "", nil, quiet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	s.hold(store)
+	s.hold(testManager(t, s.cfg))
 	if resp, data := call(t, server, http.MethodGet, "/capabilities", "t", ""); resp.StatusCode != http.StatusOK {
 		t.Errorf("held: %d %s", resp.StatusCode, data)
 	}

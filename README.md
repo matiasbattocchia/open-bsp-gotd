@@ -20,13 +20,15 @@ The contract comes first, then the code. What is here:
 - [CONTRACT.md](CONTRACT.md): what each Telegram update becomes on the wire,
   row by row.
 - The bridge's frame: `GET /capabilities`, a JSON `501` naming the capability
-  for every other route of API.md, the hold on its store (below), the sealer,
-  the sealed storage gotd keeps each session in, and the
-  [`mapping`](mapping) package's chat addresses.
+  for every route not served yet, the hold on its store (below), the sealer, and
+  the sealed storage gotd keeps each session in.
+- What a session keeps, whatever the platform: its stream, read and acknowledged
+  with `/pull`, its window and the gaps past it, its filter, and the chats it has
+  seen.
 
-What is not, yet: pairing, the Telegram sessions themselves, the stream, the
-filter, the reads and dispatch. `GET /capabilities` declares only what is
-served, and grows to API.md's Telegram declaration by the first release.
+What is not, yet: pairing, the Telegram sessions themselves, the reads and
+dispatch. `GET /capabilities` declares only what is served, and grows to API.md's
+Telegram declaration by the first release.
 
 ## Architecture
 
@@ -123,7 +125,7 @@ addresses.
 
 ```bash
 go build ./...                  # or: docker build .
-go test ./...                   # TEST_POSTGRES_URL=postgres://… runs the store's tests on Postgres too
+go test ./...                   # TEST_POSTGRES_URL=postgres://… runs the suite on Postgres instead
 (cd mapping && go test ./...)   # the mapping module builds apart
 ./dist.sh                       # a release's binaries and SHA256SUMS, in dist/
 ```

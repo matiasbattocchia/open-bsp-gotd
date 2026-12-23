@@ -7,6 +7,7 @@ require (
 	github.com/googleapis/gax-go/v2 v2.27.1
 	github.com/gotd/td v0.180.0
 	github.com/jackc/pgx/v5 v5.10.0
+	github.com/matiasbattocchia/open-bsp-gotd/mapping v0.0.0
 	google.golang.org/protobuf v1.36.12
 	modernc.org/sqlite v1.56.0
 )
@@ -68,3 +69,7 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
 )
+
+// The mapping package is a module of its own, for a consumer to import alone; the
+// bridge builds with the copy beside it.
+replace github.com/matiasbattocchia/open-bsp-gotd/mapping => ./mapping

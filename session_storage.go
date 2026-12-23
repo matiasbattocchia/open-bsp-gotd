@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 
 	"github.com/gotd/td/session"
@@ -38,14 +37,9 @@ type sessionStorage struct {
 
 var _ session.Storage = (*sessionStorage)(nil)
 
-// sessionName is a session's name, `<address>@<owner>`, as API.md spells it.
-func sessionName(owner, address string) string {
-	return address + "@" + owner
-}
-
 // Session is the storage for one session's keys.
 func (s *Store) Session(owner, address string) *sessionStorage {
-	return &sessionStorage{store: s, session: sessionName(owner, address), aad: sealAAD(owner, address)}
+	return &sessionStorage{store: s, session: sessionKey{owner: owner, address: address}.String(), aad: sealAAD(owner, address)}
 }
 
 // LoadSession answers what the row holds, opened; session.ErrNotFound only when
@@ -156,13 +150,6 @@ func (s *Store) writeAuth(ctx context.Context, session, kind string, data []byte
 	return nil
 }
 
-// sessionParts splits a session's name, `<address>@<owner>`, at its first @:
-// an address is digits.
-func sessionParts(name string) (owner, address string, ok bool) {
-	address, owner, ok = strings.Cut(name, "@")
-	return owner, address, ok
-}
-
 // SealClear seals every session found in the clear, when a sealer is set: what
 // a start does after SEALER is set on a store that has sessions. A row that
 // changed meanwhile is left for the next start, and so is one whose seal fails:
@@ -176,11 +163,11 @@ func (s *Store) SealClear(ctx context.Context) (sealed int, err error) {
 		return 0, err
 	}
 	for _, row := range rows {
-		owner, address, ok := sessionParts(row.session)
+		key, ok := parseSessionKey(row.session)
 		if !ok {
 			continue
 		}
-		kind, data, err := s.seal(ctx, row.data, sealAAD(owner, address))
+		kind, data, err := s.seal(ctx, row.data, sealAAD(key.owner, key.address))
 		if err != nil {
 			s.log.Warn("a session's keys stay in the clear until the next start", "session", row.session, "error", err)
 			continue
@@ -206,12 +193,12 @@ func (s *Store) Unseal(ctx context.Context) (opened, kept int, err error) {
 		return 0, 0, err
 	}
 	for _, row := range rows {
-		owner, address, ok := sessionParts(row.session)
+		key, ok := parseSessionKey(row.session)
 		if !ok {
 			kept++
 			continue
 		}
-		clear, err := s.open(ctx, row.kind, row.data, sealAAD(owner, address))
+		clear, err := s.open(ctx, row.kind, row.data, sealAAD(key.owner, key.address))
 		if err != nil {
 			s.log.Error("a session's keys do not open: it stays sealed", "session", row.session, "error", err)
 			kept++
