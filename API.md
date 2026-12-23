@@ -12,9 +12,6 @@ consumer that does not ask for contract 2 ([Contract 1](#contract-1)).
 This copy is contract 2.1: what it adds to 2.0, which open-bsp-whatsmeow v0.4.0
 serves, is listed in [Since 2.0](#since-20).
 
-This is a draft. The choices it makes that no decision settled are listed at
-the end, each with its reason ([Provisional choices](#provisional-choices)).
-
 ## Principles
 
 1. **The contract is the HTTP API.** A bridge never reads a consumer's
@@ -247,7 +244,7 @@ one owner holds the number, and answer `409 ambiguous_session` once two do.
 | `status` | With | Next |
 |---|---|---|
 | `pending` | `qr_code` (rotates about every 20 s), or `pairing_code` to type on the phone (WhatsApp by phone) | Poll |
-| `needs_code` | `code: {type, next_type, length, timeout}`: `type` is `app`, `sms`, `call`, `flash_call`, `missed_call`, `fragment` or `email` | Send the code |
+| `needs_code` | `code: {type, next_type, length, timeout}`: `type` is `app`, `sms`, `call`, `flash_call`, `missed_call` or `fragment` | Send the code |
 | `needs_password` | `password_hint` | Send the password |
 | `paired` | `address`, `session`, `replaced` (true when it replaced the owner's earlier session) | Pull, or wait for the push |
 | `error` | `reason`, `error` (text) | Start again |
@@ -283,6 +280,7 @@ logged.
 | `timeout` | both | 10 minutes passed, or the platform closed the pairing |
 | `phone_invalid` | both | The number is not one the platform knows |
 | `code_expired` | Telegram | Resend, or start again |
+| `email_code_unsupported` | Telegram | Telegram sent the code to the account's login email, which the bridge does not take |
 | `email_setup_required` | Telegram | Telegram asks this account to set a login email first; the bridge does not do that |
 | `payment_required` | Telegram | Telegram would only send the code by paid SMS |
 | `code_type_unsupported` | Telegram | A delivery a server cannot receive (Firebase SMS) |
@@ -326,13 +324,15 @@ A pairing by another owner never touches the first owner's session.
   "logged_in": true,
   "window_hours": 72,
   "filter_revision": "9f2c41d0",
+  "own_chat": "5491155550100",
   "capabilities": {}
 }
 ```
 
 `state` is `connected`, `connecting`, `disconnected`, `locked` (its keys do not
-open), `stopped` (imported, not started) or `restricted`. `connected` and
-`logged_in` are contract 1's fields.
+open), `stopped` (imported, not started) or `restricted`. `own_chat` is the
+account's own chat, as items address it. `connected` and `logged_in` are
+contract 1's fields.
 
 - `GET /sessions?owner=acme`: `{sessions: [...]}`, every session of the owner;
   without `owner`, every session.
@@ -350,7 +350,8 @@ session's stream, or undelivered in a push session's outbox. Past it, the item
 is dropped and a `gap` word says so ([Gaps](#gaps)).
 
 The default is the bridge's (`default_hours`, 12 unless its operator sets
-another). A session may ask up to `max_hours`; more answers `422 invalid`. A
+another). A session may ask up to `max_hours` (168, a week, unless its operator
+sets another); more answers `422 invalid`. A
 longer window costs the bridge's disk: a pull session's unread media are kept
 with their items.
 
@@ -421,7 +422,7 @@ A batch's body is what a push session would post; a word's is the session
 event. Both are the same on either platform. Their content parts are OpenBSP's,
 which `CONTRACT.md` lists row by row: `text`, `file`, `media_placeholder`, and
 data parts (`reaction`'s emoji in `text`, `location`, `contacts`, `poll`,
-`poll_vote`, `unsupported`, …). What the bridge cannot read is sent as
+`poll_vote`, `interactive`, `unsupported`, …). What the bridge cannot read is sent as
 `unsupported` (content) or `unknown` (a room line), never dropped unnamed.
 
 A status (`statuses`) with `up_to: true` speaks for every earlier message of
@@ -429,6 +430,44 @@ its kind in its chat as well: on a platform that says how far a chat is read
 rather than which message (Telegram), the read reaches the newest message it
 names and everything before it, the account's own messages for a read by the
 other side, the other side's for a read by the account.
+
+A message is sent whole. What it answers, quotes, forwards or offers rides as
+fields of its content:
+
+| Field | |
+|---|---|
+| `re_message_id` | The message it answers, or acts on |
+| `quote: {text, entities, offset}` | The part of that message it quotes, where the platform has quotes (Telegram) |
+| `forwarded`, `forwarded_from: {address, name, date}` | It was forwarded; where from, when the platform says (Telegram) |
+| `via_bot` | The bot it came through (Telegram) |
+| `mentions: [{address, name}]` | The people its text names |
+| `interactive` | The choices a bot put under a message that is not a text ([A bot's buttons](#a-bots-buttons)) |
+
+#### A bot's buttons
+
+A bot's message that offers choices is a data part, `kind: "interactive"`: the
+part's `text` is what the bot wrote, its `data` the choices.
+
+```json
+{"type": "data", "kind": "interactive", "text": "Pick a day",
+ "data": {"form": "inline_keyboard",
+          "options": [{"id": "day:1", "title": "Monday"}, {"id": "day:2", "title": "Tuesday"}],
+          "links": [{"title": "Terms", "url": "https://example.org/terms"}]}}
+```
+
+- `form` is the platform's own shape: `buttons`, `list`, `native_flow` or
+  `template` on WhatsApp, `inline_keyboard` or `reply_keyboard` on Telegram.
+- `options` are what a reply can press; `links` leave the chat (a URL, a phone
+  number) or need the platform's own app, which `action` then names, and cannot
+  be pressed. `row` is the button's row on the keyboard, on a platform that
+  lays them out (Telegram).
+- Buttons under a file, a location or a poll come on that part's `interactive`,
+  in the same shape.
+- **A press** is a text dispatch whose `re_message_id` names the message and
+  whose `text` names one of its options, by title or by id. Naming none answers
+  `422 invalid`, listing them. A press the platform keeps no message of answers
+  with the bot's own reply beside it, `answer: {text, alert, url}`, when the bot
+  gives one (Telegram's inline buttons).
 
 #### Formatting
 
@@ -451,8 +490,10 @@ their text plain, and its formatting beside it:
   (`CONTRACT.md`); a consumer keeps or ignores a type it does not know.
 - The text is never rewritten into marks of any markup: the same message reads
   the same with or without its entities.
-- A dispatch carries `entities` the same way. A bridge whose `formatting` is
-  not `entities` sends the text as it is, without them.
+- A dispatch carries `entities` the same way. One that carries none is read as
+  markdown (`**bold**`, `*italic*`, `~~strike~~`, `` `code` ``, `[text](url)`), as
+  on WhatsApp, and `entities: []` says the text is plain. A bridge whose
+  `formatting` is not `entities` ignores them.
 
 Where `formatting` is `inline` (WhatsApp), the marks are in the text itself
 (`*bold*`, `_italic_`, `~strike~`, `` `code` ``), and no `entities` come.
@@ -478,10 +519,18 @@ The facts each line carries, so a consumer can judge a line without a read:
 | `sender_username` | messages | none | yes |
 | `sender_picture: {id, visibility}` | messages | none | `visibility: {personal, min, contact, mutual}` |
 
+The account itself is named by its own number wherever an item names people
+(`sender_address`, `by`, `joined`, a mention), whatever id the platform gives
+it, so `sender_address` equal to `organization_address` is the account's own.
+
 Some fields are one account's view, not the chat's: `sender_saved`, `muted`,
 `archived`, room `view` lines, and message ids on a platform that numbers
 messages per account (Telegram's direct chats and basic groups). A consumer that
 merges several accounts' items keeps these per account.
+
+An edit carries the message as it now stands: its `text`, `entities` and
+`mentions`, `file` when the medium changed, and `interactive` when it offers
+choices.
 
 An item never carries a platform secret: no access hashes, file references,
 thumbnails or contacts' phone numbers that the chat did not show.
@@ -544,7 +593,7 @@ throw away.
 | `revision` | Required, the writer's own string, at most 128 bytes. The bridge stores it and echoes it verbatim. |
 | `mode` | Required: `none` (only what is watched) or `all` (everything not refused). |
 | `watch`, `ignore` | Chat references. |
-| `watch_only` | Under mode `all`, what passes only when watched: `broadcast`, a channel; `min_members`, a group of at least that many members (`0` or absent: no limit). |
+| `watch_only` | Under mode `all`, what passes only when watched: `broadcast`, a channel (on WhatsApp, one the account runs: the only ones that arrive); `min_members`, a group of at least that many members (`0` or absent: no limit). |
 | `if_revision` | Optional: write only if the stored revision is this one, else `409 revision_conflict`. |
 
 `GET /sessions/{session}/filter` answers the stored rule, or
@@ -558,13 +607,15 @@ In order, the first that applies decides:
    a basic group to a new id; the line arrives on both ids); a delete that names
    no chat (Telegram, `revokes.chatless`).
 2. A chat on `ignore` is refused, even when it is also on `watch`.
-3. A chat on `watch` is admitted. So is the account's own chat (Telegram's Saved
-   Messages, WhatsApp's chat with itself), as though it were watched.
+3. A chat on `watch` is admitted.
 4. Mode `none`: refused.
 5. Mode `all`: admitted, unless `watch_only` refuses it. A group whose member
    count the bridge does not know is read once to learn it, and admitted if
    that read fails. Membership lines (`joined`, `left`) skip this step: they
    are judged by mode and lists alone.
+
+The account's own chat (Telegram's Saved Messages, WhatsApp's chat with itself)
+is judged as any other: under mode `none` it passes only when watched.
 
 No rule: everything passes. A rule that exists but cannot be read stops the
 session's intake until it can be, as a failed write does
@@ -798,6 +849,9 @@ The messages arrive on the stream as batches with `history: true` and
 | `since` | From the server, complete, in pages the bridge paces itself. |
 | `before_message` | Through the account's phone, best effort. The bridge asks for the messages before the chat's anchor (the newest message it has seen there), then before the oldest that came, until `since` or `count`. The phone must be online; one that does not answer in 2 minutes ends the request with `no_answer`. The anchor message itself is not among them: asked after the chat's next message, it is. |
 
+A bridge that serves pages may serve requests too (Telegram's does), so a
+consumer can take history from both bridges one way.
+
 One request per chat runs at a time; another answers `409 in_flight`. A chat
 the bridge has never seen answers `409 no_anchor` where the request needs one.
 History messages overlap live ones; a consumer deduplicates them by external
@@ -829,15 +883,15 @@ consumer sees of a change afterwards is the chat's own room line.
 ### What the bridge reads by itself
 
 Both bridges read these with no call from the consumer, for admitted chats
-only, except the list of the account's groups, which the filter judges every
-group's size by:
+only, except the list of the account's groups (its chats, on Telegram), which the
+filter judges every group's size by:
 
 | Read | When | WhatsApp | Telegram |
 |---|---|---|---|
 | A person's profile, onto the contacts feed | First meeting (their message, or the account's own to them); when the platform says their picture or about changed | yes, 20 people every 10 s | yes, spaced per account |
 | The account's own profile, as the `profile` word | On its first connect in a process, daily, on change | yes | yes |
 | A group's facts, stamped on its lines | First line in a process; after a change | yes | yes; a channel's count at most daily |
-| Every group the account is in, with its member count, so the filter knows group sizes from the start | On connect, at most daily | yes | none needed: every update carries its basic group with the member count, and `watch_only.broadcast` needs none for a channel |
+| Every group the account is in, with its member count, so the filter knows group sizes from the start | On connect, at most daily | yes | with the chat list, whose marks (muted, archived, pinned) and peers it needs too |
 | Channel roles | A channel's first post | yes | yes |
 | Names of peers an update cites by id alone | On the update | none | yes |
 | A reaction's full list of reactors | When the platform sends counts only | none | yes |
@@ -1121,9 +1175,9 @@ A bridge born on contract 2 serves only contract 2.
 
 ## Since 2.0
 
-What contract 2.1 adds to 2.0, each a field or a capability key a 2.0 consumer
-ignores, and each to be carried into open-bsp-whatsmeow's copy when it serves
-2.1:
+What contract 2.1 adds to 2.0, each a field, a reason or a capability key that a
+2.0 consumer ignores, so a minor and not a new contract. Each is to be carried
+into open-bsp-whatsmeow's copy when it serves 2.1:
 
 1. **`formatting`**, a capability key, and **`entities`** on a text, a caption,
    an edit and a dispatch where it is `entities`
@@ -1131,62 +1185,16 @@ ignores, and each to be carried into open-bsp-whatsmeow's copy when it serves
 2. **`up_to`** on a status: a read that reaches every earlier message of its
    chat ([Items](#items)). open-bsp-whatsmeow sends none: WhatsApp says each
    message.
-3. **The account's own chat is admitted as though watched**
-   ([How a rule judges](#how-a-rule-judges)), and is named in the table of chat
-   references. On open-bsp-whatsmeow this changes what a rule admits: the
-   number's chat with itself passes under mode `none`, unless it is on
-   `ignore`.
-4. **What is sealed on Telegram** is gotd's session as a whole, which holds the
+3. **`quote`, `forwarded_from`, `via_bot`** on a content, and **`file`** on an
+   edit ([Items](#items)): what Telegram says and WhatsApp does not.
+4. **`interactive`** on a content that is not a text and on an edit, **`row`**
+   and **`action`** on its buttons, the forms `inline_keyboard` and
+   `reply_keyboard`, and a press's **`answer`** ([A bot's
+   buttons](#a-bots-buttons)). The part itself is 2.0's.
+5. **`own_chat`** on a session, and the account's own chat in the table of chat
+   references. On open-bsp-whatsmeow it is the session's number.
+6. **`email_code_unsupported`**, a pairing's reason ([When pairing
+   fails](#when-pairing-fails)).
+7. **What is sealed on Telegram** is gotd's session as a whole, which holds the
    auth key of every data center the account reached, not one key
    ([Sealing](#sealing)). Wording only; nothing changes for WhatsApp.
-
-## Provisional choices
-
-Choices this draft makes that no decision settled, each with why.
-
-1. **The filter's revision** is an opaque string the writer chooses, echoed
-   verbatim, with an optional `if_revision` for a writer that may race another:
-   a monotonic integer would need the consumer to store a counter.
-2. **A path names a session as `<address>@<owner>`**, which the consumer builds
-   from what it holds: an id the bridge mints would need storing, and would
-   change at each pairing again.
-3. **A Telegram code sent by email** to the account's existing login email is an
-   ordinary `needs_code`, `type: "email"`; only setting up a login email fails
-   (`email_setup_required`): the person types the code either way.
-4. **Telegram serves `history.request` too**, as `since`, besides its page
-   reads: a consumer can use one history path on both bridges, for one pacing
-   loop in the bridge.
-5. **`chat_seen` comes daily only while the chat has traffic**; a silent chat is
-   not announced again: its `last_activity` has not moved.
-6. **The window's ceiling is 168 hours by default**, set by the operator: at 72
-   hours for a consumer such as a CRM, the media kept are the cost to watch.
-7. **`watch_only.broadcast` on WhatsApp applies to channels the account runs**,
-   the only ones that arrive (followed channels are dropped as no
-   conversation): one rule means the same on both bridges.
-8. **open-bsp-gotd pulls only** in its first release. Push, for OpenBSP,
-   follows in a later release, and its `delivery` capability says so when it
-   does.
-
-Choices 9 to 13 came with contract 2.1, open-bsp-gotd's copy:
-
-9. **Formatting rides beside the text, as `entities`**, never as marks written
-   into it: a consumer that matches or hashes text (deduplication across
-   accounts, search) reads the same text whether or not it understands the
-   formatting.
-10. **Offsets count UTF-16 code units**, Telegram's own unit, rather than
-    characters or bytes: the bridge passes Telegram's numbers through
-    untouched, and a JavaScript consumer slices with them directly. A Go
-    consumer converts.
-11. **Entity types are a short shared list** (`bold` … `mention`) plus each
-    platform's other kinds under its own names, rather than Telegram's list
-    as the contract's: a consumer written for one bridge reads the other's
-    common formatting without a table.
-12. **The account's own chat counts as watched**, so a session whose rule
-    watches nothing still hears its own notes, and `ignore` still refuses it.
-    A consumer that mirrors into that chat (an agent's notes in Saved
-    Messages) needs nothing written; one that keeps the chat out of what it
-    shows drops it itself, or puts it on `ignore`. Inferred from the first
-    need, not decided.
-13. **These additions make the contract 2.1**, not a new 2.0: by its own rule a
-    minor adds fields and capability keys, and a bridge that serves 2.0 serves
-    everything else unchanged.

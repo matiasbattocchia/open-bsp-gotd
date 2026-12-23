@@ -16,10 +16,9 @@ differently is declared, never forked.
 
 The contract comes first, then the code. What is here:
 
-- [API.md](API.md): bridge contract 2.1, the HTTP API both bridges serve, with
-  the provisional choices it makes at its end.
+- [API.md](API.md): bridge contract 2.1, the HTTP API both bridges serve.
 - [CONTRACT.md](CONTRACT.md): what each Telegram update becomes on the wire,
-  row by row, with the choices this mapping makes at its end.
+  row by row.
 - The bridge's frame: `GET /capabilities`, a JSON `501` naming the capability
   for every other route of API.md, the hold on its store (below), the sealer,
   the sealed storage gotd keeps each session in, and the
@@ -138,3 +137,7 @@ that names another version publishes nothing.
 ## Credits
 
 Built on [gotd](https://github.com/gotd/td).
+
+**Supported by Turtle.** open-bsp-gotd is developed with the support of
+[Turtle](https://turtle.xyz), which builds the Telegram sensor of its Sonar
+product on it. Nothing runs on it in production yet.

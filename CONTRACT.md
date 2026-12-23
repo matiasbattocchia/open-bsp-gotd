@@ -9,10 +9,9 @@ The tables below are the reference. A change to what the bridge sends changes
 its row in the same commit. A cell marked **gap** breaks one of the rules
 below.
 
-This document comes before the code: it says what the bridge is to do, and the
-code is written to it. Until then the bridge serves `GET /capabilities` alone
-(README). The choices it makes that no decision settled are listed at the end
-([Provisional choices](#provisional-choices)).
+The bridge is open-bsp-whatsmeow's twin: what that bridge does, this one does
+the same way. Where a row differs, Telegram has no equivalent or gives
+something WhatsApp does not, and the row says which.
 
 open-bsp-whatsmeow's `CONTRACT.md` keeps a column for each consumer. None reads
 this bridge yet: the first, a CRM's Telegram sensor, keeps its table beside its
@@ -49,7 +48,9 @@ Bot API use:
 
 Telegram has no broadcast lists, so no chat is of kind `list`.
 
-**People** are their user id. A person's `@handle` rides as `sender_username`
+**People** are their user id, but the account itself, which is its own number
+wherever an item names it (API.md, Items); its own chat keeps its user id, which
+is the session's `own_chat`. A person's `@handle` rides as `sender_username`
 and `username`; their phone number only where the chat itself shows it (a
 contact card). An item never carries an access hash, a file reference, a
 thumbnail, or the phone numbers Telegram hands the account for its contacts.
@@ -59,7 +60,15 @@ groups, and per chat in `-100` chats. A message's `external_id` is
 `tgd.<address>.<chat>.<id>`: one per message per session. Two accounts that see
 one message in a `-100` chat agree on its chat and id; in a basic group they
 agree on neither, and a consumer that merges accounts there keys the message
-by what every account sees alike (the [`mapping`](mapping) package).
+by what every account sees alike (the [`mapping`](mapping) package). The id
+names no sender, unlike WhatsApp's: Telegram needs none to address a message.
+
+**Actions** on a message have no id of their own on Telegram, so the bridge
+derives one from the message's and what was done:
+`<message>/edit/<unix second>`, `<message>/deleted`,
+`<message>/reaction/<who>/<emoji>/<unix second>` (`/removed` after it for one
+taken back), `<message>/tally/<hash of the tally>` and `<message>/press/<hash of
+the option>`. The same action read twice has one id.
 
 **Times** are RFC 3339, in UTC, from Telegram's seconds.
 
@@ -96,7 +105,7 @@ meaning, so there the way it arrives decides: an unread medium is content
 
 | Item | Bridge |
 |---|---|
-| Text (`message` with no media) | sends `text`, its formatting as `entities` ([Formatting](#formatting-entities)) |
+| Text (`message` with no media) | sends `text`, its formatting as `entities` ([Formatting](#formatting-entities)), never written into the text as WhatsApp's is: a consumer that matches text reads the same with or without it |
 | Photo (`messageMediaPhoto`) | sends `file`, kind `image`, `image/jpeg`, the largest size; the caption as its text, with `entities` |
 | Document (`messageMediaDocument`), by its attributes: a voice note (`documentAttributeAudio`, `voice`) | sends `file`, kind `audio`, `voice: true` |
 | … music (`documentAttributeAudio`) | sends `file`, kind `audio` |
@@ -104,25 +113,29 @@ meaning, so there the way it arrives decides: an unread medium is content
 | … a sticker (`documentAttributeSticker`; animated or video stickers too) | sends `file`, kind `sticker` |
 | … any other document | sends `file`, kind `document`, named by `documentAttributeFilename` |
 | A medium Telegram no longer holds (`photoEmpty`, `documentEmpty`) | sends `media_placeholder`, the reason in `status` |
-| A self-destructing photo or video (`ttl_seconds`) | sends `unsupported` `viewOnce`, as WhatsApp's view-once |
+| A self-destructing photo or video (`ttl_seconds`) | sends `unsupported` `viewOnce`, its caption as text: Telegram would serve it once, and the sender meant that for a person |
 | Location (`messageMediaGeo`) | sends `location` |
 | Live location (`messageMediaGeoLive`) | sends `location`, `live: true`, `period`; its later points are hidden edits, and drop: no content of their own |
 | Venue (`messageMediaVenue`) | sends `location`, with `name` and `address` |
 | Contact (`messageMediaContact`) | sends `contacts`: its vCard, else its name and number |
 | Poll (`messageMediaPoll`) | sends `poll`: `question`, `options`, `selectable_count` (1, or 0 for multiple answers), `quiz` |
-| A poll's tally (`updateMessagePoll`) | sends `poll_vote`: `results`, votes per option with no voters, and `selected`, the account's own answer when it has one; no sender, since Telegram counts votes without saying whose |
-| Dice (`messageMediaDice`) | sends `unsupported` `dice`, its emoji and value |
+| A poll's tally (`updateMessagePoll`) | sends `poll_vote`, `re_message_id` the poll: `results`, votes per option with no voters, and `selected`, the account's own answer when it has one; no sender, since Telegram counts votes without saying whose, where each WhatsApp vote names its voter |
+| Dice (`messageMediaDice`) | sends `dice`: `emoji`, `value` |
+| Checklist (`messageMediaToDo`) | sends `checklist`: `title`, `items` (`id`, `title`, `done`, `by`); a tick comes as an edit |
+| Invoice (`messageMediaInvoice`) | sends `invoice`: `title`, `description`, `currency`, `total` in the currency's smallest unit, `paid` |
+| Game (`messageMediaGame`) | sends `game`: `title`, `description`, `short_name` |
 | A link preview (`messageMediaWebPage`) | sends the text alone: the link is in it, and the preview drops: no content of its own |
-| Game, invoice, giveaway and its results, a story shared (`messageMediaStory`), paid media, a checklist, any other medium | sends `unsupported`, `type` its kind (`game`, `invoice`, `giveaway`, `story`, `paidMedia`, …) |
+| Giveaway and its results, a story shared (`messageMediaStory`), paid media, any other medium | sends `unsupported`, `type` its kind (`giveaway`, `story`, `paidMedia`, …), the message's words as its text |
 | An album (`grouped_id`) | each photo or video is a message of its own, the caption on the one that carries it; the album itself is no message, as on WhatsApp |
 | A post in a channel (`post`) | sends, `conversation_broadcast: true`; the channel is its sender, its signature (`post_author`) the `sender_name`; a post in a channel the account runs is the account's own |
 | A message sent as a channel, or as the group by an anonymous admin (`from_id` a channel, or none) | sends, its sender that channel or the group |
-| A bot's message with buttons (`reply_markup`) | sends the message; the buttons are not sent yet, **gap** (WhatsApp's `interactive`) |
-| A reply to a story (`messageReplyStoryHeader`) | sends it, **gap**: `re_message_id` is absent, a story being no message |
+| A bot's text with buttons (`reply_markup`) | sends `interactive`, WhatsApp's shape: the text (with `entities`) and its choices ([Buttons](#buttons)) |
+| A bot's file, location, poll with buttons | sends what it is, the choices on `content.interactive` |
+| A reply to a story (`messageReplyStoryHeader`) | sends it, **gap**, WhatsApp's own: `re_message_id` is absent, a story being no message |
 | `messageEmpty` | drops: no content |
 | A message in a secret chat (`updateNewEncryptedMessage`) | drops: not a conversation: a secret chat lives on the device that opened it, and the bridge opens none |
 | A story (`updateStory`) | drops: not a conversation |
-| History: everything above | as live, `history: true`; the reactions a message carries come as `reaction` rows, each `added`; media fetched on demand as live |
+| History: everything above, service messages too | as live, `history: true`; the reactions a message carries come as `reaction` rows, each `added`; media fetched on demand as live; a service message as its room line. WhatsApp's history drops its system lines and most media: its phone names neither, and Telegram's server serves both |
 
 ## Message fields
 
@@ -130,8 +143,8 @@ The bridge sends each field when it knows it.
 
 | Field | From |
 |---|---|
-| `sender_address` | the author's user id (`from_id`); absent when the account wrote it (`out`) |
-| `sender_name` | the author's first and last name as the update carries them; a post's signature |
+| `sender_address` | the author's user id (`from_id`); the account's own number when the account wrote it (`out`), as on WhatsApp |
+| `sender_name` | the author's first and last name as the update carries them; a post's signature; the account's own on its own |
 | `sender_username` | the author's `@handle`, without `@` |
 | `sender_picture` | `{id, visibility: {personal, min, contact, mutual}}`, from the author's photo as the update carries it |
 | `sender_saved` | the author is in the account's contacts (`contact`) |
@@ -144,14 +157,45 @@ The bridge sends each field when it knows it.
 | `status` | absent live; explicit on the account's own sends' echoes and in history |
 | `content.entities` | [Formatting](#formatting-entities) |
 | `content.mentions` | each person the text names: a `mention` entity with `address`, by address; an `@handle`, by `username`; the account itself when Telegram flags the message `mentioned` |
-| `content.forwarded`, `content.forwarded_from` | `fwd_from`: `forwarded: true`, and `forwarded_from: {address?, name?, date}`, the person or channel it came from when Telegram says, else only the name its author hides behind |
+| `content.forwarded`, `content.forwarded_from` | `fwd_from`: `forwarded: true`, and `forwarded_from: {address?, name?, date}`, the person or channel it came from when Telegram says, else only the name its author hides behind. WhatsApp says only that it was forwarded |
 | `content.re_message_id` | `reply_to_msg_id`, as the external id of the message replied to, in another chat's numbering when `reply_to_peer_id` names one |
 | `content.via_bot` | `via_bot_id`: the bot an inline message came through |
-| The quote of a reply (`quote_text`) | not sent, **gap** |
-| A message's topic (`reply_to_top_id`, `forum_topic`) | not sent, **gap**: the contract has no topics |
+| `content.quote` | the part of a message a reply quotes (`quote_text`, `quote_entities`, `quote_offset`): `{text, entities, offset}`. WhatsApp quotes whole messages |
+| `content.interactive` | the choices under a message that is not a text ([Buttons](#buttons)) |
+| A message's topic (`reply_to_top_id`, `forum_topic`) | not sent: the contract has no topics; a message that only stands in one answers none |
 | `ttl_period`, a message's own expiry | not sent: the chat's timer is a room line |
 | Views, forwards and replies counters | drops: no content, counts frozen at arrival |
 | Batch `history`, `request` | as API.md |
+
+### Buttons
+
+A bot's message reads as WhatsApp's `interactive` part (API.md, A bot's
+buttons): `data: {form, options, links}`.
+
+| Telegram | |
+|---|---|
+| An inline keyboard (`replyInlineMarkup`) | `form: "inline_keyboard"` |
+| A reply keyboard (`replyKeyboardMarkup`) | `form: "reply_keyboard"` |
+| `keyboardButtonCallback` | an option; its `id` is the button's data (as text, or `hex:<digits>` when it is no text) |
+| `keyboardButton` (the reply keyboard's text) | an option whose `id` is its text |
+| `keyboardButtonUrl`, `keyboardButtonUrlAuth`, `keyboardButtonWebView`, `keyboardButtonSimpleWebView` | a link with its `url` |
+| Any other button (share a phone or a place, pick a chat, pay, play, copy) | a link with an `action`, the button's kind: it needs Telegram's own app |
+| `replyKeyboardHide`, `replyKeyboardForceReply` | nothing: no choice in them |
+
+A text dispatch that answers such a message (`re_message_id`) and names one of
+its options is the press, as on WhatsApp. What differs on Telegram:
+
+- **An inline button's press is a call to the bot** (`messages.getBotCallbackAnswer`),
+  not a message: nothing is left in the chat, so no echo follows it, and the
+  dispatch answers an `external_id` that names the press. What the bot answers
+  on the spot, a notice or a link, comes back on the dispatch as
+  `answer: {text, alert, url}`; a bot that says nothing in time was pressed all
+  the same. A button that asks for the account's password is refused, `422`.
+- **The bot often answers by editing its own message**, text and buttons: that
+  is an `edits` line, with the new `interactive`. An edit that moves the buttons
+  alone, which Telegram marks as hidden, is sent too.
+- **A reply keyboard's press is its text**, sent as an answer to the message:
+  an ordinary message, echoed as any other.
 
 ### Formatting entities
 
@@ -169,26 +213,29 @@ The bridge sends each field when it knows it.
 
 A dispatch takes the same types. A `mention` with `address` goes out as the
 person named, which needs the bridge to have met them; one it has not met goes
-out as plain text. The kinds Telegram finds in text by itself (`url`, `email`,
+out as plain text. A dispatch with no `entities` is read as markdown, the marks
+WhatsApp's bridge takes turned into entities. The kinds Telegram finds in text by itself (`url`, `email`,
 `hashtag`, …) need not be sent.
 
 ## Actions on messages (content)
 
 | Item | Bridge |
 |---|---|
-| Edit (`updateEditMessage`, `updateEditChannelMessage`, with `edit_date`) | sends `edits`: the new text and its `entities`, `original_message_id` the original's external id; a changed medium is not sent, **gap** |
-| An edit with no `edit_date`, or `edit_hide` (a live location's next point, a tally or a count Telegram sends as an edit) | drops: no content of its own |
+| Edit (`updateEditMessage`, `updateEditChannelMessage`, with `edit_date`) | sends `edits`: the new text and its `entities`, `original_message_id` the original's external id; `file` when the medium changed, fetched as any; `interactive` when it offers choices |
+| An edit of anything else a message holds (a checklist ticked, an invoice paid) | sends a data part of its kind, `re_message_id` the original, as WhatsApp's `unsupported` `edit` stands for an edit it cannot read |
+| An edit with no `edit_date`, or `edit_hide` (a live location's next point, a tally or a count Telegram sends as an edit) | drops: no content of its own; but the buttons of a bot's message, when they moved |
 | Delete in a direct chat or a basic group (`updateDeleteMessages`, ids alone) | sends `revokes`, the chat found in the bridge's index of the messages it admitted (kept 30 days); `conversation_address: null` when the index has no such id (`revokes.chatless`) |
 | Delete in a `-100` chat (`updateDeleteChannelMessages`) | sends `revokes`, with the chat |
-| Reactions (`updateMessageReactions`): the message's whole set | sends a `reaction` per change against the set the bridge last saw on that message: `action: "added"` for a person's new emoji, `"removed"` for one they took back, dated from `recent_reactions` |
+| Reactions (`updateMessageReactions`): the message's whole set | sends a `reaction` per change against the set the bridge last saw on that message: `action: "added"` for a person's new emoji, `"removed"` for one they took back, with `unicode` naming it, dated from `recent_reactions`. A WhatsApp reaction replaces the person's last; a Telegram person may hold several at once, so each comes and goes by itself |
+| … by a channel | sends them, the channel their sender |
 | … a set Telegram gives as counts (`min`, or fewer people named than counted) | the bridge reads it whole (`messages.getMessageReactionsList`, at most 3 pages of 100) where `can_see_list`; a set still not whole is not sent, since a person missing from it would read as a reaction taken back |
 | … a custom emoji (`reactionCustomEmoji`) | `name: "custom:<document id>"`, no `unicode` |
 | … a paid reaction (`reactionPaid`) | drops: no content, a payment, not a person's glyph |
-| … in the account's own chat, where Telegram keeps reactions as tags (`reactions_as_tags`) | sends them as reactions, `tag: true` |
+| … in the account's own chat, where Telegram keeps reactions as tags (`reactions_as_tags`) | sends them as any reaction, the account's own |
 | Read: the other side read the account's messages (`updateReadHistoryOutbox`, `updateReadChannelOutbox`) | sends `statuses`, `read`, `up_to: true`, on the newest message read |
 | Read: the account read on another device (`updateReadHistoryInbox`, `updateReadChannelInbox`) | sends `statuses`, `read`, `up_to: true`, on the other side's newest message read |
 | A voice note listened to, a round video watched (`updateReadMessagesContents`, ids alone) | sends `statuses`, `played`, for each id the index knows |
-| A channel post's comments read (`updateReadChannelDiscussionInbox`, `…Outbox`) | drops, **gap**: comments are a thread, and the contract has none |
+| A channel post's comments read (`updateReadChannelDiscussionInbox`, `…Outbox`) | drops: comments are a thread, and the contract has none |
 | The account's own send answered (`updateMessageID`, `updateShortSentMessage`) | used: the dispatch's answer. The message comes back through catch-up as the account's own, under the external id the dispatch answered |
 
 ## Room lines
@@ -218,8 +265,9 @@ the same.
 | `messageActionContactSignUp` | drops: no content, a person joining Telegram changes no chat |
 | `messageActionTopicCreate`, `messageActionTopicEdit` | `unknown`, the action's name: the contract has no topics |
 | Every other action (a screenshot, a payment, a gift, a boost, a theme, a bot allowed, …) | `unknown`, the action's name |
-| A chat's other changes (`updateChat`, `updateChannel`: its description, its link) | used: the bridge reads the chat's facts again with its next line; nothing says what changed, **gap** |
-| `updateChannelAvailableMessages` (history hidden before an id) | drops, **gap** |
+| A chat's other changes (`updateChat`, `updateChannel`, which say only that something changed) | the bridge reads the chat whole and says what moved since it last read it: `description`, `invite_link`, `approval` (joining asks an admin), `linked`, `unlinked` (a channel's discussion group). The first read of a chat, made with its first line, is what the next is told from, and says nothing |
+| The account no longer in the chat (`chatForbidden`, `channelForbidden`, a chat `left` or `deactivated`) | `left` the account itself, where no service message said it |
+| `updateChannelAvailableMessages` (history hidden before an id) | `view.cleared` |
 
 The account's own view of a chat, as `view`:
 
@@ -230,7 +278,8 @@ The account's own view of a chat, as `view`:
 | `updateDialogPinned` | `view.pinned` |
 | `updateDialogUnreadMark` | `view.read` |
 | `updatePeerBlocked` | `view.blocked`, in the person's direct chat |
-| The account's chat folders (`updateDialogFilter`) | drops, **gap** (WhatsApp's `labels`) |
+| The account's chat folders (`updateDialogFilter`, `updateDialogFilters`), the chats each names | `view.labels: {added, removed}`, the folder's title, as WhatsApp's labels. A folder's rules (all groups, all unread) name no chat, and say nothing |
+| `updatePinnedDialogs`, `updateDialogFilterOrder` | drops: no content, an order |
 
 Every line carries its chat's `muted` and `archived` marks, as a message does,
 and a chat's line its `members`, `admin` and `broadcast`.
@@ -243,7 +292,7 @@ and a chat's line its `members`, `admin` and `broadcast`.
 | `contacts`: a person's profile, `extra.profile` (`about`, `picture_id`, `picture`, `visibility`, `read_at`), read the first time the account meets them in an admitted chat (`users.getFullUser`), again when an update carries a new photo id for them, and whenever `GET /people` asks | sends, the picture's small size through `media/` |
 | `typing` (`updateUserTyping`, `updateChatUserTyping`, `updateChannelUserTyping`) | sends: `composing` while typing or choosing; `media: "audio"` while recording a voice note; `paused` on `sendMessageCancelAction`. Other actions (playing a game, watching an emoji) drop: no content |
 | `chat_seen`: a refused chat, from the update's own chat (kind, title, `participants_count`, the message's date); never a read (API.md, Seen chats) | sends, only under a rule |
-| Presence (`updateUserStatus`): online, last seen | drops, **gap**, as WhatsApp's |
+| Presence (`updateUserStatus`): online, last seen | drops, **gap**, WhatsApp's own |
 
 ## Session events
 
@@ -264,10 +313,9 @@ and a chat's line its `members`, `admin` and `broadcast`.
 By phone:
 
 - `auth.sendCode` answers `needs_code`, `code.type` from Telegram's
-  `auth.sentCode`: `app`, `sms`, `call`, `flash_call`, `missed_call`,
-  `fragment`, or `email`, a code sent to the account's existing login email
-  (API.md's provisional choice 3). `next_type` and `timeout` come with it;
-  `{"resend": true}` is `auth.resendCode`.
+  `auth.sentCode`: `app`, `sms`, `call`, `flash_call`, `missed_call` or
+  `fragment`. `next_type` and `timeout` come with it; `{"resend": true}` is
+  `auth.resendCode`.
 - The code is `auth.signIn`. `SESSION_PASSWORD_NEEDED` answers
   `needs_password`, with `password_hint`; the password becomes the SRP proof
   `auth.checkPassword` takes, in memory.
@@ -282,6 +330,7 @@ answers `needs_password`.
 
 | Telegram says | `status` |
 |---|---|
+| `sentCodeTypeEmailCode` | `error`, `reason: "email_code_unsupported"`: the code went to the account's login email, which the bridge does not take |
 | `sentCodeTypeSetUpEmailRequired` | `error`, `reason: "email_setup_required"` |
 | `auth.sentCodePaymentRequired` | `error`, `reason: "payment_required"` |
 | `sentCodeTypeFirebaseSms`, with no other way offered | `error`, `reason: "code_type_unsupported"` |
@@ -298,6 +347,11 @@ mid-pairing forgets it, and the consumer starts again. A pairing again by the
 owner that holds the number logs the old authorization out once the new one
 completes (API.md, Pairing a number again).
 
+The account's active sessions list the bridge as `DEVICE_NAME` (default
+`OpenBSP`), as WhatsApp's linked devices do. `TELEGRAM_TEST_DC` pairs on
+Telegram's test servers, where a number `99966XYYYY` signs in with its data
+center's digit five times as the code: a pairing end to end with no phone.
+
 ## Catch-up, floods and what the bridge keeps
 
 - **Update state** (pts, qts, date, seq, each `-100` chat's pts and access
@@ -305,11 +359,21 @@ completes (API.md, Pairing a number again).
   The handler writes every item durably before it returns, retrying until the
   write lands, and never fails: an error would let the state move past an
   update never written (API.md, Intake and delivery guarantees).
+- **The bridge's own sends** are left out of the update state on purpose:
+  Telegram answers a send with a bare id and its pts, and taking that pts would
+  step over the message itself. The bridge asks for the difference after a send
+  instead, and the echo comes by it, whole.
+- **The chat list** is read on connect, at most daily, paced and waiting out
+  floods: each chat's marks (muted, archived, pinned), its size, and the peers a
+  send needs, for chats quiet since the bridge first heard them.
 - **Catch-up.** On connect, gotd asks Telegram for the difference since the
   stored state. A `-100` chat too far behind (`updateChannelTooLong`) is read
   back from its history, for admitted chats only, waiting out floods; what
-  cannot be read back is a `gap`, `too_long`. `differenceTooLong`, which gotd
-  jumps past without a word, is watched for and said as a `gap` too.
+  cannot be read back is a `gap`, `too_long`. A read-back is owed in the store
+  from before gotd moves past the hole, so a bridge that stops halfway takes it
+  up again. It brings messages, as they now stand: the edits, deletes and
+  reactions of older messages inside the hole are not recovered.
+  `differenceTooLong` is said as a `gap` too.
 - **Floods.** One record per account and call family: while Telegram's
   `FLOOD_WAIT_X` or `SLOWMODE_WAIT_X` lasts, every caller of that family gets
   `429` with `Retry-After`, at once. The bridge waits out 5 seconds or less on
@@ -333,7 +397,7 @@ completes (API.md, Pairing a number again).
 
 | Key | Telegram | Why |
 |---|---|---|
-| `delivery` | `pull` | Push for OpenBSP comes later |
+| `delivery` | `pull` | Nothing needs push on Telegram yet |
 | `pairing` | `qr`, `phone`; steps `code`, `password` | Telegram's login sends a code back, then an optional password |
 | `window` | 12 hours by default, 168 at most | the operator's `WINDOW_HOURS`, `WINDOW_MAX_HOURS` |
 | `filter.watch_only` | `broadcast`, `min_members` | a channel is known by its flag; a group's size rides its update |
@@ -342,60 +406,8 @@ completes (API.md, Pairing a number again).
 | `members` | roles `creator`, `admin`, `member`; `joined_at`, `invited_by`; paged | Telegram says when and by whom a member joined |
 | `people` | kinds `id`, `username`, `phone`; `about`; `picture_visibility` | Telegram flags a picture as the account's own, or as one shown to contacts |
 | `media` | `lazy`, until acknowledged, 50 MB at most | Telegram keeps files on its servers |
-| `formatting` | `entities` | Telegram keeps formatting beside the text |
+| `formatting` | `entities` | Telegram keeps formatting beside the text, and counts it in UTF-16 units, passed through untouched |
 | `dispatch` | sends, idempotent | `random_id` is derived from `Idempotency-Key` |
 | `revokes.chatless` | yes | a delete in a direct chat or a basic group names ids alone |
-| `sessions` | `import`, `release`, while the operator sets `ALLOW_IMPORT` | moving a live session between holders |
+| `sessions` | `import` while the operator sets `ALLOW_IMPORT`, `release` | moving a live session between holders. An import carries gotd's whole session (`session_sealed`), which keeps the data center's address and salt, or its key alone (`auth_key_sealed` and `dc`) |
 | `words` | `connected`, `disconnected`, `logged_out`, `banned`, `restricted`, `profile`, `gap`, `history_done` | |
-
-## Provisional choices
-
-Choices this mapping makes that no decision settled, each with why. API.md's
-own are at its end.
-
-1. **External ids are `tgd.<address>.<chat>.<id>`**: the session's number, the
-   chat and Telegram's id, which together name one message in one session
-   whatever Telegram's numbering. No sender, unlike WhatsApp's: Telegram needs
-   none to address a message.
-2. **A reaction is one emoji added or taken back** (`action: "added"` or
-   `"removed"`), not one reaction per person that replaces the last, as
-   WhatsApp's: a Telegram user may hold several at once, which one replacing
-   reaction cannot say.
-3. **Reactions in the account's own chat are sent as reactions, `tag: true`**,
-   though Telegram keeps them as tags: an agent that mirrors into Saved
-   Messages reads a reaction there as an answer, and a consumer that wants no
-   tags drops them by the mark.
-4. **Reactions by a channel are sent**, the channel their sender: the bridge
-   sends what it receives, and a consumer that wants people alone drops them.
-5. **A poll's tally is a `poll_vote` with no voter**, since Telegram counts
-   votes without naming whose; the account's own answer is `selected`.
-6. **A self-destructing medium is `unsupported` `viewOnce`**, as on WhatsApp,
-   though Telegram would serve it once: the sender meant it seen once, by a
-   person.
-7. **A bot's buttons are not sent in this release**; WhatsApp's `interactive`
-   is their shape when they are.
-8. **A forward says where it came from** (`forwarded_from`), where WhatsApp says
-   only that it was forwarded: Telegram tells, and who forwards what is worth
-   keeping.
-9. **The Active sessions list shows the bridge as `DEVICE_NAME`** (default
-   `OpenBSP`), as open-bsp-whatsmeow's linked device does, for imported
-   sessions too from their next connection.
-10. **`TELEGRAM_TEST_DC` pairs on Telegram's test servers**, where numbers
-    `99966XYYYY` sign in with the data center's digit five times as the code:
-    pairing, two-step passwords and traffic can be tested end to end with no
-    phone.
-11. **The [`mapping`](mapping) package is a Go module of its own**, requiring
-    only what it uses, at the oldest Go and gotd it builds with, so a consumer
-    that imports it is not moved onto the bridge's newer dependencies. The
-    bridge itself runs the newest gotd.
-12. **An import may carry gotd's whole session, sealed** (`session_sealed`),
-    beside API.md's `auth_key_sealed` and `dc`: it keeps the data center's
-    address and salt, so the first connection needs no new handshake.
-13. **A basic group's cross-account key is not stamped on items**: the
-    `mapping` package derives it from what every account sees alike (the
-    sender, the second, the text and each file's name and type), so an item
-    stays the message as it arrived.
-14. **Marks and chat facts are seeded by one read of the chat list per
-    session at connect, at most daily**, paced and waiting out floods: it also
-    fills the peer store, so a send to a chat quiet since the last restart
-    finds its access hash.
