@@ -610,7 +610,9 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 	}
 	var oldKeys []byte
 	if old != nil {
-		oldKeys, _ = old.keys.LoadSession(ctx) // a locked session's cannot be logged out
+		if !old.stopped.Load() { // an import nobody started is its last holder's still
+			oldKeys, _ = old.keys.LoadSession(ctx) // a locked session's cannot be logged out
+		}
 		if err := m.persist(ctx, "chats", func(ctx context.Context) error { return m.writeChats(ctx, old) }); err != nil {
 			return err
 		}
@@ -654,7 +656,7 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 	m.log.Info("a session is paired", "session", row.key, "replaced", replaced)
 
 	if replaced && oldKeys == nil {
-		m.log.Warn("a replaced session's keys do not open: its authorization stays in the account's list until it lapses", "session", row.key)
+		m.log.Warn("a replaced session is not logged out, its keys closed or never started here: the account lists it until it lapses", "session", row.key)
 	}
 	if oldKeys != nil {
 		go m.unlink(row.key, oldKeys)
@@ -702,16 +704,6 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "", err.Error(), nil)
 		return
 	}
-	if err := s.checkWindow(req.WindowHours); err != nil {
-		apiError(w, http.StatusUnprocessableEntity, "invalid", err.Error(), nil)
-		return
-	}
-	if req.Filter != nil {
-		if err := req.Filter.compile(); err != nil {
-			apiError(w, http.StatusUnprocessableEntity, "invalid", "filter: "+err.Error(), nil)
-			return
-		}
-	}
 	ask := PairingAsk{Owner: req.Owner, AgentID: req.AgentID, Phone: digits(req.PhoneNumber), WindowHours: req.WindowHours, Filter: req.Filter}
 	if ask.Owner == "" {
 		ask.Owner = req.OrganizationID
@@ -720,17 +712,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "", "owner is required", nil)
 		return
 	}
-	switch req.Delivery {
-	case "", "pull":
-		if req.WebhookURL != "" {
-			apiError(w, http.StatusBadRequest, "", "a session that pulls names no webhook_url: nobody is posted to", nil)
-			return
-		}
-	case "push":
-		unsupported(w, "delivery", "this bridge posts to no one yet: a session is read with /pull")
-		return
-	default:
-		apiError(w, http.StatusBadRequest, "", `delivery must be "pull"`, nil)
+	if !s.takesSession(w, req.WindowHours, req.Filter, req.Delivery, req.WebhookURL) {
 		return
 	}
 	if ask.Phone == "" && req.PhoneNumber != "" {
@@ -739,6 +721,35 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, s.manager().Pair(ask).first(r.Context()))
+}
+
+// takesSession answers whether a session may be made as it is asked, by a pairing or
+// an import: its window, its rule, and how it is read. Refused, it writes why.
+func (s *Server) takesSession(w http.ResponseWriter, window int, filter *filterRule, delivery, webhookURL string) bool {
+	if err := s.checkWindow(window); err != nil {
+		apiError(w, http.StatusUnprocessableEntity, "invalid", err.Error(), nil)
+		return false
+	}
+	if filter != nil {
+		if err := filter.compile(); err != nil {
+			apiError(w, http.StatusUnprocessableEntity, "invalid", "filter: "+err.Error(), nil)
+			return false
+		}
+	}
+	switch delivery {
+	case "", "pull":
+		if webhookURL != "" {
+			apiError(w, http.StatusBadRequest, "", "a session that pulls names no webhook_url: nobody is posted to", nil)
+			return false
+		}
+	case "push":
+		unsupported(w, "delivery", "this bridge posts to no one yet: a session is read with /pull")
+		return false
+	default:
+		apiError(w, http.StatusBadRequest, "", `delivery must be "pull"`, nil)
+		return false
+	}
+	return true
 }
 
 // handlePendingState answers where a pairing stands.

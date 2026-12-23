@@ -26,12 +26,14 @@ type Session struct {
 	Address string
 	// Empty for a shared account; set, the member whose personal session this is.
 	AgentID string
-	// The account's own user id, its own chat's address (own_chat); 0 until the
-	// session first signs in.
-	UserID int64
+	// The account's own user id, its own chat's address (own_chat); 0 for a session
+	// imported without it, until it first connects.
+	userID atomic.Int64
 	// The authorization the pairing made, as the account's list of sessions names
 	// it, "" when it was never read.
 	Device string
+	// It was imported and not started: nothing dials with its keys (moving.go).
+	stopped atomic.Bool
 
 	// The session's delivery window in hours, 0 the bridge's. Its row keeps it
 	// too, which is what the stream reads.
@@ -108,10 +110,10 @@ func (s *Session) word(event string, extra map[string]any) SessionEvent {
 // ownChat is the address of the account's own chat, "" while its user id is not
 // known.
 func (s *Session) ownChat() string {
-	if s.UserID == 0 {
+	if s.userID.Load() == 0 {
 		return ""
 	}
-	return userAddress(s.UserID)
+	return userAddress(s.userID.Load())
 }
 
 // Manager owns every session of this bridge.
@@ -177,15 +179,18 @@ func randomID() string {
 	return hex.EncodeToString(buf)
 }
 
-// Start registers every session the store holds and resumes them. What an earlier
-// process still owes stays in the stream, read from where the consumer was.
+// Start registers every session the store holds and resumes them, but the imported
+// ones nobody started. What an earlier process still owes stays in the stream, read
+// from where the consumer was.
 func (m *Manager) Start(ctx context.Context) error {
 	rows, err := m.store.Sessions(ctx)
 	if err != nil {
 		return fmt.Errorf("load the sessions: %w", err)
 	}
 	for _, row := range rows {
-		m.run(m.register(row), m.jitter())
+		if session := m.register(row); !row.stopped {
+			m.run(session, m.jitter())
+		}
 	}
 	m.stream.Start(ctx)
 	go m.writeChatsBehind(ctx)
@@ -227,11 +232,12 @@ func (m *Manager) newSession(row sessionRow) *Session {
 		Owner:   row.key.owner,
 		Address: row.key.address,
 		AgentID: row.agentID,
-		UserID:  row.userID,
 		Device:  row.device,
 		owed:    make(chan struct{}, 1),
 		asked:   make(chan struct{}, 1),
 	}
+	session.userID.Store(row.userID)
+	session.stopped.Store(row.stopped)
 	session.windowHours.Store(int32(row.windowHours))
 	session.link.changed = make(chan struct{}, 1)
 	session.people.own = make(chan struct{}, 1)
@@ -239,7 +245,7 @@ func (m *Manager) newSession(row sessionRow) *Session {
 	session.keys = m.store.Session(row.key.owner, row.key.address)
 	session.keys.paired = true
 	session.sync = &syncStore{m: m, session: key}
-	session.peers = &peerStore{m: m, session: key, self: func() int64 { return session.UserID }}
+	session.peers = &peerStore{m: m, session: key, self: session.userID.Load}
 	return session
 }
 
@@ -359,17 +365,18 @@ type sessionRow struct {
 	userID      int64
 	device      string
 	windowHours int
+	stopped     bool
 }
 
 // SaveSession keeps a session's row.
 func (s *Store) SaveSession(ctx context.Context, db execer, row sessionRow) error {
 	_, err := db.ExecContext(ctx, `
-		insert into bridge_sessions (session, owner, address, agent_id, user_id, device, window_hours)
-		values ($1, $2, $3, $4, $5, $6, $7)
+		insert into bridge_sessions (session, owner, address, agent_id, user_id, device, window_hours, stopped)
+		values ($1, $2, $3, $4, $5, $6, $7, $8)
 		on conflict (session) do update set
 			agent_id = excluded.agent_id, user_id = excluded.user_id, device = excluded.device,
-			window_hours = excluded.window_hours`,
-		row.key.String(), row.key.owner, row.key.address, row.agentID, row.userID, row.device, row.windowHours)
+			window_hours = excluded.window_hours, stopped = excluded.stopped`,
+		row.key.String(), row.key.owner, row.key.address, row.agentID, row.userID, row.device, row.windowHours, row.stopped)
 	if err != nil {
 		return fmt.Errorf("keep session %s: %w", row.key, err)
 	}
@@ -379,7 +386,7 @@ func (s *Store) SaveSession(ctx context.Context, db execer, row sessionRow) erro
 // Sessions reads every session the store holds.
 func (s *Store) Sessions(ctx context.Context) ([]sessionRow, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		select owner, address, agent_id, user_id, device, window_hours from bridge_sessions order by session`)
+		select owner, address, agent_id, user_id, device, window_hours, stopped from bridge_sessions order by session`)
 	if err != nil {
 		return nil, err
 	}
@@ -387,7 +394,7 @@ func (s *Store) Sessions(ctx context.Context) ([]sessionRow, error) {
 	var found []sessionRow
 	for rows.Next() {
 		var row sessionRow
-		if err := rows.Scan(&row.key.owner, &row.key.address, &row.agentID, &row.userID, &row.device, &row.windowHours); err != nil {
+		if err := rows.Scan(&row.key.owner, &row.key.address, &row.agentID, &row.userID, &row.device, &row.windowHours, &row.stopped); err != nil {
 			return nil, err
 		}
 		found = append(found, row)

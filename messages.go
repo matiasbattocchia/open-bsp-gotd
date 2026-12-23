@@ -27,7 +27,7 @@ func (r *run) who(peer tg.PeerClass) string {
 }
 
 func (r *run) person(id int64) string {
-	if id == r.session.UserID {
+	if id == r.session.userID.Load() {
 		return r.session.Address
 	}
 	return userAddress(id)
@@ -53,7 +53,7 @@ func (r *run) member(ctx context.Context, id int64) groupMember {
 }
 
 func (r *run) memberName(ctx context.Context, id int64) string {
-	if user := r.users[id]; user != nil && id != r.session.UserID {
+	if user := r.users[id]; user != nil && id != r.session.userID.Load() {
 		return personName(user)
 	}
 	return r.nameOf(ctx, r.person(id))

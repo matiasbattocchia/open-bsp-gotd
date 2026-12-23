@@ -61,6 +61,7 @@ func (s *Server) routes() http.Handler {
 	session := http.NewServeMux()
 	for pattern, handler := range map[string]http.HandlerFunc{
 		"POST /sessions/{session}/pull":      s.handlePull,
+		"POST /sessions/{session}/start":     s.handleStart,
 		"GET /sessions/{session}/filter":     s.handleFilter,
 		"PUT /sessions/{session}/filter":     s.handleWriteFilter,
 		"GET /sessions/{session}/media/{id}": s.handleMedium,
@@ -83,7 +84,6 @@ func (s *Server) routes() http.Handler {
 	} {
 		session.HandleFunc(pattern, s.auth(handler))
 	}
-	session.HandleFunc("POST /sessions/{session}/start", s.auth(notYet("sessions.import")))
 
 	mux := http.NewServeMux()
 	for pattern, handler := range map[string]http.HandlerFunc{
@@ -92,13 +92,13 @@ func (s *Server) routes() http.Handler {
 		"GET /sessions/{session}":     s.handleSession,
 		"PATCH /sessions/{session}":   s.handleSessionUpdate,
 		"POST /sessions":              s.handleCreateSession,
+		"POST /sessions/import":       s.handleImport,
 		"GET /sessions/pending/{id}":  s.handlePendingState,
 		"POST /sessions/pending/{id}": s.handlePairingStep,
 		"DELETE /sessions/{session}":  s.handleLogout,
 	} {
 		mux.HandleFunc(pattern, s.auth(handler))
 	}
-	mux.HandleFunc("POST /sessions/import", s.auth(notYet("sessions.import")))
 	mux.Handle("/sessions/{session}/{leaf...}", session)
 	return withContract(mux)
 }
@@ -216,7 +216,7 @@ func refusedForGood(err error) bool {
 // it to another holder instead.
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("logout") == "false" {
-		notYet("sessions.release")(w, r)
+		s.handleRelease(w, r)
 		return
 	}
 	session, ok := s.resolve(w, r)

@@ -104,9 +104,7 @@ func statusCode(status int) string {
 }
 
 // capabilities is GET /capabilities: what the bridge does, for every session it
-// holds. A key is declared once what it promises is served, and a missing key
-// means unsupported, so the declaration grows with the bridge until it is
-// API.md's Telegram declaration, which 0.1.0 serves whole.
+// holds, as API.md's Telegram declaration has it. A missing key means unsupported.
 func (s *Server) capabilities() map[string]any {
 	return map[string]any{
 		"contract": contractServed,
@@ -126,6 +124,7 @@ func (s *Server) capabilities() map[string]any {
 		"formatting": "entities",
 		"dispatch":   map[string]bool{"sends": true, "idempotency": true},
 		"revokes":    map[string]bool{"chatless": true},
+		"sessions":   map[string]bool{"import": s.cfg.AllowImport, "release": true},
 		"words": []string{
 			"connected", "disconnected", "logged_out", "banned", "restricted", "profile", "gap", "history_done",
 		},
@@ -146,15 +145,6 @@ func frozen(w http.ResponseWriter, extra map[string]any) {
 		body[key] = value
 	}
 	apiError(w, http.StatusNotImplemented, "unsupported", "Telegram froze the account: it reads, and sends nothing", body)
-}
-
-// notYet answers a route of API.md this build does not serve yet, naming the
-// capability whose declaration will come with it.
-func notYet(capability string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		unsupported(w, capability, fmt.Sprintf("open-bsp-gotd %s does not serve %s yet: its capability %q is not declared",
-			bridgeVersion, r.Pattern, capability))
-	}
 }
 
 func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {

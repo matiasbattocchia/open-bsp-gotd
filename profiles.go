@@ -222,7 +222,7 @@ func (m *Manager) admitsPerson(ctx context.Context, session *Session, address st
 
 // renamed is Telegram saying somebody goes by another name or @handle.
 func (r *run) renamed(ctx context.Context, update *tg.UpdateUserName) error {
-	if update.UserID == r.session.UserID {
+	if update.UserID == r.session.userID.Load() {
 		r.then = append(r.then, r.session.people.ownDue)
 		return nil
 	}
@@ -251,7 +251,7 @@ func (r *run) renamed(ctx context.Context, update *tg.UpdateUserName) error {
 // account's own profile is read again now, and that of somebody it read before is
 // in line. One it never read is none of its business.
 func (r *run) personChanged(ctx context.Context, id int64) error {
-	if id == r.session.UserID {
+	if id == r.session.userID.Load() {
 		r.then = append(r.then, r.session.people.ownDue)
 		return nil
 	}

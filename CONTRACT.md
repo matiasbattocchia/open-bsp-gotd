@@ -360,6 +360,26 @@ The account's active sessions list the bridge as `DEVICE_NAME` (default
 Telegram's test servers, where a number `99966XYYYY` signs in with its data
 center's digit five times as the code: a pairing end to end with no phone.
 
+## Moving a session
+
+A Telegram authorization is one key per data center, the same for its life, so a
+session moves by handing it over (API.md, Moving a session).
+
+- **`session_sealed`** is gotd's session as its storage writes it: the home key,
+  its salt, whose account it is, and the keys of the other data centers. It is the
+  one to send when the last holder ran gotd. `auth_key_sealed` and `dc` are enough
+  from any other client: the rest is asked for again, and `own_chat` is known once
+  the session first connects.
+- **Two clients on one key** earn `AUTH_KEY_DUPLICATED`, which revokes it for
+  good. So an imported session does nothing until it is started, and a release is
+  answered once the bridge's client is closed. If its store does not take the
+  release, the session stays, connected again, and the call answers `500`.
+- **The application** the key signed in under is the one it goes on under: both
+  holders run with one `TELEGRAM_APP_ID`.
+- **`state`** is Telegram's own: the account's `pts`, `qts`, `date` and `seq`, and
+  each `-100` chat's `pts`, by its bare id, with the account's access hash for it.
+  A chat left out is caught up on from its next message.
+
 ## Catch-up, floods and what the bridge keeps
 
 - **Update state** (pts, qts, date, seq, each `-100` chat's pts and access
@@ -479,5 +499,5 @@ a cell says what is Telegram's own.
 | `formatting` | `entities` | Telegram keeps formatting beside the text, and counts it in UTF-16 units, passed through untouched |
 | `dispatch` | sends, idempotent | `random_id` is derived from `Idempotency-Key` |
 | `revokes.chatless` | yes | a delete in a direct chat or a basic group names ids alone |
-| `sessions` | `import` while the operator sets `ALLOW_IMPORT`, `release` | moving a live session between holders. An import carries gotd's whole session (`session_sealed`), which keeps the data center's address and salt, or its key alone (`auth_key_sealed` and `dc`) |
+| `sessions` | `import` while the operator sets `ALLOW_IMPORT`, `release` | moving a live session between holders ([Moving a session](#moving-a-session)); WhatsApp's keys change with every message, and no copy of them holds |
 | `words` | `connected`, `disconnected`, `logged_out`, `banned`, `restricted`, `profile`, `gap`, `history_done` | |

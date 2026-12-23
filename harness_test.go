@@ -73,6 +73,7 @@ type bridge struct {
 	stop   context.CancelFunc
 	ctx    context.Context
 	fake   *fakeTelegram // what its clients dial, nil while they dial nothing
+	sealer *fileSealer   // what seals its keys, nil for none
 }
 
 // newBridge is a bridge that holds nothing yet.
@@ -89,7 +90,10 @@ func (b *bridge) open() {
 	b.t.Helper()
 	store := openTestStore(b.t, b.dsn)
 	store.now = func() time.Time { return time.UnixMilli(b.at.Load()) }
-	cfg := &Config{BridgeToken: "t", WindowHours: 12, WindowMaxHours: 168, AppID: 1, AppHash: strings.Repeat("0", 32)}
+	if b.sealer != nil {
+		store.sealer, store.sealerKind = b.sealer, sealerFile
+	}
+	cfg := &Config{BridgeToken: "t", AllowImport: true, WindowHours: 12, WindowMaxHours: 168, AppID: 1, AppHash: strings.Repeat("0", 32)}
 	b.Manager = NewManager(cfg, store, quiet)
 	b.ctx, b.stop = context.WithCancel(context.Background())
 	s := NewServer(cfg, quiet)

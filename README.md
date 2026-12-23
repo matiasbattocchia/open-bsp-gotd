@@ -19,9 +19,8 @@ The contract comes first, then the code. What is here:
 - [API.md](API.md): bridge contract 2.1, the HTTP API both bridges serve.
 - [CONTRACT.md](CONTRACT.md): what each Telegram update becomes on the wire,
   row by row.
-- The bridge's frame: `GET /capabilities`, a JSON `501` naming the capability
-  for every route not served yet, the hold on its store (below), the sealer, and
-  the sealed storage gotd keeps each session in.
+- The bridge's frame: `GET /capabilities`, the hold on its store (below), the
+  sealer, and the sealed storage gotd keeps each session in.
 - What a session keeps, whatever the platform: its stream, read and acknowledged
   with `/pull`, its window and the gaps past it, its filter, and the chats it has
   seen.
@@ -37,9 +36,11 @@ The contract comes first, then the code. What is here:
 - What it sends: texts, files, places, cards, reactions, edits, revokes,
   forwards, presses on a bot's buttons, reads and typing, each once per
   `Idempotency-Key`.
+- A live session moved in from another holder and out to one, without its account
+  signing in again.
 
-What is not, yet: moving a session in or out. `GET /capabilities` declares only
-what is served, and grows to API.md's Telegram declaration by the first release.
+That is API.md's Telegram declaration whole. Nothing is released yet: it was
+built against gotd's own test server and fakes, never against Telegram.
 
 ## Architecture
 

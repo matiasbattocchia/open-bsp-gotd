@@ -82,9 +82,13 @@ type link struct {
 // errNotConnected is a call into a session that has no link right now.
 var errNotConnected = errors.New("the session is not connected")
 
-// api is Telegram for a call on the session's behalf: errKeysUnavailable while its
-// keys do not open, errNotConnected while it has no link.
+// api is Telegram for a call on the session's behalf: errStopped before it is
+// started, errKeysUnavailable while its keys do not open, errNotConnected while it
+// has no link.
 func (s *Session) api() (*tg.Client, error) {
+	if s.stopped.Load() {
+		return nil, errStopped
+	}
 	if s.link.locked.Load() {
 		return nil, errKeysUnavailable
 	}
@@ -195,6 +199,8 @@ func (s *Session) state() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	switch {
+	case s.stopped.Load():
+		return stateStopped
 	case l.locked.Load():
 		return stateLocked
 	case l.up && l.restricted.Load():
@@ -406,6 +412,9 @@ func (m *Manager) runClient(ctx context.Context, session *Session) error {
 			return err
 		}
 		session.learnSelf(self)
+		if err := m.nameUser(ctx, session, self); err != nil {
+			return err
+		}
 
 		// What runs beside the updates ends with the client.
 		var beside sync.WaitGroup
@@ -428,6 +437,28 @@ func (m *Manager) runClient(ctx context.Context, session *Session) error {
 			},
 		})
 	})
+}
+
+// nameUser keeps whose account it is, for a session imported without its user id:
+// what tells the account's own chat and its own messages apart, so before any update
+// is applied. A number that is not the session's is the account's having changed it,
+// or an import under another's; what the session is called by stays.
+func (m *Manager) nameUser(ctx context.Context, session *Session, self *tg.User) error {
+	if number := digits(self.Phone); number != "" && number != session.Address {
+		m.log.Warn("the account goes by another number than its session's", "session", session.key())
+	}
+	if session.userID.Load() != 0 {
+		return nil
+	}
+	if err := m.persist(ctx, "user id", func(ctx context.Context) error {
+		_, err := m.store.DB.ExecContext(ctx, `
+			update bridge_sessions set user_id = $2 where session = $1`, session.key().String(), self.ID)
+		return err
+	}); err != nil {
+		return err
+	}
+	session.userID.Store(self.ID)
+	return nil
 }
 
 // close forgets a client that ended.

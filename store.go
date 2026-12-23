@@ -338,7 +338,8 @@ func (s *Store) createTables(ctx context.Context) error {
 			agent_id     text not null default '',
 			user_id      bigint not null default 0,
 			device       text not null default '',
-			window_hours integer not null default 0
+			window_hours integer not null default 0,
+			stopped      boolean not null default false
 		)`,
 		// Each session's items and the media they name, until its consumer reads
 		// them (stream.go). An item's id is its place in the stream, and neither

@@ -148,7 +148,7 @@ open-bsp-gotd's, at 2.1:
 | `media.fetch` | `eager` | `lazy` | WhatsApp's media must be fetched and decrypted before its link expires |
 | `formatting` | not declared at 2.0; `inline` | `entities` | WhatsApp marks formatting inside the text (`*bold*`); Telegram keeps it beside the text ([Formatting](#formatting)) |
 | `revokes.chatless` | no | yes | Telegram names some deletes by message id alone |
-| `sessions.import`, `release` | no | yes, while the operator enables import | Moving a live Telegram session between holders ([below](#moving-a-session-import-start-release)) |
+| `sessions.import`, `release` | no | yes, `import` while the operator enables it | Moving a live Telegram session between holders ([below](#moving-a-session-import-start-release)) |
 
 `members.roles` is the same on both: a WhatsApp group's super-admin is its
 `creator`.
@@ -1120,13 +1120,24 @@ moves between holders without pairing again.
 
 → `201 {"session": "5491155550100@acme", "state": "stopped"}`
 
-- `auth_key_sealed` is encrypted to the bridge's own sealer, bound to
-  `<owner>/<address>`, so the key never crosses the network in the clear. A
-  bridge with no sealer takes `auth_key` instead.
-- An imported session starts `stopped`. The consumer stops its own copy first,
-  then calls `POST /sessions/{session}/start`; `connected` follows, and the
-  platform's catch-up runs from `state`.
-- A session that exists answers `409 session_exists`.
+- `auth` is one of two: `auth_key_sealed`, the account's key on its data center
+  `dc`; or `session_sealed`, its last holder's gotd session as a whole. Either is
+  encrypted to the bridge's own sealer, bound to `<owner>/<address>`, so the key
+  never crosses the network in the clear. A bridge with no sealer takes `auth_key`
+  or `session` instead, and each bridge refuses the other's (`422 invalid`).
+- `state` is where the last holder was in the platform's updates. Without it the
+  session starts from the moment it is started, and what was said between the two
+  is not delivered.
+- `address` is the account's number in digits; `window_hours`, `filter` and
+  `agent_id` are a pairing's.
+- An imported session starts `stopped`, and stays so across the bridge's own
+  restarts. The consumer stops its own copy first, then calls `POST
+  /sessions/{session}/start`, which answers the session; `connected` follows, and
+  the platform's catch-up runs from `state`. A session already started is answered
+  as it is.
+- A session that exists answers `409 session_exists`. Keys that are not this
+  bridge's, or not this session's, are `422 invalid`; a sealer out of reach, `503
+  keys_unavailable`.
 
 `DELETE /sessions/{session}?logout=false` releases the session: the bridge
 closes its client, waits until it is closed, and forgets the session without
@@ -1207,3 +1218,7 @@ into open-bsp-whatsmeow's copy when it serves 2.1:
 8. **What is sealed on Telegram** is gotd's session as a whole, which holds the
    auth key of every data center the account reached, not one key
    ([Sealing](#sealing)). Wording only; nothing changes for WhatsApp.
+9. **`session_sealed`** and `session` in an import's `auth`, and what its
+   refusals and `start` answer ([Moving a
+   session](#moving-a-session-import-start-release)). open-bsp-whatsmeow imports
+   nothing.

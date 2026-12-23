@@ -19,7 +19,7 @@ var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 // in-memory store unless standby.
 func testServer(t *testing.T, standby bool) (*httptest.Server, *Server) {
 	t.Helper()
-	s := NewServer(&Config{BridgeToken: "t", WindowHours: 12, WindowMaxHours: 168}, quiet)
+	s := NewServer(&Config{BridgeToken: "t", WindowHours: 12, WindowMaxHours: 168, AllowImport: true}, quiet)
 	if !standby {
 		s.hold(testManager(t, s.cfg))
 	}
@@ -101,12 +101,11 @@ func documentedCapabilities(t *testing.T) map[string]any {
 	return nil
 }
 
-// Every key GET /capabilities serves is API.md's Telegram declaration's, with
-// its value, and the contract it names is the one every response's header
-// names. The declaration grows with the bridge, so a key API.md shows may be
-// missing (unsupported, until it is served), but none may disagree. Catches a
-// capability declared in the code and not in the document a consumer reads, or
-// declared differently.
+// GET /capabilities is API.md's Telegram declaration, key by key and value by value,
+// on a bridge whose operator took no default away (import is the operator's to
+// enable), and the contract it names is the one every response's header names.
+// Catches a capability declared in the code and not in the document a consumer
+// reads, or in the document and not served.
 func TestCapabilitiesAreAPIMdsTelegramDeclaration(t *testing.T) {
 	server, _ := testServer(t, false)
 	resp, data := call(t, server, http.MethodGet, "/capabilities", "t", "")
@@ -131,28 +130,20 @@ func TestCapabilitiesAreAPIMdsTelegramDeclaration(t *testing.T) {
 			t.Errorf("%s is served as %v, API.md shows %v", key, value, want)
 		}
 	}
+	for key := range documented {
+		if _, ok := served[key]; !ok {
+			t.Errorf("%s is in API.md and not served", key)
+		}
+	}
 }
 
-// Each route of API.md this build does not serve yet answers 501 in JSON naming
-// the capability that will declare it, never a 404, which keeps its meaning of an
-// unknown session. A release (DELETE ?logout=false) names sessions.release, not
-// the logout it would otherwise be taken for.
-func TestARouteNotServedYetNamesItsCapability(t *testing.T) {
-	server, _ := testServer(t, false)
-	s := "/sessions/5491155550100@acme"
-	for _, route := range []struct{ method, path, capability string }{
-		{http.MethodPost, "/sessions/import", "sessions.import"},
-		{http.MethodDelete, s + "?logout=false", "sessions.release"},
-		{http.MethodPost, s + "/start", "sessions.import"},
-	} {
-		resp, data := call(t, server, route.method, route.path, "t", "")
-		if resp.StatusCode != http.StatusNotImplemented {
-			t.Errorf("%s %s: %d %s, want 501", route.method, route.path, resp.StatusCode, data)
-			continue
-		}
-		if r := refusalOf(t, resp, data); r.Code != "unsupported" || r.Capability != route.capability {
-			t.Errorf("%s %s: %s, want unsupported %s", route.method, route.path, data, route.capability)
-		}
+// A capability the bridge does not declare answers 501 in JSON, naming it: a session
+// posted to, which this bridge does for nobody yet.
+func TestWhatIsNotDeclaredNamesItsCapability(t *testing.T) {
+	b := newBridge(t)
+	resp, data := b.request(http.MethodPost, "/sessions", `{"owner":"acme","delivery":"push","webhook_url":"https://example.com"}`)
+	if r := refusalOf(t, resp, data); resp.StatusCode != http.StatusNotImplemented || r.Code != "unsupported" || r.Capability != "delivery" {
+		t.Errorf("a push session: %d %s", resp.StatusCode, data)
 	}
 }
 

@@ -122,15 +122,29 @@ type authKey struct {
 // homeKey reads a session's home key out of what gotd keeps, the zero authKey when
 // it holds none.
 func homeKey(ctx context.Context, data []byte) authKey {
-	held := &session.StorageMemory{}
-	if err := held.StoreSession(ctx, data); err != nil {
-		return authKey{}
-	}
-	loaded, err := (&session.Loader{Storage: held}).Load(ctx)
+	held, err := readSession(ctx, data)
 	if err != nil {
 		return authKey{}
 	}
-	return authKey{dc: loaded.DC, key: loaded.AuthKey, id: loaded.AuthKeyID}
+	return authKey{dc: held.DC, key: held.AuthKey, id: held.AuthKeyID}
+}
+
+// readSession reads what gotd keeps of a session.
+func readSession(ctx context.Context, data []byte) (*session.Data, error) {
+	held := &session.StorageMemory{}
+	if err := held.StoreSession(ctx, data); err != nil {
+		return nil, err
+	}
+	return (&session.Loader{Storage: held}).Load(ctx)
+}
+
+// writeSession is a session as gotd keeps it.
+func writeSession(ctx context.Context, held *session.Data) ([]byte, error) {
+	made := &session.StorageMemory{}
+	if err := (&session.Loader{Storage: made}).Save(ctx, held); err != nil {
+		return nil, err
+	}
+	return made.LoadSession(ctx)
 }
 
 // readRow reads the row once, and again while its keys do not open, since the

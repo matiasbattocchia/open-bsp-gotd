@@ -48,7 +48,7 @@ type resolution struct {
 func (m *Manager) resolve(ctx context.Context, session *Session, raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	number, phone := strings.CutPrefix(raw, "+")
-	if number == session.Address && session.UserID != 0 {
+	if number == session.Address && session.userID.Load() != 0 {
 		return session.ownChat(), nil
 	}
 	handle, named := strings.CutPrefix(raw, "@")
