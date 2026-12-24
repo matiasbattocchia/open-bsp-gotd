@@ -70,7 +70,8 @@ A request opts into contract 2's breaking behaviours with the request header
 
 Routes new in contract 2 always behave this way, header or not: no consumer of
 contract 1 calls them. A request naming a major version the bridge does not
-serve answers `400 {code: "contract_unsupported", supported: ["1", "2"]}`.
+serve answers `400 {code: "contract_unsupported", supported: ["1", "2"]}`,
+`supported` the majors it serves (`["2"]` from a bridge born on contract 2).
 
 ### GET /capabilities
 
@@ -345,7 +346,9 @@ contract 1's fields.
 - `DELETE /sessions/{session}`: logs the account out and forgets the session.
   What the bridge keeps for the account goes; what it owes the consumer stays (a
   push session's undelivered batches, a pull session's stream, which is read
-  until it owes nothing and then answers `404`). With `?logout=false` the
+  until it owes nothing and then answers `404`). Media kept with their items stay
+  with them; where `media.fetch` is `lazy` they end with the session, nobody being
+  left to fetch them, and answer `404 gone`. With `?logout=false` the
   session is released instead ([below](#moving-a-session-import-start-release)).
 
 ### A session that ended
@@ -1182,6 +1185,11 @@ resolves to `GET /sessions/{session}/media/{id}` with the same bearer.
   expired platform reference is renewed by the bridge. A flood answers `429`.
 - History media: a bridge that cannot fetch them (WhatsApp's are often gone from
   its CDN) sends `media_placeholder`.
+- A `GET` may wait: for the platform where `media.fetch` is `lazy`, for other reads
+  where the bridge holds a file in memory as it answers it (WhatsApp). One in which
+  nothing moves is cut off, by either end. So give the `GET` of a large file
+  minutes, and ask again for one that failed before acknowledging its item: the
+  file is there until then, and gone after.
 - A push session's media are posted to its receiver before the item that names
   them, whatever `media.fetch` says, and named by the `uri` it answers
   ([Push](#push)).

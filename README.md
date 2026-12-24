@@ -40,7 +40,8 @@ The contract comes first, then the code. What is here:
   signing in again.
 
 That is API.md's Telegram declaration whole. Nothing is released yet: it was
-built against gotd's own test server and fakes, never against Telegram.
+built against gotd's own test server and fakes, and no account has been signed in
+with it.
 
 ## Architecture
 
