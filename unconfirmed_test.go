@@ -43,9 +43,12 @@ func TestAnAnswerThatIsLostIsNotARefusal(t *testing.T) {
 		}
 		return &tg.MessagesMessages{Messages: []tg.MessageClass{b.wrote(73, withBea(), testUser, "See you at 5")}, Users: users, Chats: chats}, nil
 	})
-	eventually(t, "the line is up again", func() bool { _, err := session.api(); return err == nil })
 	b.pass(3 * time.Second)
-	again := b.dispatch(session, "k1", saying(beaChat, text("See you at 5")))
+	var again dispatched
+	eventually(t, "the line is up again", func() bool {
+		again = b.dispatch(session, "k1", saying(beaChat, text("See you at 5")))
+		return again.Code != "not_connected"
+	})
 	if again.code != 200 || again.ID != external(beaChat, 73) || len(ids) != 2 || ids[0] != ids[1] {
 		t.Errorf("sent again under its key, as %v, it answers %d %s", ids, again.code, again.raw)
 	}

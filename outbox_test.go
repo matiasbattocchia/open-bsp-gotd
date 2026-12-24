@@ -481,6 +481,40 @@ func TestAFileTooLargeToHoldIsTriedOnce(t *testing.T) {
 	}
 }
 
+// Rows that fail slower than they wait to be tried again leave the ones behind them their
+// turn. Catches a session that posts nothing more for two messages its receiver hangs on.
+func TestSlowFailuresLeaveTheRestTheirTurn(t *testing.T) {
+	b := newBridge(t)
+	r := newReceiver(t, func(post string) int {
+		if post == "c" {
+			return http.StatusOK
+		}
+		time.Sleep(3 * DELIVERY_BACKOFF[len(DELIVERY_BACKOFF)-1])
+		return http.StatusServiceUnavailable
+	})
+	session, _ := b.pushing(r)
+	for _, id := range []string{"a", "b", "c"} {
+		b.deliver(session, messageBatch(beaChat, id))
+	}
+	eventually(t, "the third is posted", func() bool {
+		took, _ := r.seen()
+		return slices.Contains(took, "c")
+	})
+	before := map[string]int{}
+	_, asked := r.seen()
+	for _, post := range asked {
+		before[post]++
+	}
+	eventually(t, "the others are tried again still", func() bool {
+		tries := map[string]int{}
+		_, asked := r.seen()
+		for _, post := range asked {
+			tries[post]++
+		}
+		return tries["a"] > before["a"] && tries["b"] > before["b"]
+	})
+}
+
 // A receiver hears of an account before anything of it. Catches a new account's first
 // messages refused by a receiver that does not know it yet.
 func TestAPairingsConnectedComesFirst(t *testing.T) {

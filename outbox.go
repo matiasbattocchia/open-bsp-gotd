@@ -27,11 +27,12 @@ import (
 // cause. Anything else a receiver answers, a token it does not know or a path it does not
 // have yet included, says nothing of the row, which is tried again.
 //
-// A lane posts its oldest row that is due. A batch that failed waits out its own
-// backoff while the rows behind it go on, so one the receiver cannot take yet holds up
-// nothing. Arrival order is not a batch's to keep: each carries its own timestamps, and
-// a receiver keeps a change that comes before its message. It files by external_id, so
-// a batch posted twice, after a timeout the receiver went on to finish, is one batch.
+// A lane posts its oldest row that is due, a row tried before taking turns with one that
+// never was (due). A batch that failed waits out its own backoff while the rows behind it
+// go on, so one the receiver cannot take yet holds up nothing. Arrival order is not a
+// batch's to keep: each carries its own timestamps, and a receiver keeps a change that
+// comes before its message. It files by external_id, so a batch posted twice, after a
+// timeout the receiver went on to finish, is one batch.
 //
 // A word is the session's state from when it is heard, with no time of its own, so
 // words keep their order: one that waits holds back the words behind it, and the last
@@ -283,6 +284,8 @@ type lane struct {
 	// By webhook_url: since when it has refused every word it was sent. A word that comes
 	// after is not waited for all over again.
 	refusing map[string]time.Time
+	// The last row posted was one never tried before.
+	fresh bool
 }
 
 // heard notes what a receiver answered a word, for how long it is let hold back what is
@@ -344,9 +347,11 @@ func holdsOf(kind, word string) holds {
 	return holdsWords
 }
 
-// due is the lane's oldest row that neither waits for its next try nor is held back by
-// one that does, or nil with how long until the soonest try is (negative when the lane
-// owes nothing).
+// due is the lane's next row, among those that neither wait for their next try nor are
+// held back by one ahead of them, or nil with how long until the soonest try is (negative
+// when the lane owes nothing). The oldest never tried and the one whose try has been due
+// longest take turns: a few rows whose tries take longer than the wait between them, at a
+// receiver that hangs on what they say, would otherwise be all it ever posts.
 func (o *Outbox) due(l *lane) (*outboxRow, time.Duration, error) {
 	now, retries := time.Now(), l.retries
 	busy := o.left(now)
@@ -365,6 +370,7 @@ func (o *Outbox) due(l *lane) (*outboxRow, time.Duration, error) {
 	owes := make(map[int64]bool, len(retries))
 	held := make(map[string]holds)    // by receiver
 	requests := make(map[string]bool) // history requests with a batch that waits
+	again, since := int64(-1), now    // the row tried before, and since when it is due
 	pick, soonest := int64(-1), time.Duration(-1)
 	waits := func(until time.Time) {
 		if wait := until.Sub(now); soonest < 0 || wait < soonest {
@@ -388,11 +394,15 @@ func (o *Outbox) due(l *lane) (*outboxRow, time.Duration, error) {
 		if r != nil && r.next.After(until) {
 			until = r.next
 		}
-		if !until.After(now) {
+		switch due := !until.After(now); {
+		case due && r == nil:
 			pick = id
 			continue
+		case due && (again < 0 || r.next.Before(since)):
+			again, since = id, r.next
+		case !due:
+			waits(until)
 		}
-		waits(until)
 		switch {
 		case kind == itemBatch && request != "":
 			requests[request] = true
@@ -405,6 +415,11 @@ func (o *Outbox) due(l *lane) (*outboxRow, time.Duration, error) {
 		return nil, 0, err
 	}
 	rows.Close() // before the store is asked anything else
+	if again >= 0 && (pick < 0 || l.fresh) {
+		pick, l.fresh = again, false
+	} else if pick >= 0 {
+		l.fresh = true
+	}
 	if pick < 0 {
 		for id := range retries {
 			if !owes[id] {
