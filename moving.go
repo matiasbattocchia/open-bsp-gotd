@@ -303,7 +303,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ok bool
-	if ask.Delivery, ok = s.takesSession(w, ask.WindowHours, ask.Filter, ask.Delivery, ask.WebhookURL); !ok {
+	if ask.Delivery, ok = s.takesSession(w, ask.Address, ask.WindowHours, ask.Filter, ask.Delivery, ask.WebhookURL); !ok {
 		return
 	}
 	if err := ask.State.check(); err != nil {

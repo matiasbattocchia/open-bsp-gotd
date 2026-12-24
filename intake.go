@@ -404,9 +404,21 @@ func (r *run) admits(ctx context.Context, line itemLine, chat string, at time.Ti
 		return false, err
 	}
 	verdict, err := r.m.admit(ctx, r.session, sighting{
-		chat: chat, kind: kind, line: line, at: at, name: name, members: members, message: message,
+		chat: chat, kind: kind, line: line, at: at, name: name, members: members, message: message, role: r.roleIn(chat),
 	})
 	return verdict.admits(), err
+}
+
+// roleIn is what the account is in a channel, by what the update says of it.
+func (r *run) roleIn(chat string) channelRole {
+	channel, ok := r.chats[chat].(*tg.Channel)
+	if !ok || channel.Min {
+		return roleUnsaid
+	}
+	if _, admin := channel.GetAdminRights(); admin || channel.Creator {
+		return roleRuns
+	}
+	return roleFollows
 }
 
 // drop logs an update that becomes no item, and why.

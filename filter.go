@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/matiasbattocchia/open-bsp-gotd/mapping"
 )
 
 // A session's filter decides what the bridge takes in (API.md, The filter). Its
@@ -92,10 +94,29 @@ func (r *filterRule) compile() error {
 	return nil
 }
 
-// chatKey is the one spelling a chat reference is matched under. Telegram's
-// marked ids have one spelling already.
+// chatKey is the one spelling a chat reference is matched under. Telegram's marked ids
+// have one already; the account's own number, which names its own chat, is written with
+// a + or without.
 func chatKey(ref string) string {
-	return strings.TrimSpace(ref)
+	return strings.TrimPrefix(strings.TrimSpace(ref), "+")
+}
+
+// checkRefs refuses a rule that names a chat by what no item is matched under: a rule
+// judges by address and asks nobody whose an @handle or a number is, so one would sit
+// there and admit nothing. own is the account's number, "" while nobody knows it.
+func (r *filterRule) checkRefs(own string) error {
+	for list, refs := range map[string][]string{"watch": r.Watch, "ignore": r.Ignore} {
+		for _, ref := range refs {
+			number, phone := strings.CutPrefix(strings.TrimSpace(ref), "+")
+			if number == own || (phone && own == "" && number != "" && digitsOf(number) == number) {
+				continue
+			}
+			if _, _, err := mapping.ParseChatAddress(number); err != nil || phone {
+				return fmt.Errorf("%w: %q in %s names no chat by its address, as items and GET /chats write it: an @handle or a phone number is nobody a rule can match, but the account's own number", errInvalidRule, ref, list)
+			}
+		}
+	}
+	return nil
 }
 
 // chatKind is what a chat is, which decides what of watch_only applies to it.
@@ -144,6 +165,8 @@ type filterItem struct {
 	// The chat's address, and the one it had before Telegram moved the group to a
 	// new id, "" for a chat that never moved.
 	chat, was string
+	// The account's number, of its own chat, which a rule may name by it.
+	number string
 	// A group's member count as last known; 0 when the bridge does not know it.
 	members int
 }
@@ -161,6 +184,7 @@ const (
 	refuseIgnored
 	refuseMode      // mode none, and not watched
 	refuseWatchOnly // mode all, a channel or a group too large, not watched
+	refuseFollowed  // a channel the account follows and does not run, not watched
 )
 
 func (v filterVerdict) admits() bool {
@@ -168,7 +192,7 @@ func (v filterVerdict) admits() bool {
 }
 
 func (v filterVerdict) String() string {
-	return [...]string{"no rule", "always", "watched", "mode", "ignored", "unwatched", "watch_only"}[v]
+	return [...]string{"no rule", "always", "watched", "mode", "ignored", "unwatched", "watch_only", "followed"}[v]
 }
 
 // admit judges an item by the rule, in API.md's order, the first step that applies
@@ -182,8 +206,10 @@ func (r *filterRule) admit(item filterItem) filterVerdict {
 		return admitNoRule
 	}
 	chat := chatKey(item.chat)
-	if item.was != "" && !r.ignore[chat] && !r.watch[chat] {
-		chat = chatKey(item.was)
+	for _, other := range []string{item.was, item.number} {
+		if other != "" && !r.ignore[chat] && !r.watch[chat] {
+			chat = chatKey(other)
+		}
 	}
 	switch {
 	case item.line == lineAlways:
@@ -233,8 +259,36 @@ func (m *Manager) judgeChat(ctx context.Context, session *Session, s sighting) (
 }
 
 // judge is judgeChat, answering beside the verdict the size it was made with, 0 when
-// nobody knows it.
+// nobody knows it. Over the rule stands what a channel is: one the account only follows
+// is somebody else's paper and no conversation of its own, and passes when a rule's
+// watch names it and not otherwise. It is announced as any refused chat is, to a consumer
+// with no rule too, which learns by it that it could watch it (open-bsp-whatsmeow drops
+// them all, and is silent of them: nobody can watch one there).
 func (m *Manager) judge(ctx context.Context, session *Session, s sighting) (filterVerdict, int, error) {
+	verdict, members, err := m.judgeByRule(ctx, session, s)
+	if err != nil || s.kind != chatChannel || (verdict != admitNoRule && verdict != admitMode) || s.role == roleRuns {
+		return verdict, members, err
+	}
+	runs, err := m.runsChannel(ctx, session, s)
+	if err != nil {
+		return refuseFollowed, members, fmt.Errorf("whether the account runs %s is not read: %w", s.chat, err)
+	}
+	if !runs {
+		verdict = refuseFollowed
+	}
+	return verdict, members, nil
+}
+
+// numberOf is the account's number for its own chat, which a rule may name by it, ""
+// for any other.
+func (s *Session) numberOf(chat string) string {
+	if chat != "" && chat == s.ownChat() {
+		return s.Address
+	}
+	return ""
+}
+
+func (m *Manager) judgeByRule(ctx context.Context, session *Session, s sighting) (filterVerdict, int, error) {
 	rule, err := m.store.Filter(ctx, session.key().String())
 	if err != nil {
 		return refuseMode, 0, err
@@ -246,7 +300,7 @@ func (m *Manager) judge(ctx context.Context, session *Session, s sighting) (filt
 	if err != nil {
 		return refuseMode, 0, err
 	}
-	item := filterItem{line: s.line, kind: s.kind, chat: s.chat, was: known.movedFrom, members: s.members}
+	item := filterItem{line: s.line, kind: s.kind, chat: s.chat, was: known.movedFrom, number: session.numberOf(s.chat), members: s.members}
 	if item.members == 0 {
 		item.members = known.members
 	}
@@ -496,12 +550,16 @@ func (s *Server) handleWriteFilter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rule := &req.filterRule
-	if err := rule.compile(); err != nil {
+	err := rule.compile()
+	if err == nil {
+		err = rule.checkRefs(session.Address)
+	}
+	if err != nil {
 		apiError(w, http.StatusUnprocessableEntity, "invalid", err.Error(), nil)
 		return
 	}
 	manager := s.manager()
-	err := manager.store.SaveFilter(r.Context(), session.key().String(), rule, req.IfRevision)
+	err = manager.store.SaveFilter(r.Context(), session.key().String(), rule, req.IfRevision)
 	switch {
 	case errors.Is(err, errRevisionConflict):
 		apiError(w, http.StatusConflict, "revision_conflict",

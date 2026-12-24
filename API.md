@@ -118,7 +118,7 @@ open-bsp-gotd's, at 2.1:
   "delivery": ["push", "pull"],
   "pairing": {"methods": ["qr", "phone"], "steps": ["code", "password"]},
   "window": {"default_hours": 12, "max_hours": 168},
-  "filter": {"watch_only": ["broadcast", "min_members"]},
+  "filter": {"watch_only": ["broadcast", "min_members"], "followed_channels": "watched"},
   "chats": {"list": "all", "join": ["link", "handle"]},
   "history": {"at_pairing": false, "read": "page", "request": "since"},
   "members": {"roles": ["creator", "admin", "member"], "joined_at": true, "invited_by": true, "paged": true},
@@ -138,6 +138,7 @@ open-bsp-gotd's, at 2.1:
 | `pairing.steps` | none | `code`, `password` | Telegram's login sends a code back, then an optional password |
 | `chats.list` | `seen`: every group, plus the other chats seen since pairing | `all`: the account's dialogs | WhatsApp keeps no chat list on the server |
 | `chats.join` | none | by invite link or `@handle` | |
+| `filter.followed_channels` | not declared | `watched` | A channel the account follows and does not run is delivered only when the rule's `watch` names it, whatever the mode and with no rule too ([How a rule judges](#how-a-rule-judges)). On WhatsApp it is no chat, and nothing of it is ever delivered |
 | `history.read` | none | `page`: synchronous pages | WhatsApp history lives on the phone |
 | `history.request` | `before_message`: through the phone, best effort | `since`: from the server, complete | |
 | `history.at_pairing` | yes | no | WhatsApp's pairing carries a history sync |
@@ -234,7 +235,7 @@ one owner holds the number, and answer `409 ambiguous_session` once two do.
 | `webhook_url` | A push session's receiver: the absolute http(s) URL its items are posted under. Absent, the bridge's own (`OPENBSP_URL`); a bridge with none answers `400`. With `pull`, `400`. |
 | `history_since`, `no_history` | What history the pairing asks for, where `history.at_pairing`: from a time (RFC 3339), or none. Neither: the bridge's default. Telegram ignores both; history there is read on demand. |
 | `window_hours` | The session's delivery window ([below](#the-delivery-window)). |
-| `filter` | The first rule ([The filter](#the-filter)). It applies from the pairing's first event, its history included. Absent: everything passes. |
+| `filter` | The first rule ([The filter](#the-filter)). It applies from the pairing's first event, its history included. Absent: everything passes, but the channels `filter.followed_channels` speaks of. |
 
 → `200`:
 
@@ -668,7 +669,7 @@ throw away.
 |---|---|
 | `revision` | Required, the writer's own string, at most 128 bytes. The bridge stores it and echoes it verbatim. |
 | `mode` | Required: `none` (only what is watched) or `all` (everything not refused). |
-| `watch`, `ignore` | Chat references. |
+| `watch`, `ignore` | Chat references, spelled as items and `GET /chats` spell them. The account's own number, with `+` or without, is its own chat. A rule is matched by address and asks the platform nothing, so where a chat has no other name than its id (Telegram), an `@handle` or somebody's number would never match, and is `422 invalid`, here and at pairing. |
 | `watch_only` | Under mode `all`, what passes only when watched: `broadcast`, a channel (on WhatsApp, one the account runs: the only ones that arrive); `min_members`, a group of at least that many members (`0` or absent: no limit). |
 | `if_revision` | Optional: write only if the stored revision is this one, else `409 revision_conflict`. |
 
@@ -685,7 +686,9 @@ In order, the first that applies decides:
 2. A chat on `ignore` is refused, even when it is also on `watch`.
 3. A chat on `watch` is admitted.
 4. Mode `none`: refused.
-5. Mode `all`: admitted, unless `watch_only` refuses it. A group whose member
+5. A channel the account follows and does not run, where
+   `filter.followed_channels` is `watched`: refused, with no rule too.
+6. Mode `all`: admitted, unless `watch_only` refuses it. A group whose member
    count the bridge does not know is read once to learn it, and admitted if
    the platform refuses that read; while it asks to wait, or is out of reach,
    the group's items wait too. Membership lines (`joined`, `left`) skip this step: they
@@ -694,7 +697,7 @@ In order, the first that applies decides:
 The account's own chat (Telegram's Saved Messages, WhatsApp's chat with itself)
 is judged as any other: under mode `none` it passes only when watched.
 
-No rule: everything passes. A rule that exists but cannot be read stops the
+No rule: everything passes, but what step 5 refuses. A rule that exists but cannot be read stops the
 session's intake until it can be, as a failed write does
 ([Intake and delivery guarantees](#intake-and-delivery-guarantees)): nothing is
 judged without it. Messages wait for it, uncounted; what the platform takes as
@@ -779,8 +782,11 @@ When it is sent:
 
 It never carries a message, a sender or a count of messages. The bridge fills
 it from what it already holds (the event, its caches, a WhatsApp pairing's chat
-list) and never reads the platform for it. With no rule nothing is refused, and
-`chat_seen` never comes.
+list) and never reads the platform for it. With no rule nothing is refused but
+the channels the account only follows, where a rule can watch them
+(`filter.followed_channels`): each is announced as any refused chat is, to a
+consumer with no rule too, which could not know of it otherwise. On WhatsApp, with
+no rule, `chat_seen` never comes.
 
 The bridge keeps its record of each chat it has seen until the session ends:
 the kind, name, members and last activity, and, on WhatsApp, an anchor (the
@@ -1041,7 +1047,8 @@ A `message` or `status` dispatch into a chat the session's rule refuses answers
 `409 outside_filter`, and nothing is sent: the consumer watches the chat (writes
 a rule that admits it), then sends. Starting a new direct chat is the same two
 steps. A `contact` dispatch writes the address book, not a chat, and passes.
-With no rule, nothing is refused.
+With no rule, nothing is refused but what is refused there with none (a channel the
+account only follows).
 
 The rule judges the chat as written, or as the platform resolves it (a
 respelled number, an `@handle`); either admitted is enough, unless the chat it
@@ -1319,49 +1326,55 @@ A bridge born on contract 2 serves only contract 2.
 
 ## Since 2.0
 
-What contract 2.1 adds to 2.0, each a field, a reason or a capability key that a
-2.0 consumer ignores, so a minor and not a new contract. Each is to be carried
-into open-bsp-whatsmeow's copy when it serves 2.1:
+What contract 2.1 adds to 2.0. Each is a field, a word's reason, an answer or a
+capability key beside what 2.0 has, so a consumer of 2.0 goes on working and this is
+a minor version. It does not go on understanding everything, though. Four of these
+say something a 2.0 consumer misses, and is wrong about without:
 
-1. **`formatting`**, a capability key, and **`entities`** on a text, a caption,
-   an edit and a dispatch where it is `entities`
-   ([Formatting](#formatting)). open-bsp-whatsmeow declares `inline`.
-2. **`up_to`** on a status: a read that reaches every earlier message of its
-   chat ([Items](#items)). open-bsp-whatsmeow sends none: WhatsApp says each
-   message.
-3. **`quote`, `forwarded_from`, `via_bot`** on a content, and **`file`** on an
-   edit ([Items](#items)): what Telegram says and WhatsApp does not.
-4. **`interactive`** on a content that is not a text and on an edit, **`row`**
-   and **`action`** on its buttons, the forms `inline_keyboard` and
-   `reply_keyboard`, and a press's **`answer`** ([A bot's
-   buttons](#a-bots-buttons)). The part itself is 2.0's.
-5. **`own_chat`** on a session, and the account's own chat in the table of chat
-   references. On open-bsp-whatsmeow it is the session's number.
-6. **`email_code_unsupported`**, a pairing's reason ([When pairing
-   fails](#when-pairing-fails)).
-7. **`202 {"asked": true}`** on a join ([Rooms](#rooms)), and a dispatch's `404
-   unknown_peer` and `501` while the account is restricted ([its
-   errors](#errors-1)). open-bsp-whatsmeow joins nothing, and answers neither.
-8. **What is sealed on Telegram** is gotd's session as a whole, which holds the
-   auth key of every data center the account reached, not one key
-   ([Sealing](#sealing)). Wording only; nothing changes for WhatsApp.
-9. **Push** ([Push](#push)): `id` and `timestamp` on every word, `session` on a
-   medium's form, the `gap` cause `refused`, and what becomes of an item its
-   receiver does not take. At 2.0 any answer but `408`, `429`, `500`, `502`,
-   `503` and `504` drops the item in silence, a `500` after 5 minutes; redirects
-   are followed; and a word or a medium is posted once.
-10. **`session_sealed`** and `session` in an import's `auth`, and what its
-   refusals and `start` answer ([Moving a
-   session](#moving-a-session-import-start-release)). open-bsp-whatsmeow imports
-   nothing.
-11. **`ended`** in `GET /sessions` and on a `404 unknown_session`, and `start` and
-    `DELETE` on a session the platform ended ([A session that
-    ended](#a-session-that-ended)). open-bsp-whatsmeow keeps no such session, and
-    answers `ended: []`, or nothing.
-12. **A cursor the session was never answered** acknowledges nothing
-    ([Pull](#pull)). A 2.0 bridge deletes whatever is below the one it is sent.
-13. **`413 too_large`** on a request whose body is over 4 MB.
-14. **`504 unconfirmed`** on a dispatch and on a change to a room, with no `sent`
-    ([Idempotency](#idempotency)). A 2.0 bridge answers `503` with `sent: false`
-    for a send whose answer was lost, which may have gone out. With it, another
-    `media_url` or `engaged_until` under a key is the same send.
+- **`up_to`**: it marks one message read, and leaves unread every one before it.
+- **`own_chat`**: it takes the account's own chat for a stranger's direct chat, its
+  address not being the account's number.
+- **`file` on an edit**: it keeps the old picture under the new words.
+- **`202 {"asked": true}`**: it takes a join that was asked for as one that was made.
+
+All four come only from a platform that has them, so a consumer meets them on
+Telegram and not on WhatsApp. It should know them before it reads a Telegram
+session.
+
+**Served by both.** open-bsp-whatsmeow v0.4 serves 2.0, and serves these once it
+declares 2.1:
+
+| | |
+|---|---|
+| `formatting` ([Formatting](#formatting)) | The capability key alone: `inline` |
+| `own_chat` ([A session](#a-session)) | The session's number |
+| `interactive` under a file, and `action` on a button that needs the platform's app ([A bot's buttons](#a-bots-buttons)) | |
+| `conversation_name` on an edit | 2.0 promised it |
+| Push ([Push](#push)) | `id` and `timestamp` on every word, `session` on a medium's form, the `gap` cause `refused`, and what becomes of an item its receiver does not take. At 2.0 any answer but `408`, `429`, `500`, `502`, `503` and `504` drops the item in silence, a `500` after 5 minutes; redirects are followed; and a word or a medium is posted once |
+| A cursor the session was never answered ([Pull](#pull)) | It acknowledges nothing. At 2.0 it deletes all that is below it. In v0.4.1 |
+| `504 unconfirmed`, with no `sent` ([Idempotency](#idempotency)) | At 2.0 a send whose answer was lost is a `503` with `sent: false`, though it may have gone out |
+| `sent: false` on every refused dispatch ([Errors](#errors)) | At 2.0 on some |
+| Another `media_url` or `engaged_until` under a key is the same send ([Idempotency](#idempotency)) | `media_url` in v0.4.1 |
+| `left_out` on a dispatch's answer ([Dispatch](#dispatch)) | |
+| `413 too_large` on a body over 4 MB, and `404 not_found` and `405 method_not_allowed` as JSON on what is no route ([Errors](#errors)) | |
+| `422 invalid` for a rule that names what nothing can match ([The rule](#the-rule)) | What is neither a number nor a JID |
+
+**Served by Telegram alone**, whose platform has them; open-bsp-whatsmeow sends none
+and answers none:
+
+| | |
+|---|---|
+| `entities` on a text, a caption, an edit and a dispatch ([Formatting](#formatting)) | WhatsApp's are in the text |
+| `up_to` and `by` on a status ([Items](#items)) | WhatsApp says each message, and its ids name the message's author, which tells who read it |
+| `quote`, `forwarded_from`, `via_bot`, and `file` on an edit ([Items](#items)) | |
+| `rich` ([Documents](#documents)) | |
+| `row` on a button, the forms `inline_keyboard` and `reply_keyboard`, a press's `answer` ([A bot's buttons](#a-bots-buttons)) | |
+| `poll_tally`, and `public` and `closed` on a poll ([Items](#items)) | WhatsApp's votes each name their voter |
+| `service` on a room line ([Items](#items)) | |
+| `username` on a chat, a room line, a mention and a contact, `conversation_username`, `sender_phone`, `sender_bot`, `edited_at` | |
+| `filter.followed_channels`, and `chat_seen` with no rule ([How a rule judges](#how-a-rule-judges)) | |
+| `email_code_unsupported`, a pairing's reason ([When pairing fails](#when-pairing-fails)) | |
+| `202 {"asked": true}` on a join ([Rooms](#rooms)); a dispatch's `404 unknown_peer`, and `501` while the account is restricted ([its errors](#errors-1)) | |
+| `session_sealed` and `session` in an import's `auth`, and what its refusals and `start` answer ([Moving a session](#moving-a-session-import-start-release)) | |
+| `ended`, and `start` and `DELETE` on a session the platform ended ([A session that ended](#a-session-that-ended)) | WhatsApp's keys are gone with the device |
+| gotd's session sealed as a whole ([Sealing](#sealing)) | |

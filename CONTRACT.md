@@ -306,9 +306,21 @@ and a chat's line its `members`, `admin` and `broadcast`.
 | `contacts`: a person's name and `@handle`, from the people an update carries, on first meeting in a process and when Telegram says they changed (`updateUserName`) | sends `{address, extra: {name, username}}` |
 | `contacts`: a person's profile, `extra.profile` (`about`, `picture_id`, `picture`, `visibility`, `read_at`), read the first time the account meets them in an admitted chat (`users.getFullUser`), again when an update carries a new photo id for them, and whenever `GET /people` asks | sends, the picture's small size through `media/` |
 | `typing` (`updateUserTyping`, `updateChatUserTyping`, `updateChannelUserTyping`) | sends: `composing` while typing or choosing; `media: "audio"` while recording a voice note; `paused` on `sendMessageCancelAction`. Other actions (playing a game, watching an emoji) drop: no content |
-| `chat_seen`: a refused chat, from the update's own chat (kind, title, `participants_count`, the message's date); never a read (API.md, Seen chats) | sends, only under a rule |
+| `chat_seen`: a refused chat, from the update's own chat (kind, title, `participants_count`, the message's date); never a read (API.md, Seen chats) | sends, under a rule; with none, a channel the account only follows, as on its first post: a rule could watch it, and nothing else would tell of it. WhatsApp's bridge is silent of those, which nothing can watch there |
 | Presence (`updateUserStatus`): online, last seen | drops, **gap**, WhatsApp's own |
 | Every other update (a draft, a scheduled message not sent yet, a counter, a setting of the app's, what only a bot is told, stars and gifts) | drops: no content |
+
+## Channels the account follows
+
+A broadcast channel the account runs (its creator, or one of its admins) is a chat of
+its own, and judged as any. One it only follows is somebody else's paper: open-bsp-whatsmeow
+drops those wherever they appear, and so an account on either platform starts out
+hearing none. Here a rule may name one in `watch`, and it is delivered then and not
+otherwise (`filter.followed_channels: "watched"`): Telegram's channels are where much
+is said that a consumer may want, and its catch-up and history serve them like any
+chat. What an account is in a channel comes with the channel (`creator`,
+`admin_rights`); an update that names one by id alone is judged by what the bridge
+keeps, or by one read of it.
 
 ## Session events
 
@@ -526,6 +538,7 @@ a cell says what is Telegram's own.
 | `pairing` | `qr`, `phone`; steps `code`, `password` | Telegram's login sends a code back, then an optional password |
 | `window` | 12 hours by default, 168 at most | the operator's `WINDOW_HOURS`, `WINDOW_MAX_HOURS` |
 | `filter.watch_only` | `broadcast`, `min_members` | a channel is known by its flag; a group's size rides its update |
+| `filter.followed_channels` | `watched` | [Channels the account follows](#channels-the-account-follows) |
 | `chats` | list `all`; join by `link`, `handle` | Telegram keeps every chat on its servers |
 | `history` | `read: page`, `request: since`; none at pairing | Telegram serves history at any time |
 | `members` | roles `creator`, `admin`, `member`; `joined_at`, `invited_by`; paged | Telegram says when and by whom a member joined |

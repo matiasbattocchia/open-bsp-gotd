@@ -85,12 +85,12 @@ func TestARefusedChatIsAnnouncedDailyAndAnIgnoredOneOnlyOnARename(t *testing.T) 
 func TestARuleThatIgnoresAChatClearsItsActivity(t *testing.T) {
 	b := newBridge(t)
 	session := b.pair(testOwner)
-	b.see(session, sighting{chat: "-1001234567890", kind: chatChannel, name: "News", at: b.now(), message: 41})
+	b.see(session, sighting{chat: "-1001234567890", kind: chatChannel, name: "News", at: b.now(), message: 41, role: roleRuns})
 	if err := b.writeChats(b.ctx, session); err != nil {
 		t.Fatal(err)
 	}
 	b.rule(session, `{"revision": "a", "mode": "all", "ignore": ["-1001234567890"]}`)
-	b.see(session, sighting{chat: "-1001234567890", kind: chatChannel, at: b.now(), message: 42})
+	b.see(session, sighting{chat: "-1001234567890", kind: chatChannel, at: b.now(), message: 42, role: roleRuns})
 	if err := b.writeChats(b.ctx, session); err != nil {
 		t.Fatal(err)
 	}
@@ -120,6 +120,19 @@ func TestAMovedGroupKeepsItsVerdict(t *testing.T) {
 	b.rule(session, `{"revision": "b", "mode": "none", "watch": ["-4123456789"], "ignore": ["-1009876543210"]}`)
 	if got := b.see(session, sighting{chat: "-1009876543210", kind: chatGroup, at: b.now()}); got != refuseIgnored {
 		t.Errorf("a rule naming the new id: %s, want ignored", got)
+	}
+
+	// and what the chat list said of it is cleared with the old id's
+	if err := b.inTurn(b.ctx, session, func(r *run) error {
+		r.change("-1009876543210", chatState{Title: "Suppliers", LastAt: millis(b.now())})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b.rule(session, `{"revision": "c", "mode": "all", "ignore": ["-4123456789"]}`)
+	states, err := b.store.chatStates(b.ctx, session.key().String())
+	if state := states["-1009876543210"]; err != nil || state == nil || state.LastAt != 0 || state.Title == "" {
+		t.Errorf("ignored by its old id, the store keeps %+v (%v)", state, err)
 	}
 }
 

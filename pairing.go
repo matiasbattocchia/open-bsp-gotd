@@ -789,7 +789,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ok bool
-	if ask.Delivery, ok = s.takesSession(w, req.WindowHours, req.Filter, req.Delivery, req.WebhookURL); !ok {
+	if ask.Delivery, ok = s.takesSession(w, ask.Phone, req.WindowHours, req.Filter, req.Delivery, req.WebhookURL); !ok {
 		return
 	}
 	ask.WebhookURL = req.WebhookURL
@@ -801,16 +801,21 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.manager().Pair(ask).first(r.Context()))
 }
 
-// takesSession answers whether a session may be made as it is asked, by a pairing or
+// takesSession answers whether a session of a number, "" for one a QR code will tell,
+// may be made as it is asked, by a pairing or
 // an import, and how its items travel: its window, its rule, and its consumer, which is
 // posted to unless it asks to read. Refused, it writes why.
-func (s *Server) takesSession(w http.ResponseWriter, window int, filter *filterRule, delivery, webhookURL string) (string, bool) {
+func (s *Server) takesSession(w http.ResponseWriter, number string, window int, filter *filterRule, delivery, webhookURL string) (string, bool) {
 	if err := s.checkWindow(window); err != nil {
 		apiError(w, http.StatusUnprocessableEntity, "invalid", err.Error(), nil)
 		return "", false
 	}
 	if filter != nil {
-		if err := filter.compile(); err != nil {
+		err := filter.compile()
+		if err == nil {
+			err = filter.checkRefs(number)
+		}
+		if err != nil {
 			apiError(w, http.StatusUnprocessableEntity, "invalid", "filter: "+err.Error(), nil)
 			return "", false
 		}

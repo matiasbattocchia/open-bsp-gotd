@@ -130,7 +130,7 @@ func (s *Server) capabilities() map[string]any {
 		"delivery": []string{deliveryPush, deliveryPull},
 		"pairing":  map[string][]string{"methods": {"qr", "phone"}, "steps": {"code", "password"}},
 		"window":   map[string]int{"default_hours": s.cfg.WindowHours, "max_hours": s.cfg.WindowMaxHours},
-		"filter":   map[string]any{"watch_only": []string{"broadcast", "min_members"}},
+		"filter":   map[string]any{"watch_only": []string{"broadcast", "min_members"}, "followed_channels": "watched"},
 		"chats":    map[string]any{"list": "all", "join": []string{"link", "handle"}},
 		"history":  map[string]any{"at_pairing": false, "read": "page", "request": "since"},
 		"members": map[string]any{

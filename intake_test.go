@@ -70,6 +70,12 @@ func (b *bridge) answering(session *Session) *fakeTelegram {
 func (b *bridge) hears(session *Session, updates ...tg.UpdateClass) {
 	b.t.Helper()
 	users, chats := everybody()
+	b.names(session, users, chats, updates...)
+}
+
+// names hands the session updates that name those people and chats alone.
+func (b *bridge) names(session *Session, users []tg.UserClass, chats []tg.ChatClass, updates ...tg.UpdateClass) {
+	b.t.Helper()
 	if err := b.intake(b.ctx, session, &tg.Updates{Updates: updates, Users: users, Chats: chats}); err != nil {
 		b.t.Fatal(err)
 	}

@@ -221,6 +221,7 @@ func TestTheAccountComesAndGoes(t *testing.T) {
 	}
 	joined := *news
 	joined.Date, joined.Creator = b.date(), false
+	b.rule(session, `{"revision":"r1","mode":"none","watch":["-1000000008001"]}`)
 	if got := hears(&joined); !strings.Contains(got, `"joined":[{"address":"5491155550100","name":"Ana Test"}]`) {
 		t.Errorf("a channel joined said %q", got)
 	}

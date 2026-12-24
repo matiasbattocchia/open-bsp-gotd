@@ -71,6 +71,8 @@ type chatStates struct {
 	known  map[string]*chatState // nil for a chat nothing is known of
 	failed map[string]time.Time  // when a chat's read last failed
 	untold map[string]time.Time  // when Telegram last refused to tell a group's size
+	// When a channel nothing says of was last read, and is one the account only follows.
+	follows map[string]time.Time
 }
 
 func (c *chatStates) set(chat string, state *chatState) {
@@ -486,6 +488,41 @@ func (m *Manager) groupSize(ctx context.Context, session *Session, chat string) 
 		return 0, err
 	}
 	return full.members, nil
+}
+
+// runsChannel is whether the account runs a channel, as its creator or an admin, for a
+// sighting whose update does not say it does. One it ran when last heard of still counts:
+// the line that says it does no more is the last of it. A channel nothing says of is read
+// once; one Telegram will not show is none the account runs.
+func (m *Manager) runsChannel(ctx context.Context, session *Session, s sighting) (bool, error) {
+	state, err := m.newRun(session, nil, nil).chatState(ctx, s.chat)
+	if err != nil || state.Admin || s.role != roleUnsaid || state.Title != "" {
+		return state.Admin, err
+	}
+	states := &session.states
+	states.mu.Lock()
+	follows := states.follows[s.chat]
+	states.mu.Unlock()
+	if m.now().Sub(follows) < CHAT_READ_EVERY {
+		return false, nil
+	}
+	full, err := m.readFullChat(ctx, session, s.chat)
+	if err != nil && !refusedForGood(err) && !errors.Is(err, errUnknownPeer) {
+		return false, err
+	}
+	if err == nil {
+		r := m.newRun(session, nil, full.chats)
+		if r.roleIn(s.chat) == roleRuns {
+			return true, nil
+		}
+	}
+	states.mu.Lock()
+	if states.follows == nil {
+		states.follows = make(map[string]time.Time)
+	}
+	states.follows[s.chat] = m.now()
+	states.mu.Unlock()
+	return false, nil
 }
 
 // chatLine adds a chat's line about itself, with what every line says of its chat.
