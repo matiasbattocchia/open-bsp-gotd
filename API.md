@@ -129,6 +129,8 @@ open-bsp-gotd's, at 2.1:
   "dispatch": {"sends": true, "idempotency": true},
   "revokes": {"chatless": true},
   "sessions": {"import": true, "release": true},
+  "feeds": ["messages", "statuses", "contacts", "rooms", "edits", "revokes", "typing",
+            "chat_seen"],
   "words": ["connected", "disconnected", "logged_out", "banned", "restricted",
             "profile", "gap", "history_done"]
 }
@@ -149,7 +151,11 @@ open-bsp-gotd's, at 2.1:
 | `media.fetch` | `eager` | `lazy` | WhatsApp's media must be fetched and decrypted before its link expires |
 | `formatting` | not declared at 2.0; `inline` | `entities` | WhatsApp marks formatting inside the text (`*bold*`); Telegram keeps it beside the text ([Formatting](#formatting)) |
 | `revokes.chatless` | no | yes | Telegram names some deletes by message id alone |
+| `feeds` | not declared at 2.0; all eight | all eight | The lists a batch may carry ([Items](#items)), by the names they have there. A server that leaves one out never sends it, and one that declares no `feeds` sends them all |
 | `sessions.import`, `release` | no | yes, `import` while the operator enables it | Moving a live Telegram session between holders ([below](#moving-a-session-import-start-release)) |
+
+A server that hands over no files declares no `media`: every file it tells of
+arrives as `media_placeholder` ([Media](#media)).
 
 `members.roles` is the same on both: a WhatsApp group's super-admin is its
 `creator`.
@@ -542,6 +548,18 @@ fields of its content:
 | `mentions: [{address, name, username}]` | The people its text names: `address` when the bridge knows whose the `username` is. Answering the account's message is no mention of it |
 | `interactive` | The choices a bot put under a message that is not a text ([A bot's buttons](#a-bots-buttons)) |
 | `rich` | The message is a document ([Documents](#documents)) |
+
+Any part may carry `artifacts`, parts made from it by whoever serves the stream and
+never written by its sender, so a consumer shows them apart from the message:
+
+```json
+{"type": "data", "kind": "media_placeholder", "text": "from this morning",
+ "file": {"mime_type": "audio/ogg", "size": 20480},
+ "artifacts": [{"type": "text", "kind": "transcription", "text": "We are on for five o'clock."}]}
+```
+
+`transcription` is what a recording says, and `description` what a picture or a
+document shows. A consumer ignores a kind it does not know. Neither bridge sends any.
 
 #### A bot's buttons
 
@@ -1183,6 +1201,10 @@ resolves to `GET /sessions/{session}/media/{id}` with the same bearer.
 - `media.fetch: "lazy"`: the bridge downloads on the `GET`. `?max_bytes=N`
   answers `413 too_large` with `{size}` before downloading anything larger. An
   expired platform reference is renewed by the bridge. A flood answers `429`.
+- No `media` among the capabilities: the server hands over no files. Each arrives as
+  `media_placeholder` (`type: "data"`), its `file` with `mime_type`, `name` and `size`
+  as far as they are known and no `uri`, its caption in `text`, and what the server
+  knows of its content in `artifacts` ([Items](#items)).
 - History media: a bridge that cannot fetch them (WhatsApp's are often gone from
   its CDN) sends `media_placeholder`.
 - A `GET` may wait: for the platform where `media.fetch` is `lazy`, for other reads
@@ -1423,6 +1445,7 @@ declares 2.1:
 | | |
 |---|---|
 | `formatting` ([Formatting](#formatting)) | The capability key alone: `inline` |
+| `feeds` ([GET /capabilities](#get-capabilities)) | The capability key alone: all eight |
 | `own_chat` ([A session](#a-session)) | The session's number |
 | `interactive` under a file, and `action` on a button that needs the platform's app ([A bot's buttons](#a-bots-buttons)) | |
 | `conversation_name` on an edit | 2.0 promised it |
@@ -1434,6 +1457,9 @@ declares 2.1:
 | `left_out` on a dispatch's answer ([Dispatch](#dispatch)) | |
 | `413 too_large` on a body over 4 MB, and `404 not_found` and `405 method_not_allowed` as JSON on what is no route ([Errors](#errors)) | |
 | `422 invalid` for a rule that names what nothing can match ([The rule](#the-rule)) | What is neither a number nor a JID |
+
+**Served by neither**, for a server that needs them: `artifacts` on a part
+([Items](#items)), and what one that hands over no files sends ([Media](#media)).
 
 **Served by Telegram alone**, whose platform has them; open-bsp-whatsmeow sends none
 and answers none:

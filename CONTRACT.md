@@ -586,4 +586,5 @@ a cell says what is Telegram's own.
 | `dispatch` | sends, idempotent | `random_id` is derived from `Idempotency-Key` |
 | `revokes.chatless` | yes | a delete in a direct chat or a basic group names ids alone |
 | `sessions` | `import` while the operator sets `ALLOW_IMPORT`, `release` | moving a live session between holders ([Moving a session](#moving-a-session)); WhatsApp's keys change with every message, and no copy of them holds |
+| `feeds` | `messages`, `statuses`, `contacts`, `rooms`, `edits`, `revokes`, `typing`, `chat_seen` | every list a batch has, as on WhatsApp |
 | `words` | `connected`, `disconnected`, `logged_out`, `banned`, `restricted`, `profile`, `gap`, `history_done` | |

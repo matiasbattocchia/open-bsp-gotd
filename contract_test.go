@@ -137,6 +137,27 @@ func TestCapabilitiesAreAPIMdsTelegramDeclaration(t *testing.T) {
 	}
 }
 
+// The feeds the bridge declares are the lists a batch has, each by the name it goes by
+// there. Catches a feed added to the batch that no consumer is told of.
+func TestTheFeedsDeclaredAreABatchs(t *testing.T) {
+	server, _ := testServer(t, false)
+	_, data := call(t, server, http.MethodGet, "/capabilities", "t", "")
+	var declared struct{ Feeds []string }
+	if err := json.Unmarshal(data, &declared); err != nil {
+		t.Fatal(err)
+	}
+	var feeds []string
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[WebhookBatch]()) {
+		if field.Type.Kind() == reflect.Slice {
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			feeds = append(feeds, name)
+		}
+	}
+	if !reflect.DeepEqual(declared.Feeds, feeds) {
+		t.Errorf("the bridge declares %v, and a batch has %v", declared.Feeds, feeds)
+	}
+}
+
 // A request naming a major the bridge does not serve, contract 1 included, is
 // refused before anything reads it, saying which it serves; any minor of
 // contract 2 is served. Every answer says the contract served.
