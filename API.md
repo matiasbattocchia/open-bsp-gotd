@@ -1024,6 +1024,14 @@ Idempotency-Key: 7f3a9c2e-6b1d-4e8a-9c0f-2d5b8e1a4c60
 - A chat written another way than the platform files it (a respelled number, a
   first message to `@handle`) is answered with `conversation_address`, the chat
   the platform filed it under; what comes back from that person comes from it.
+- **`left_out`** lists what of the content the platform would not take, the rest
+  sent without it: `re_message_id` (the message it answers is gone), `quote` (its
+  words are not the message's), `forwarded` (words of one's own cannot be marked as
+  forwarded there). Absent, all of it went.
+- `forwarded: true` marks the content as forwarded where the platform lets a sender
+  (WhatsApp). Where only a message forwarded is marked (Telegram), a
+  `re_message_id` and no content of its own forwards that message, from whatever
+  chat it is in; any other content goes out as it is, `left_out: ["forwarded"]`.
 - `POST /dispatch` (contract 1) takes the same body, finding the session by
   `record.organization_address`.
 
@@ -1036,7 +1044,8 @@ steps. A `contact` dispatch writes the address book, not a chat, and passes.
 With no rule, nothing is refused.
 
 The rule judges the chat as written, or as the platform resolves it (a
-respelled number, an `@handle`); either admitted is enough.
+respelled number, an `@handle`); either admitted is enough, unless the chat it
+resolves to is on `ignore`.
 
 ### Idempotency
 

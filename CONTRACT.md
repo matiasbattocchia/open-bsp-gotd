@@ -481,9 +481,10 @@ a cell says what is Telegram's own.
 | Dispatch | On Telegram |
 |---|---|
 | A text | a message: its markdown, or the `entities` it brings, never both. `content.mentions` names somebody the text calls `@Name`. Telegram's limit is 4096 characters (1024 under a file): a longer one is `422 refused`, never cut |
-| … answering a message (`re_message_id`), `quote` | a reply, quoting the part given; to a message of another chat too. One gone meanwhile leaves a message that answers none |
+| … answering a message (`re_message_id`), `quote` | a reply, quoting the part given; to a message of another chat too. One gone meanwhile leaves a message that answers none, and a part that is not its words one that quotes none: `left_out` names what was |
 | … naming an option of a bot's message | the option's press ([Buttons](#buttons)) |
-| … `forwarded` with `re_message_id` | that message, forwarded as Telegram marks it, from any chat of the account's. With none, the content as it is: Telegram marks nothing else as forwarded |
+| … `forwarded`, a `re_message_id` and nothing else | that message, forwarded as Telegram marks it, from any chat of the account's |
+| … `forwarded` with content | the content as it is, `left_out: ["forwarded"]`: WhatsApp marks what a sender says is forwarded, and Telegram only what it forwards itself |
 | A file, kind `image` | a photo; as a file above 10 MB, or when Telegram does not take it for one (its shape, its format) |
 | … `audio` | a voice note when it is Opus in an Ogg file, its length read from it, whatever its name says; else a song |
 | … `video` | a video, its shape and length read from an MP4's headers; `round`, `animation` |

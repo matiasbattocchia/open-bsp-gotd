@@ -26,11 +26,14 @@ func TestATextGoesOutAsItIsWritten(t *testing.T) {
 	session, f := b.talking("acme")
 	b.met(session)
 	f.takes(b, 70)
+	var leftOut []string // of the last one sent
 	sent := func(content string) *tg.MessagesSendMessageRequest {
 		t.Helper()
-		if answer := b.dispatch(session, "", saying(teamChat, content)); answer.code != 200 {
+		answer := b.dispatch(session, "", saying(teamChat, content))
+		if answer.code != 200 {
 			t.Fatalf("%s answered %d %s", content, answer.code, answer.raw)
 		}
+		leftOut = answer.LeftOut
 		return last[*tg.MessagesSendMessageRequest](f)
 	}
 	if req := sent(text("**See** you")); req.Message != "See you" || jsonOf(t, req.Entities) != `[{"Offset":0,"Length":3}]` {
@@ -64,7 +67,7 @@ func TestATextGoesOutAsItIsWritten(t *testing.T) {
 	if reply, _ = req.ReplyTo.(*tg.InputReplyToMessage); reply == nil || reply.ReplyToPeerID == nil {
 		t.Errorf("a reply to another chat's message went out as %+v", reply)
 	}
-	if req = sent(`{"type":"text","text":"yes","re_message_id":"3EB0F00"}`); req.ReplyTo != nil {
+	if req = sent(`{"type":"text","text":"yes","re_message_id":"3EB0F00"}`); req.ReplyTo != nil || !slices.Equal(leftOut, []string{"re_message_id"}) {
 		t.Errorf("a reply to no message of Telegram's went out as %+v", req.ReplyTo)
 	}
 	take := f.answers["messages.sendMessage"]
@@ -74,7 +77,7 @@ func TestATextGoesOutAsItIsWritten(t *testing.T) {
 		}
 		return take(req, key)
 	}
-	if req = sent(`{"type":"text","text":"yes","re_message_id":"tgd.5491155550100.-4001.9"}`); req.ReplyTo != nil {
+	if req = sent(`{"type":"text","text":"yes","re_message_id":"tgd.5491155550100.-4001.9"}`); req.ReplyTo != nil || !slices.Equal(leftOut, []string{"re_message_id"}) {
 		t.Errorf("a reply to a message gone went out as %+v", req.ReplyTo)
 	}
 }
@@ -438,13 +441,19 @@ func TestAMessageIsEditedRevokedAndForwarded(t *testing.T) {
 		t.Errorf("a channel's message is deleted %d times", n)
 	}
 
-	forward := b.dispatch(session, "", saying(teamChat, `{"type":"text","text":"ignored","forwarded":true,"re_message_id":"tgd.5491155550100.5001.33"}`))
+	forward := b.dispatch(session, "", saying(teamChat, `{"type":"text","forwarded":true,"re_message_id":"tgd.5491155550100.5001.33"}`))
 	req := last[*tg.MessagesForwardMessagesRequest](f)
-	if forward.code != 200 || forward.ID != "tgd.5491155550100.-4001.70" || !slices.Equal(req.ID, []int{33}) || req.FromPeer.(*tg.InputPeerUser).UserID != bea.ID {
+	if forward.code != 200 || forward.LeftOut != nil || forward.ID != "tgd.5491155550100.-4001.70" || !slices.Equal(req.ID, []int{33}) || req.FromPeer.(*tg.InputPeerUser).UserID != bea.ID {
 		t.Errorf("a forward answered %d %s, and went out as %+v", forward.code, forward.raw, req)
 	}
-	if copied := b.dispatch(session, "", saying(teamChat, `{"type":"text","text":"as it is","forwarded":true}`)); copied.code != 200 || f.count("messages.sendMessage") != 1 {
+	if copied := b.dispatch(session, "", saying(teamChat, `{"type":"text","text":"as it is","forwarded":true}`)); copied.code != 200 || f.count("messages.sendMessage") != 1 || !slices.Equal(copied.LeftOut, []string{"forwarded"}) {
 		t.Errorf("a forward of no message answered %d %s", copied.code, copied.raw)
+	}
+	// what it carries is what goes, as on WhatsApp, and it answers nothing: with no mark
+	// of a forward, which the answer says
+	copied := b.dispatch(session, "", saying(teamChat, `{"type":"text","text":"in other words","forwarded":true,"re_message_id":"tgd.5491155550100.5001.33"}`))
+	if req := last[*tg.MessagesSendMessageRequest](f); copied.code != 200 || req.Message != "in other words" || req.ReplyTo != nil || f.count("messages.forwardMessages") != 1 || !slices.Equal(copied.LeftOut, []string{"forwarded"}) {
+		t.Errorf("a forward that brings its words answered %d %s, and went out as %+v", copied.code, copied.raw, req)
 	}
 }
 

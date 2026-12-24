@@ -33,6 +33,7 @@ type dispatched struct {
 	Code    string         `json:"code"`
 	Message string         `json:"message"`
 	Sent    *bool          `json:"sent"`
+	LeftOut []string       `json:"left_out"`
 	Extra   map[string]any `json:"-"`
 	code    int
 	header  http.Header

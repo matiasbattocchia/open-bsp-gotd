@@ -193,6 +193,9 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, session *Session, 
 		if done.answer != nil {
 			answer["answer"] = done.answer
 		}
+		if len(out.leftOut) > 0 {
+			answer["left_out"] = out.leftOut
+		}
 		// What comes back from there comes from the chat Telegram files it under, and
 		// the consumer files that with the one it wrote.
 		if chat != written {
@@ -361,14 +364,24 @@ type sending struct {
 	content  MessageContent
 	mediaURL string
 	once     once
+	// What the dispatch asked for that this message goes without (without).
+	leftOut []string
 
 	api  *tg.Client
 	peer tg.InputPeerClass
 }
 
-// send sends it, by what its content is. A forward that names a message forwards
-// that message; one that names none goes out as what it carries: Telegram marks a
-// message forwarded only when it is one.
+// without notes a field of the content that Telegram has no way to carry, or that names
+// nothing it could. The message goes all the same, and its answer says so.
+func (o *sending) without(field string) {
+	if !slices.Contains(o.leftOut, field) {
+		o.leftOut = append(o.leftOut, field)
+	}
+}
+
+// send sends it, by what its content is. A forward goes out as what it carries, as on
+// WhatsApp, with no mark, which its answer says: Telegram marks only what it forwards
+// itself. That is what one asks for that names a message and carries nothing.
 func (o *sending) send(ctx context.Context) (done sent, err error) {
 	if o.api, err = o.session.api(); err != nil {
 		return done, err
@@ -378,8 +391,12 @@ func (o *sending) send(ctx context.Context) (done sent, err error) {
 	}
 	content := o.content
 	acts := content.Type == "data" && (content.Kind == "reaction" || content.Kind == "edit" || content.Kind == "revoke")
-	if content.Forwarded && content.ReMessageID != "" && !acts {
+	empty := strings.TrimSpace(content.Text) == "" && content.File == nil && len(content.Data) == 0
+	if content.Forwarded && content.ReMessageID != "" && empty && !acts {
 		return o.forward(ctx)
+	}
+	if content.Forwarded && !acts {
+		o.without("forwarded")
 	}
 	switch content.Type {
 	case "text":
@@ -424,7 +441,7 @@ func (o *sending) referenced(what string) (messageKey, error) {
 
 // replyTo is what a message answers, and the part it quotes, nil when it answers
 // nothing. A forward answers nothing, being a copy of another; and what names no
-// message is let go, as on WhatsApp.
+// message is let go, as on WhatsApp, and the answer says so.
 func (o *sending) replyTo(ctx context.Context) tg.InputReplyToClass {
 	content := o.content
 	if content.ReMessageID == "" || content.Forwarded {
@@ -432,12 +449,14 @@ func (o *sending) replyTo(ctx context.Context) tg.InputReplyToClass {
 	}
 	at, err := o.session.parseMessageID(content.ReMessageID)
 	if err != nil {
+		o.without("re_message_id")
 		return nil
 	}
 	reply := &tg.InputReplyToMessage{ReplyToMsgID: at.id}
 	if at.chat != o.chat {
 		peer, err := o.session.peers.input(ctx, at.chat)
 		if err != nil {
+			o.without("re_message_id")
 			return nil
 		}
 		reply.SetReplyToPeerID(peer)
@@ -553,7 +572,8 @@ func (o *sending) media(ctx context.Context, media tg.InputMediaClass) (sent, er
 	})
 }
 
-// forward forwards the message re_message_id names, from whatever chat it is in.
+// forward has Telegram forward the message re_message_id names, from whatever chat it
+// is in, under the name of who wrote it.
 func (o *sending) forward(ctx context.Context) (sent, error) {
 	at, err := o.session.parseMessageID(o.content.ReMessageID)
 	if err != nil {
@@ -594,8 +614,10 @@ func (o *sending) say(
 	if reply != nil && *reply != nil && tgerr.Is(err, "REPLY_MESSAGE_ID_INVALID", "REPLY_TO_INVALID", "QUOTE_TEXT_INVALID") {
 		if quoting, ok := (*reply).(*tg.InputReplyToMessage); ok && tgerr.Is(err, "QUOTE_TEXT_INVALID") {
 			*reply = &tg.InputReplyToMessage{ReplyToMsgID: quoting.ReplyToMsgID, ReplyToPeerID: quoting.ReplyToPeerID}
+			o.without("quote")
 		} else {
 			*reply = nil
+			o.without("re_message_id")
 		}
 		err = o.m.changing(ctx, o.session, familySend, o.chat, make)
 	}
