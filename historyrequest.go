@@ -105,7 +105,7 @@ func (s *Server) handleHistoryRequest(w http.ResponseWriter, r *http.Request) {
 		Count *int       `json:"count"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		apiError(w, http.StatusBadRequest, "", "the request cannot be read: "+err.Error(), nil)
+		badBody(w, fmt.Errorf("the request cannot be read: %w", err), nil)
 		return
 	}
 	req := historyRequest{id: randomID()}

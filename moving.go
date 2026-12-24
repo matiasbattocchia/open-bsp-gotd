@@ -295,7 +295,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	}
 	var ask importRequest
 	if err := json.NewDecoder(r.Body).Decode(&ask); err != nil {
-		apiError(w, http.StatusBadRequest, "", err.Error(), nil)
+		badBody(w, err, nil)
 		return
 	}
 	if ask.Owner == "" || ask.Address == "" || ask.Address != digits(ask.Address) {

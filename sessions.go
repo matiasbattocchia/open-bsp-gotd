@@ -187,6 +187,7 @@ func NewManager(cfg *Config, store *Store, log *slog.Logger) *Manager {
 		clock:    store.now,
 		jitter:   startJitter,
 	}
+	m.stream.ending = life.Done()
 	m.outbox = NewOutbox(m.stream, NewOpenBSP(cfg), log.With("part", "outbox"))
 	m.outbox.open = m.openMedium
 	m.readGroupSize = m.groupSize

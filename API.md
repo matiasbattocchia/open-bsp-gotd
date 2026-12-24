@@ -173,7 +173,7 @@ sent nothing. `capability` comes with `501`.
 | 409 | `in_flight` | The same idempotency key, or a history request on the same chat, is running |
 | 409 | `outside_filter` | A send or a history request into a chat the rule refuses; watching the chat makes it succeed |
 | 409 | `revision_conflict`, `session_exists`, `not_awaiting`, `no_anchor` | See their sections |
-| 413 | `too_large` | A medium over the `max_bytes` asked for |
+| 413 | `too_large` | A medium over the `max_bytes` asked for; a request whose body is over 4 MB |
 | 422 | `invalid` | The bridge will not do this, and never will (an empty text, an unknown kind, a window past `max_hours`) |
 | 422 | `code_invalid`, `password_invalid` | A pairing step's input was wrong; the pairing waits for another |
 | 422 | `refused` | The platform refused it for good (`PEER_FLOOD`, a WhatsApp error ack); nothing was sent |
@@ -1313,3 +1313,4 @@ into open-bsp-whatsmeow's copy when it serves 2.1:
     answers `ended: []`, or nothing.
 12. **A cursor the session was never answered** acknowledges nothing
     ([Pull](#pull)). A 2.0 bridge deletes whatever is below the one it is sent.
+13. **`413 too_large`** on a request whose body is over 4 MB.

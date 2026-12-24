@@ -480,7 +480,7 @@ func (s *Server) handleWriteFilter(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, io.EOF) {
 			err = errors.New("the rule is required")
 		}
-		apiError(w, http.StatusBadRequest, "", err.Error(), nil)
+		badBody(w, err, nil)
 		return
 	}
 	rule := &req.filterRule

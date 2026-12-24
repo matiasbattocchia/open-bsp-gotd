@@ -777,7 +777,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		Filter *filterRule `json:"filter"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		apiError(w, http.StatusBadRequest, "", err.Error(), nil)
+		badBody(w, err, nil)
 		return
 	}
 	ask := PairingAsk{Owner: req.Owner, AgentID: req.AgentID, Phone: digits(req.PhoneNumber), WindowHours: req.WindowHours, Filter: req.Filter}
@@ -857,7 +857,7 @@ func (s *Server) handlePairingStep(w http.ResponseWriter, r *http.Request) {
 	}
 	var step pairingStep
 	if err := json.NewDecoder(r.Body).Decode(&step); err != nil {
-		apiError(w, http.StatusBadRequest, "", err.Error(), nil)
+		badBody(w, err, nil)
 		return
 	}
 	named := 0

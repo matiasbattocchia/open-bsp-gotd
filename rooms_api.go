@@ -253,7 +253,7 @@ type seatRefusal struct {
 func readRoomRequest(w http.ResponseWriter, r *http.Request) (roomRequest, bool) {
 	var req roomRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		apiError(w, http.StatusBadRequest, "", "the body is no JSON: "+err.Error(), nil)
+		badBody(w, fmt.Errorf("the body is no JSON: %w", err), nil)
 		return req, false
 	}
 	req.Name = strings.TrimSpace(req.Name)

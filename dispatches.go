@@ -202,7 +202,7 @@ func (s *Server) handleDispatch(rw http.ResponseWriter, r *http.Request) {
 	}
 	var req dispatchRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		apiError(rw, http.StatusBadRequest, "", err.Error(), unsent)
+		badBody(rw, err, unsent)
 		return
 	}
 	// The consumer keeps the answer beside its message; the log keeps it beside the

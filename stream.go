@@ -36,6 +36,8 @@ type Stream struct {
 	now func() time.Time
 	// The window of a session that asks none, and of a stream no session feeds.
 	window time.Duration
+	// Closed when the process stops: whoever waits for an item waits no more.
+	ending <-chan struct{}
 
 	mu    sync.Mutex
 	lanes map[string]*streamLane // by session key
@@ -287,6 +289,8 @@ func (s *Stream) Read(ctx context.Context, session string, after int64, limit in
 		select {
 		case <-landed:
 		case <-expired:
+			return nil, nil
+		case <-s.ending:
 			return nil, nil
 		case <-ctx.Done():
 			return nil, nil

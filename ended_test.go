@@ -110,9 +110,7 @@ func TestTheOwnerSettlesASessionThatEnded(t *testing.T) {
 	again := b.Get(testKey)
 	eventually(t, "it is connected again", func() bool { return again.state() == stateConnected })
 	b.keepsKeysOf(session)
-	if diff := last[*tg.UpdatesGetDifferenceRequest](f); diff.Pts != 11 {
-		t.Errorf("it goes on from %d", diff.Pts)
-	}
+	eventually(t, "it goes on from where it was", func() bool { return last[*tg.UpdatesGetDifferenceRequest](f).Pts == 11 })
 	eventually(t, "it says so", func() bool {
 		return slices.Equal(b.said(session), []string{"disconnected", "logged_out", "connected"}) || slices.Equal(b.said(session), []string{"logged_out", "connected"})
 	})

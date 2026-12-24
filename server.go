@@ -125,6 +125,7 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 				"another process holds the store: this one serves once it holds it", nil)
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, BODY_MAX)
 		next(w, r)
 	}
 }
@@ -138,8 +139,12 @@ func bearerMatches(header, token string) bool {
 	return subtle.ConstantTimeCompare(got[:], want[:]) == 1
 }
 
-// Serve answers on the configured address until ctx ends, then stops taking
-// calls and lets those in flight finish, for at most 10 seconds.
+// SHUTDOWN_WAIT is how long the calls running when the process stops have to end. A read
+// of a stream that waits for an item ends at once (Stream.Read).
+var SHUTDOWN_WAIT = 10 * time.Second
+
+// Serve answers on the configured address until ctx ends, then stops taking calls and
+// lets those in flight finish, for at most SHUTDOWN_WAIT.
 func (s *Server) Serve(ctx context.Context) error {
 	ln, err := listen(s.cfg.ListenAddr)
 	if err != nil {
@@ -149,7 +154,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	stopped := make(chan error, 1)
 	go func() {
 		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdown, cancel := context.WithTimeout(context.Background(), SHUTDOWN_WAIT)
 		defer cancel()
 		stopped <- server.Shutdown(shutdown)
 	}()
@@ -157,7 +162,12 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err := server.Serve(ln); err != http.ErrServerClosed {
 		return err
 	}
-	return <-stopped
+	if err := <-stopped; errors.Is(err, context.DeadlineExceeded) {
+		s.log.Warn("calls still running are cut", "after", SHUTDOWN_WAIT)
+	} else if err != nil {
+		return err
+	}
+	return nil
 }
 
 // resolve answers the session a route names, `<address>@<owner>`, whatever its
@@ -271,7 +281,7 @@ func (s *Server) handlePull(w http.ResponseWriter, r *http.Request) {
 	ref := r.PathValue("session")
 	var req pullRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-		apiError(w, http.StatusBadRequest, "", err.Error(), nil)
+		badBody(w, err, nil)
 		return
 	}
 	after, err := streamCursor(req.After)
@@ -385,7 +395,7 @@ func (s *Server) handleSessionUpdate(w http.ResponseWriter, r *http.Request) {
 		WindowHours *int `json:"window_hours"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		apiError(w, http.StatusBadRequest, "", err.Error(), nil)
+		badBody(w, err, nil)
 		return
 	}
 	session, ok := s.resolve(w, r)

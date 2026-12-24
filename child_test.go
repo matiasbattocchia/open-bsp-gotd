@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,5 +73,45 @@ func TestExitWithStdin(t *testing.T) {
 	case <-ended:
 	case <-time.After(time.Second):
 		t.Fatal("still running after the pipe closed")
+	}
+}
+
+// A stop does not wait for whoever reads an empty stream: they are answered at once, and
+// the process ends well. Catches a stop that is reported as a failure.
+func TestAStopAnswersWhoeverWaits(t *testing.T) {
+	b := newBridge(t)
+	b.pair(testOwner)
+	path := filepath.Join(t.TempDir(), "bridge.sock")
+	b.cfg.ListenAddr = "unix:" + path
+	server := NewServer(b.cfg, quiet)
+	server.hold(b.Manager)
+	ctx, stop := context.WithCancel(b.ctx)
+	ended := make(chan error, 1)
+	go func() { ended <- server.Serve(ctx) }()
+	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, "unix", path)
+	}}}
+	eventually(t, "it listens", func() bool { _, err := os.Stat(path); return err == nil })
+	answered := make(chan int, 1)
+	go func() {
+		req, _ := http.NewRequest("POST", "http://bridge/sessions/"+testKey.String()+"/pull", strings.NewReader(`{"wait":25}`))
+		req.Header.Set("Authorization", "Bearer t")
+		resp, err := client.Do(req)
+		if err != nil {
+			answered <- 0
+			return
+		}
+		resp.Body.Close()
+		answered <- resp.StatusCode
+	}()
+	time.Sleep(100 * time.Millisecond)
+	began := time.Now()
+	stop()
+	b.Manager.stop()
+	if err := <-ended; err != nil || time.Since(began) > SHUTDOWN_WAIT/2 {
+		t.Errorf("the server ended after %s: %v", time.Since(began), err)
+	}
+	if code := <-answered; code != 200 {
+		t.Errorf("whoever waited is answered %d", code)
 	}
 }

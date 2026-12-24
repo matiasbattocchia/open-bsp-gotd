@@ -193,3 +193,19 @@ func TestAProcessServesOnlyOnceItHoldsTheStore(t *testing.T) {
 		t.Errorf("held: %d %s", resp.StatusCode, data)
 	}
 }
+
+// A body is read to a limit, whatever it is of. Catches a process killed by one call.
+func TestABodyTooLargeIsRefused(t *testing.T) {
+	b := newBridge(t)
+	b.pair(testOwner)
+	large := strings.Repeat(" ", BODY_MAX) + "{}"
+	for _, call := range [][2]string{
+		{"POST", "/sessions"}, {"POST", "/sessions/import"}, {"PATCH", "/sessions/" + testKey.String()},
+		{"PUT", "/sessions/" + testKey.String() + "/filter"}, {"POST", "/sessions/" + testKey.String() + "/pull"},
+		{"POST", "/sessions/" + testKey.String() + "/dispatch"},
+	} {
+		if resp, raw := b.request(call[0], call[1], large); resp.StatusCode != http.StatusRequestEntityTooLarge || !strings.Contains(string(raw), "too_large") {
+			t.Errorf("%s %s answers %d %s", call[0], call[1], resp.StatusCode, raw)
+		}
+	}
+}
