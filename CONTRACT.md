@@ -100,8 +100,8 @@ meaning, so there the way it arrives decides: an unread medium is content
 ## The bridge: sends or drops
 
 - **Sends** includes what the bridge cannot read: `unsupported` with a `type`
-  for content, `unknown` with the action's name for a room line. Nothing it
-  receives passes unnamed.
+  for content, `unknown` with the action's name for a room line, a block with
+  `unread` for a part of a document. Nothing it receives passes unnamed.
 - **Drops** only for one of three reasons, named in the row: **no content** (a
   counter, a client setting, a duplicate of what another update says),
   **not a conversation** (a story, a secret chat the bridge never opened), or
@@ -143,7 +143,7 @@ meaning, so there the way it arrives decides: an unread medium is content
 | A message sent as a channel, or as the group by an anonymous admin (`from_id` a channel, or none) | sends, its sender that channel or the group |
 | A bot's text with buttons (`reply_markup`) | sends `interactive`, WhatsApp's shape: the text (with `entities`) and its choices ([Buttons](#buttons)) |
 | A bot's file, location, poll with buttons | sends what it is, the choices on `content.interactive` |
-| A document sent as a message (`rich_message`: headings, lists, tables, quotes) | sends `text`, a line for each of its lines (a table's cells parted by ` | `), its marks as `entities`; a picture or a file inside it drops, **gap**: a line carries one medium, and WhatsApp has no such message |
+| A document sent as a message (`rich_message`: headings, lists, tables, pictures, buttons) | sends it as any message, and whole beside that ([Documents](#documents)) |
 | What a bot shows the account alone inside a chat (`updateNewEphemeralMessage`) | sends `unsupported` `ephemeral`, its words as text, under an id of its own, `tgd.<address>.<chat>.e<id>`: it is no message of the chat's |
 | A reply to a story (`messageReplyStoryHeader`) | sends it, **gap**, WhatsApp's own: `re_message_id` is absent, a story being no message |
 | `messageEmpty` | drops: no content |
@@ -214,6 +214,34 @@ its options is the press, as on WhatsApp. What differs on Telegram:
   alone, which Telegram marks as hidden, is sent too.
 - **A reply keyboard's press is its text**, sent as an answer to the message:
   an ordinary message, echoed as any other.
+
+### Documents
+
+A bot's message may be a document. Its text is laid out as the message's own, a line
+for each of its lines (a table's cells parted by ` | `), with its marks as
+`entities`; its first medium is the message's file; and `rich` has it block by block
+(API.md, Documents), `type` Telegram's word for each.
+
+| Telegram | In the text | In `rich` |
+|---|---|---|
+| `pageBlockHeading1` … `6`, `Title`, `Subtitle`, `Header`, `Subheader`, `Kicker` | the line, `bold` | |
+| `Paragraph`, `Footer`, `Thinking` | the line | |
+| `Math` | its source, as `code` | |
+| `AuthorDate` | the author, and the day as a `date` | |
+| `Preformatted` | `pre`, with `language` | `language` |
+| `Blockquote`, `Pullquote` | `quote`, its caption after it | |
+| `Divider`, `Anchor` | `---`; nothing | |
+| `List`, `OrderedList` | `- `, or its number, `[x]` or `[ ]` where the item has a box | `item`, with `checked` |
+| `Table` | a line for each row | `row`, `cell`, with `header`, `colspan`, `rowspan` |
+| `Photo`, `Video`, `Audio`, `Document` | its caption | `kind`, `file`: each fetched as any medium |
+| `Collage`, `Slideshow`, `Cover`, `Details` | what they hold, a title `bold` | `blocks` |
+| `Map` | `<latitude>, <longitude>` | `location` |
+| `Embed`, `EmbedPost`, `Channel`, `RelatedArticles` | a link; `[embed]` for a page of its own | `url`; `article` for each |
+| A row of buttons | nothing: they are the message's choices ([Buttons](#buttons)) | `buttonRow` |
+| Any other | its name in brackets, `[inputMap]` | `unread: true` |
+
+A document that comes in part (`part`) is read whole (`messages.getRichMessage`), and
+says `truncated` when Telegram does not hand it over.
 
 ### Formatting entities
 

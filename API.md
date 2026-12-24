@@ -538,6 +538,7 @@ fields of its content:
 | `via_bot` | The bot it came through (Telegram) |
 | `mentions: [{address, name, username}]` | The people its text names: `address` when the bridge knows whose the `username` is. Answering the account's message is no mention of it |
 | `interactive` | The choices a bot put under a message that is not a text ([A bot's buttons](#a-bots-buttons)) |
+| `rich` | The message is a document ([Documents](#documents)) |
 
 #### A bot's buttons
 
@@ -593,6 +594,48 @@ their text plain, and its formatting beside it:
 
 Where `formatting` is `inline` (WhatsApp), the marks are in the text itself
 (`*bold*`, `_italic_`, `~strike~`, `` `code` ``), and no `entities` come.
+
+#### Documents
+
+A platform may let a message be a document: headings, lists, tables, pictures and
+buttons in one (Telegram's rich messages, which bots send). It is said twice, so
+that a consumer reads it whether or not it knows this section:
+
+- **As any message.** `text` is all of it laid out, a line for each of its lines,
+  its formatting as `entities`; its first medium is the message's own `file`, the
+  text its caption; its buttons are the message's choices.
+- **As a document**, in `rich`: its blocks in order, each with the stretch of
+  `text` that is its own, in UTF-16 units as an entity's is, and what no text says.
+
+```json
+{"type": "file", "kind": "image", "text": "March\nSales went up\nCity | Sold\nRosario | 40",
+ "entities": [{"type": "bold", "offset": 0, "length": 5}],
+ "file": {"uri": "media/3f9c0a2e71d4b856", "mime_type": "image/jpeg", "size": 48211},
+ "rich": {"blocks": [
+   {"type": "heading1", "offset": 0, "length": 5},
+   {"type": "photo", "offset": 6, "length": 13, "kind": "image",
+    "file": {"uri": "media/3f9c0a2e71d4b856", "mime_type": "image/jpeg", "size": 48211}},
+   {"type": "table", "offset": 20, "length": 24, "blocks": [
+     {"type": "row", "offset": 20, "length": 11, "blocks": [
+       {"type": "cell", "offset": 20, "length": 4, "header": true},
+       {"type": "cell", "offset": 27, "length": 4, "header": true}]},
+     {"type": "row", "offset": 32, "length": 12, "blocks": [
+       {"type": "cell", "offset": 32, "length": 7},
+       {"type": "cell", "offset": 42, "length": 2}]}]}]}}
+```
+
+| On a block | |
+|---|---|
+| `type` | The platform's word for it (`paragraph`, `heading2`, `list`, `item`, `table`, `row`, `cell`, `photo`, `map`, `buttonRow`, …) |
+| `kind`, `file` | A medium's kind and its bytes, fetched as any message's, each block its own; no `uri` when the platform has it no more |
+| `location`, `url`, `language` | A map's point; where an embed or a linked picture leads; a code block's language |
+| `checked` | An item with a box, ticked or not |
+| `header`, `colspan`, `rowspan` | A cell of a table's heading, and one that takes more than its place |
+| `blocks` | What it holds |
+| `unread: true` | The bridge does not read this kind: its name stands in the text, in brackets, and nothing of what it held |
+
+`truncated: true` on the document says the platform sent a part of it and did not
+hand over the rest. An edit carries the whole document again.
 
 Contract 2 adds to every batch and word:
 

@@ -374,21 +374,27 @@ func reactionPart(emoji, action string) MessageContent {
 
 // part reads what a message holds.
 func (r *run) part(ctx context.Context, chat string, msg *tg.Message) part {
-	text, entities := msg.Message, r.entities(msg.Entities)
-	if rich, ok := msg.GetRichMessage(); ok && len(rich.Blocks) > 0 {
-		text, entities = r.flatten(rich.Blocks)
-	}
 	p := r.medium(ctx, chat, msg.ID, msg.Media)
+	document := r.document(ctx, chat, msg)
+	if document != nil && p.content.Type == "" && document.first != nil {
+		p = *document.first
+		p.media = nil // among the document's
+	}
 	if p.content.Type == "" {
 		p.content = MessageContent{Version: "1", Type: "text", Kind: "text"}
 	}
-	p.content.Text, p.content.Entities = text, entities
+	p.content.Text, p.content.Entities = msg.Message, r.entities(msg.Entities)
 	p.choices = choicesOf(msg.ReplyMarkup)
+	if document != nil {
+		p.content.Text, p.content.Entities, p.content.Rich = document.text.String(), document.entities, document.said()
+		p.media = append(p.media, document.media...)
+		p.choices = document.choices.with(p.choices)
+	}
 	if p.choices != nil {
 		if p.content.Type == "text" {
 			said := p.content
 			p.content = dataPart("interactive", p.choices)
-			p.content.Text, p.content.Entities = said.Text, said.Entities
+			p.content.Text, p.content.Entities, p.content.Rich = said.Text, said.Entities, said.Rich
 		} else {
 			p.content.Interactive = p.choices
 		}
@@ -665,6 +671,37 @@ func (c *InteractiveData) offer(title string, class tg.InlineButtonTypeClass, ro
 	default:
 		link(buttonAction(kind.TypeName(), "inlineButtonType"), "")
 	}
+}
+
+// with is what a document's own buttons and the keyboard under its message offer
+// together, the keyboard's rows after its own. What a keyboard in the place of the
+// phone's offers, a text of its own says: beside buttons it is no option to press.
+func (c InteractiveData) with(under *InteractiveData) *InteractiveData {
+	if len(c.Options) == 0 && len(c.Links) == 0 {
+		return under
+	}
+	if under == nil {
+		return &c
+	}
+	after := 0
+	for _, option := range c.Options {
+		after = max(after, option.Row+1)
+	}
+	for _, link := range c.Links {
+		after = max(after, link.Row+1)
+	}
+	for _, option := range under.Options {
+		if option.Row += after; under.Form == c.Form {
+			c.Options = append(c.Options, option)
+		} else {
+			c.Links = append(c.Links, InteractiveLink{Title: option.Title, Action: "text", Row: option.Row})
+		}
+	}
+	for _, link := range under.Links {
+		link.Row += after
+		c.Links = append(c.Links, link)
+	}
+	return &c
 }
 
 // buttonAction is what a button that needs Telegram's own app does, in Telegram's

@@ -244,7 +244,7 @@ func (r *run) edited(ctx context.Context, update tg.UpdateClass, class tg.Messag
 	if medium && now.content.File != nil {
 		line.File = now.content.File
 	}
-	if line.File == nil {
+	if line.Rich = now.content.Rich; line.File == nil && line.Rich == nil {
 		now.media = nil
 	}
 	r.edit(line, now.media...)

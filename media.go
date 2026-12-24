@@ -235,7 +235,7 @@ func (m *Manager) renewSource(ctx context.Context, session *Session, source medi
 		return source, err
 	}
 	if msg, ok := found.(*tg.Message); ok {
-		for _, medium := range r.medium(ctx, source.Chat, source.Message, msg.Media).media {
+		for _, medium := range r.part(ctx, source.Chat, msg).media {
 			if medium.Source.ID == source.ID {
 				return medium.Source, nil
 			}

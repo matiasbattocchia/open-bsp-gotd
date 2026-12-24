@@ -343,19 +343,29 @@ func withPlaceholder(payload []byte, lost *mediumError) ([]byte, error) {
 		return nil, err
 	}
 	names := func(file *FilePayload) bool { return file != nil && file.URI == lost.medium.uri() }
+	inside := func(document *RichDocument) (named bool) {
+		document.files(func(file *FilePayload) {
+			if names(file) {
+				file.URI, named = "", true
+			}
+		})
+		return named
+	}
 	for i := range batch.Messages {
 		message := &batch.Messages[i]
-		if !names(message.Content.File) {
+		named := inside(message.Content.Rich)
+		if names(message.Content.File) {
+			message.Content = mediaPlaceholder(message.Content, *message.Content.File)
+		} else if !named {
 			continue
 		}
-		message.Content = mediaPlaceholder(message.Content, *message.Content.File)
 		if message.Status == nil {
 			message.Status = map[string]any{}
 		}
 		message.Status["errors"] = []string{lost.Error()}
 	}
 	for i := range batch.Edits {
-		if names(batch.Edits[i].File) {
+		if inside(batch.Edits[i].Rich); names(batch.Edits[i].File) {
 			batch.Edits[i].File.URI = ""
 		}
 	}

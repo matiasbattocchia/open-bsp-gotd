@@ -269,14 +269,16 @@ type WebhookEdit struct {
 	// The medium, when the edit changed it, fetched as any.
 	File *FilePayload `json:"file,omitempty"`
 	// The choices the message now offers.
-	Interactive           *InteractiveData `json:"interactive,omitempty"`
-	Timestamp             string           `json:"timestamp"`
-	Muted                 bool             `json:"muted,omitempty"`
-	Archived              bool             `json:"archived,omitempty"`
-	ConversationMembers   int              `json:"conversation_members,omitempty"`
-	ConversationAdmin     bool             `json:"conversation_admin,omitempty"`
-	ConversationBroadcast bool             `json:"conversation_broadcast,omitempty"`
-	ConversationUsername  string           `json:"conversation_username,omitempty"`
+	Interactive *InteractiveData `json:"interactive,omitempty"`
+	// The document the message now is, its media fetched as any.
+	Rich                  *RichDocument `json:"rich,omitempty"`
+	Timestamp             string        `json:"timestamp"`
+	Muted                 bool          `json:"muted,omitempty"`
+	Archived              bool          `json:"archived,omitempty"`
+	ConversationMembers   int           `json:"conversation_members,omitempty"`
+	ConversationAdmin     bool          `json:"conversation_admin,omitempty"`
+	ConversationBroadcast bool          `json:"conversation_broadcast,omitempty"`
+	ConversationUsername  string        `json:"conversation_username,omitempty"`
 }
 
 // WebhookRevoke is a message deleted. ConversationAddress is null when Telegram
@@ -315,6 +317,8 @@ type MessageContent struct {
 	ViaBot        string           `json:"via_bot,omitempty"`
 	Mentions      []Mention        `json:"mentions,omitempty"`
 	Interactive   *InteractiveData `json:"interactive,omitempty"`
+	// The document the message is, laid out over its text (rich.go).
+	Rich *RichDocument `json:"rich,omitempty"`
 }
 
 // withoutURIs is the content with no file's address, which is the bridge's own and new
@@ -323,6 +327,10 @@ func (c MessageContent) withoutURIs() MessageContent {
 	if c.File != nil {
 		file := *c.File
 		file.URI, c.File = "", &file
+	}
+	if c.Rich != nil {
+		c.Rich = c.Rich.copied()
+		c.Rich.files(func(file *FilePayload) { file.URI = "" })
 	}
 	return c
 }

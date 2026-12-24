@@ -111,7 +111,7 @@ func (o *sending) choicesOf(ctx context.Context, at messageKey) (*InteractiveDat
 		return nil, err
 	}
 	if msg, ok := found.(*tg.Message); ok {
-		return choicesOf(msg.ReplyMarkup), nil
+		return r.part(ctx, at.chat, msg).choices, nil
 	}
 	return nil, nil
 }

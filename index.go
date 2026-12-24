@@ -85,9 +85,9 @@ func (r *run) indexed(ctx context.Context, at messageKey) (*indexed, error) {
 	return r.m.store.indexed(ctx, r.session.key().String(), at)
 }
 
-// wordsOf is a hash of a message's words and their styles.
+// wordsOf is a hash of a message's words and their styles, and of the document it is.
 func wordsOf(content MessageContent) string {
-	return hashOf(encoded([]any{content.Text, content.Entities}))
+	return hashOf(encoded([]any{content.Text, content.Entities, content.withoutURIs().Rich}))
 }
 
 func (r *run) note(at messageKey, message indexed) {
