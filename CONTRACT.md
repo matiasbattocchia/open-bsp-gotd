@@ -60,8 +60,9 @@ Telegram has no broadcast lists, so no chat is of kind `list`.
 wherever an item names it (API.md, Items); its own chat keeps its user id, which
 is the session's `own_chat`. A person's `@handle` rides as `sender_username`
 and `username`; their phone number only where the chat itself shows it (a
-contact card). An item never carries an access hash, a file reference, a
-thumbnail, or the phone numbers Telegram hands the account for its contacts.
+contact card), and as `sender_phone` on a message when Telegram shows it to the
+account, which is what the account's own app would show. An item never carries an
+access hash, a file reference or a thumbnail, nor a number Telegram does not show.
 
 **Messages** are numbered by Telegram per account in direct chats and basic
 groups, and per chat in `-100` chats. A message's `external_id` is
@@ -76,7 +77,8 @@ names no sender, unlike WhatsApp's: Telegram needs none to address a message.
 derives one from the message's and what was done:
 `<message>/edit/<unix second>/<hash of what it now says>`, `<message>/deleted`,
 `<message>/reaction/<who>/<emoji>/<unix second>` (`/removed` after it for one
-taken back), `<message>/tally/<hash of the tally>` and `<message>/press/<hash of
+taken back), `<message>/vote/<who>/<hash of the options>/<time>`,
+`<message>/tally/<hash of the tally>` and `<message>/press/<hash of
 the option>`. The same action read twice has one id.
 
 **Times** are RFC 3339, in UTC, from Telegram's seconds.
@@ -127,8 +129,9 @@ meaning, so there the way it arrives decides: an unread medium is content
 | Live location (`messageMediaGeoLive`) | sends `location`, `live: true`, `period`; its later points are hidden edits, and drop: no content of their own |
 | Venue (`messageMediaVenue`) | sends `location`, with `name` and `address` |
 | Contact (`messageMediaContact`) | sends `contacts`: its vCard, else its name and number |
-| Poll (`messageMediaPoll`) | sends `poll`: `question`, `options`, `selectable_count` (1, or 0 for multiple answers), `quiz` |
-| A poll's tally (`updateMessagePoll`) | sends `poll_vote`, `re_message_id` the poll: `results`, votes per option with no voters, and `selected`, the account's own answer when it has one; no sender, since Telegram counts votes without saying whose, where each WhatsApp vote names its voter |
+| Poll (`messageMediaPoll`) | sends `poll`: `question`, `options`, `selectable_count` (1, or 0 for multiple answers), `quiz`, `public` (it names its voters), `closed` |
+| A vote (`updateMessagePoll`, which says the count and not whose vote moved it) | sends a `poll_vote` for each voter whose choice is not what it was: the account's own, which the count of any poll carries, and everybody's on a poll that names them, read with `messages.getPollVotes` (5 pages of 100; Telegram lets only who voted read it, and then `recent_voters` stand in). `re_message_id` is the poll, the sender the voter, `selected: []` a vote withdrawn, as on WhatsApp |
+| … that nobody is named for (an anonymous poll) | sends `poll_tally`, `re_message_id` the poll, no sender: `results`, votes per option. It has a kind of its own, since a `poll_vote` with nothing selected is a vote withdrawn. WhatsApp names every voter |
 | Dice (`messageMediaDice`) | sends `dice`: `emoji`, `value` |
 | Checklist (`messageMediaToDo`) | sends `checklist`: `title`, `items` (`id`, `title`, `done`, `by`); a tick comes as an edit |
 | Invoice (`messageMediaInvoice`) | sends `invoice`: `title`, `description`, `currency`, `total` in the currency's smallest unit, `paid` |
@@ -163,11 +166,15 @@ The bridge sends each field when it knows it.
 | `conversation_members` | a basic group's `participants_count`, always on the update; a `-100` chat's when the update carries it, else one read of the chat (`channels.getFullChannel`) at most daily |
 | `conversation_admin` | the account is the chat's creator or one of its admins |
 | `conversation_broadcast` | a broadcast channel |
-| `conversation_community` | never: Telegram has no communities |
+| `conversation_community` | not sent, **gap**: Telegram has communities (a group's `linked_community_id`), and the bridge says nothing of them |
+| `conversation_username` | a group's or a channel's public `@handle`, without `@`; a direct chat's peer has `sender_username` |
+| `sender_phone` | the author's number, digits, when the update carries it: their own privacy decides |
+| `sender_bot` | the author is a bot |
+| `edited_at` | in history and in a read-back, `edit_date`, unless Telegram hides it (`edit_hide`) |
 | `muted`, `archived` | the account's view of the chat: its notification settings (`mute_until` in the future), and its folder (1, the archive) |
 | `status` | absent live; explicit on the account's own sends' echoes and in history |
 | `content.entities` | [Formatting](#formatting-entities) |
-| `content.mentions` | each person the text names: a `mention` entity with `address`, by address; an `@handle`, by `username`; the account itself when Telegram flags the message `mentioned` |
+| `content.mentions` | each person the text names: a `mention` entity with `address`, by address; an `@handle`, by `username`, with `address` when the bridge has met them. Telegram flags an answer to the account's message `mentioned` too; here, as on WhatsApp, it is a reply and no mention |
 | `content.forwarded`, `content.forwarded_from` | `fwd_from`: `forwarded: true`, and `forwarded_from: {address?, name?, date}`, the person or channel it came from when Telegram says, else only the name its author hides behind. WhatsApp says only that it was forwarded |
 | `content.re_message_id` | `reply_to_msg_id`, as the external id of the message replied to, in another chat's numbering when `reply_to_peer_id` names one |
 | `content.via_bot` | `via_bot_id`: the bot an inline message came through |
@@ -239,15 +246,15 @@ WhatsApp's bridge takes turned into entities. The kinds Telegram finds in text b
 | An edit with no `edit_date`, or `edit_hide` (a live location's next point, a tally or a count Telegram sends as an edit) | drops: no content of its own; but the buttons of a bot's message, when they moved, and its words, when they are not the ones the bridge delivered (it keeps a hash of them) |
 | Delete in a direct chat or a basic group (`updateDeleteMessages`, ids alone) | sends `revokes`, the chat found in the bridge's index of the messages it admitted (kept 30 days); when the index has no such id, `conversation_address: null` (`revokes.chatless`), and the id names no chat, `tgd.<address>..<id>` |
 | Delete in a `-100` chat (`updateDeleteChannelMessages`) | sends `revokes`, with the chat |
-| Reactions (`updateMessageReactions`): the message's whole set | sends a `reaction` per change against the set the bridge last saw on that message: `action: "added"` for a person's new emoji, `"removed"` for one they took back, with `unicode` naming it, dated from `recent_reactions`. A WhatsApp reaction replaces the person's last; a Telegram person may hold several at once, so each comes and goes by itself |
+| Reactions (`updateMessageReactions`): the message's whole set | sends a `reaction` per change against the set the bridge last saw on that message: `action: "added"` for a person's new emoji, `"removed"` for one they took back, with `unicode` naming it, dated from `recent_reactions`. A WhatsApp reaction replaces the person's last; a Telegram person may hold several at once, so each comes and goes by itself, one changed for another as the `removed` and then the `added`: a consumer that keeps one a person has ends with the new one |
 | … by a channel | sends them, the channel their sender |
 | … a set Telegram gives as counts (`min`, or fewer people named than counted) | the bridge reads it whole (`messages.getMessageReactionsList`, at most 3 pages of 100) where `can_see_list`; of a set still not whole, those it names are sent as `added`, and nobody is said to have taken one back: a person missing from it may only not be named |
 | … a custom emoji (`reactionCustomEmoji`) | `name: "custom:<document id>"`, no `unicode` |
 | … a paid reaction (`reactionPaid`) | drops: no content, a payment, not a person's glyph |
 | … in the account's own chat, where Telegram keeps reactions as tags (`reactions_as_tags`) | sends them as any reaction, the account's own |
-| Read: the other side read the account's messages (`updateReadHistoryOutbox`, `updateReadChannelOutbox`) | sends `statuses`, `read`, `up_to: true`, on the newest message read |
-| Read: the account read on another device (`updateReadHistoryInbox`, `updateReadChannelInbox`) | sends `statuses`, `read`, `up_to: true`, on the other side's newest message read |
-| A voice note listened to, a round video watched (`updateReadMessagesContents`, ids alone; `updateChannelReadMessagesContents`) | sends `statuses`, `played`, for each id the index knows as one; the same update for a mention or a reaction looked at drops: no content |
+| Read: the other side read the account's messages (`updateReadHistoryOutbox`, `updateReadChannelOutbox`) | sends `statuses`, `read`, `up_to: true`, on the newest message read; `by` the peer of a direct chat, and nobody in a group, whose reader Telegram does not name |
+| Read: the account read on another device (`updateReadHistoryInbox`, `updateReadChannelInbox`) | sends `statuses`, `read`, `up_to: true`, on the other side's newest message read; `by` the account, by address in a group as on WhatsApp |
+| A voice note listened to, a round video watched (`updateReadMessagesContents`, ids alone; `updateChannelReadMessagesContents`) | sends `statuses`, `played`, for each id the index knows as one, `by` whoever did not send it; the same update for a mention or a reaction looked at drops: no content |
 | A channel post's comments read (`updateReadChannelDiscussionInbox`, `…Outbox`) | drops: comments are a thread, and the contract has none |
 | The account's own send answered (`updateMessageID`, `updateShortSentMessage`) | used: the dispatch's answer. The message comes back through catch-up as the account's own, under the external id the dispatch answered |
 
@@ -263,6 +270,7 @@ the same.
 | `messageActionChatAddUser` | `joined`, `by` who added them (absent when they came by themselves) |
 | `messageActionChatJoinedByLink` | `joined`, `reason: "invite"` |
 | `messageActionChatJoinedByRequest` | `joined`, `reason: "approved"` |
+| `messageActionChatJoinedViaCommunity` | `joined` |
 | `messageActionChatDeleteUser` | `left`, `by` who removed them (absent when they left) |
 | An admin made or unmade (`updateChatParticipantAdmin`, `updateChannelParticipant`), the account itself in any chat (`updateChannel`) | `promoted`, `demoted`, `by` |
 | `messageActionChatEditTitle` | `renamed`, `name`, `was` |
@@ -277,7 +285,8 @@ the same.
 | `messageActionHistoryClear` | `view.cleared` |
 | `messageActionContactSignUp` | drops: no content, a person joining Telegram changes no chat |
 | `messageActionTopicCreate`, `messageActionTopicEdit` | `unknown`, the action's name: the contract has no topics |
-| Every other action (a screenshot, a payment, a gift, a boost, a theme, a bot allowed, …) | `unknown`, the action's name |
+| Every other action (a screenshot, a payment, a gift, a boost, a theme, a bot allowed, …) | `unknown`, the action's name, and what it says in `service`: `{type, …}`, Telegram's own fields (a payment's `currency` and `total_amount`, a game's `score`, the `message` of one an application wrote), people by address; `message`, the message it speaks of. What opens something is never in it: codes, a payment's own ids, documents |
+| A group's first message since the bridge started | a line with its `name` and no change before it, as on WhatsApp |
 | A chat's other changes (`updateChat`, `updateChannel`, which say only that something changed) | the bridge reads the chat whole and says what moved since it last read it: `description`, `invite_link`, `approval` (joining asks an admin), `linked`, `unlinked` (a channel's discussion group). The first read of a chat, made with its first line, is what the next is told from, and says nothing |
 | The account no longer in the chat (`chatForbidden`, `channelForbidden`, a chat `left` or `deactivated`) | `left` the account itself, where no service message said it |
 | The account back in a broadcast channel, or new to it (`updateChannel`), which no service message says | `joined` the account itself |
@@ -296,8 +305,9 @@ The account's own view of a chat, as `view`:
 | The mute of a whole kind of chats (`updateNotifySettings` for users, groups or channels) | drops: no content of any one chat's; it moves the `muted` of the lines of those with no setting of their own |
 | `updatePinnedDialogs`, `updateDialogFilterOrder` | drops: no content, an order |
 
-Every line carries its chat's `muted` and `archived` marks, as a message does,
-and a chat's line its `members`, `admin` and `broadcast`.
+Every live line carries its chat's `muted` and `archived` marks, as a message does,
+and a chat's line its `members`, `admin`, `broadcast` and `username`. One read from
+history carries no marks: they are today's, and not of when it was said.
 
 ## Other feeds
 

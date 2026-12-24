@@ -33,6 +33,15 @@ func TestEachServiceMessageIsItsLine(t *testing.T) {
 	call.SetReason(&tg.PhoneCallDiscardReasonMissed{})
 	over := &tg.MessageActionGroupCall{Call: &tg.InputGroupCall{}}
 	over.SetDuration(61)
+	paid := &tg.MessageActionPaymentSent{Currency: "EUR", TotalAmount: 450}
+	paid.SetInvoiceSlug("SECRET")
+	gift := &tg.MessageActionGiftCode{Days: 30, Slug: "SECRET"}
+	gift.SetBoostPeer(inForum())
+	gift.SetMessage(tg.TextWithEntities{Text: "Enjoy"})
+	holds := func(name, what string) string {
+		return room + by + `,"unknown":["` + name + `"],"message":"tgd.5491155550100.-4001.1",` +
+			facts[:len(facts)-1] + `,"service":{` + what + `,"type":"` + name + `"}}`
+	}
 	for _, tc := range []struct {
 		action tg.MessageActionClass
 		want   string
@@ -54,8 +63,15 @@ func TestEachServiceMessageIsItsLine(t *testing.T) {
 		{&tg.MessageActionGroupCall{Call: &tg.InputGroupCall{}}, room + by + `,"call":{"state":"started"},` + facts},
 		{over, room + by + `,"call":{"state":"ended","seconds":61},` + facts},
 		{&tg.MessageActionHistoryClear{}, room + `"view":{"cleared":true},` + facts},
-		{&tg.MessageActionScreenshotTaken{}, room + by + `,"unknown":["screenshotTaken"],` + facts},
-		{&tg.MessageActionTopicCreate{Title: "x"}, room + by + `,"unknown":["topicCreate"],` + facts},
+		{&tg.MessageActionScreenshotTaken{}, room + by + `,"unknown":["screenshotTaken"],"message":"tgd.5491155550100.-4001.1",` + facts},
+		{&tg.MessageActionTopicCreate{Title: "x"}, holds("topicCreate", `"title":"x"`)},
+		{&tg.MessageActionCustomAction{Message: "Paid"}, holds("customAction", `"message":"Paid"`)},
+		{&tg.MessageActionGameScore{GameID: 99}, holds("gameScore", `"score":0`)},
+		{paid, holds("paymentSent", `"currency":"EUR","total_amount":450`)},
+		{gift, holds("giftCode", `"boost_peer":"-1000000007001","days":30,"message":"Enjoy"`)},
+		{&tg.MessageActionTodoCompletions{Completed: []int{2}}, holds("todoCompletions", `"completed":[2]`)},
+		{&tg.MessageActionChangeCreator{NewCreatorID: carl.ID}, holds("changeCreator", `"new_creator":"5002"`)},
+		{&tg.MessageActionSuggestedPostSuccess{Price: &tg.StarsAmount{Amount: 5}}, holds("suggestedPostSuccess", `"price":{"amount":5,"currency":"XTR"}`)},
 		{&tg.MessageActionContactSignUp{}, ``},
 	} {
 		msg := &tg.MessageService{ID: 8, PeerID: inTeam(), Date: b.date(), Action: tc.action}
@@ -80,8 +96,8 @@ func TestAGroupThatMovesKeepsItsVerdict(t *testing.T) {
 	from := &tg.MessageService{ID: 1, PeerID: inForum(), Date: b.date(), Action: &tg.MessageActionChannelMigrateFrom{Title: "Team", ChatID: team.ID}}
 	b.hears(session, message(to), message(from), message(b.wrote(2, inForum(), bea.ID, "still here")))
 	said := b.says(session)
-	if len(said.Rooms) != 2 || said.Rooms[0].Address != teamChat || said.Rooms[0].Moved.To != forumChat ||
-		said.Rooms[1].Address != forumChat || said.Rooms[1].Moved.From != teamChat || len(said.Messages) != 1 {
+	if len(said.Rooms) != 3 || said.Rooms[0].Address != teamChat || said.Rooms[0].Moved.To != forumChat ||
+		said.Rooms[1].Address != forumChat || said.Rooms[1].Moved.From != teamChat || said.Rooms[2].Name != "Forum" || len(said.Messages) != 1 {
 		t.Errorf("said %s", jsonOf(t, said))
 	}
 	// the old id's end is no departure of the account's

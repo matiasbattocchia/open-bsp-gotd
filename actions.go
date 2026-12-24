@@ -36,13 +36,13 @@ func (r *run) take(ctx context.Context, class tg.UpdateClass) error {
 	case *tg.UpdateMessagePoll:
 		return r.tally(ctx, update)
 	case *tg.UpdateReadHistoryOutbox:
-		return r.readUpTo(ctx, peerAddress(update.Peer), update.MaxID)
+		return r.readUpTo(ctx, peerAddress(update.Peer), update.MaxID, false)
 	case *tg.UpdateReadHistoryInbox:
-		return r.readUpTo(ctx, peerAddress(update.Peer), update.MaxID)
+		return r.readUpTo(ctx, peerAddress(update.Peer), update.MaxID, true)
 	case *tg.UpdateReadChannelOutbox:
-		return r.readUpTo(ctx, channelAddress(update.ChannelID), update.MaxID)
+		return r.readUpTo(ctx, channelAddress(update.ChannelID), update.MaxID, false)
 	case *tg.UpdateReadChannelInbox:
-		return r.readUpTo(ctx, channelAddress(update.ChannelID), update.MaxID)
+		return r.readUpTo(ctx, channelAddress(update.ChannelID), update.MaxID, true)
 	case *tg.UpdateReadMessagesContents:
 		return r.played(ctx, "", update.Messages, unix(update.Date))
 	case *tg.UpdateChannelReadMessagesContents:
@@ -213,7 +213,7 @@ func (r *run) edited(ctx context.Context, update tg.UpdateClass, class tg.Messag
 	if was != nil {
 		sent = was.at
 	}
-	r.note(key, indexed{at: sent, medium: now.medium, played: now.played, choices: now.choices, words: wordsOf(now.content), said: was != nil && was.said})
+	r.note(key, indexed{at: sent, medium: now.medium, played: now.played, choices: now.choices, words: wordsOf(now.content), said: was != nil && was.said, own: r.senderOf(msg.Out, msg.FromID, msg.PeerID) == r.session.Address})
 
 	f, err := r.factsOf(ctx, chat, at)
 	if err != nil {
@@ -238,15 +238,16 @@ func (r *run) edited(ctx context.Context, update tg.UpdateClass, class tg.Messag
 		OriginalMessageID: original, ConversationAddress: chat, ConversationName: f.name, SenderAddress: sender,
 		Text: now.content.Text, Entities: now.content.Entities, Mentions: now.content.Mentions, Interactive: now.choices,
 		Timestamp: stamp(at), Muted: f.muted, Archived: f.archived,
-		ConversationMembers: f.members, ConversationAdmin: f.admin, ConversationBroadcast: f.broadcast,
+		ConversationMembers: f.members, ConversationAdmin: f.admin, ConversationBroadcast: f.broadcast, ConversationUsername: f.username,
 	}
 	line.ExternalID = editID(original, at, now.content)
 	if medium && now.content.File != nil {
 		line.File = now.content.File
-		r.edit(line, now.media...)
-		return nil
 	}
-	r.edit(line)
+	if line.File == nil {
+		now.media = nil
+	}
+	r.edit(line, now.media...)
 	return nil
 }
 
@@ -260,8 +261,7 @@ func (r *run) standing(ctx context.Context, chat string, msg *tg.Message) part {
 // editID is an edit's own id: when it was made, and a hash of what the message
 // says since, as a bot may edit twice within Telegram's second.
 func editID(original string, at time.Time, content MessageContent) string {
-	content.File = nil // whose uri is the bridge's own, new each time
-	return fmt.Sprintf("%s/edit/%d/%s", original, at.Unix(), hashOf(encoded(content)))
+	return fmt.Sprintf("%s/edit/%d/%s", original, at.Unix(), hashOf(encoded(content.withoutURIs())))
 }
 
 // deleted is messages taken away. Telegram names one of a direct chat or a basic
@@ -292,9 +292,9 @@ func (r *run) deleted(ctx context.Context, chat string, ids []int) error {
 	return nil
 }
 
-// readUpTo is a chat read up to a message, by the other side or by the account on
-// another device.
-func (r *run) readUpTo(ctx context.Context, chat string, id int) error {
+// readUpTo is a chat read up to a message, by the account on another device or by the
+// other side.
+func (r *run) readUpTo(ctx context.Context, chat string, id int, own bool) error {
 	at := r.m.now()
 	if id == 0 {
 		return nil
@@ -304,9 +304,30 @@ func (r *run) readUpTo(ctx context.Context, chat string, id int) error {
 	}
 	r.status(WebhookStatus{
 		ExternalID: r.session.messageID(chat, id), ConversationAddress: chat,
-		Status: map[string]any{"read": stamp(at)}, UpTo: true,
+		Status: map[string]any{"read": r.doneBy(chat, own, at)}, UpTo: true, By: r.reader(chat, own),
 	})
 	return nil
+}
+
+// reader is who read or heard something in a chat: the account, or the other side. ""
+// for a group's member, whom Telegram does not name.
+func (r *run) reader(chat string, own bool) string {
+	switch {
+	case own, chat == r.session.ownChat():
+		return r.session.Address
+	case positive(chat):
+		return chat
+	}
+	return ""
+}
+
+// doneBy is when it was, by who did it in a group, as open-bsp-whatsmeow says a
+// group's: a consumer adds each reader to those before.
+func (r *run) doneBy(chat string, own bool, at time.Time) any {
+	if who := r.reader(chat, own); who != "" && !positive(chat) {
+		return map[string]string{who: stamp(at)}
+	}
+	return stamp(at)
 }
 
 // played is voice notes heard and round videos watched. Telegram says the same of
@@ -340,7 +361,8 @@ func (r *run) played(ctx context.Context, chat string, ids []int, at time.Time) 
 			continue
 		}
 		r.status(WebhookStatus{
-			ExternalID: r.session.messageID(in, id), ConversationAddress: in, Status: map[string]any{"played": stamp(at)},
+			ExternalID: r.session.messageID(in, id), ConversationAddress: in,
+			Status: map[string]any{"played": r.doneBy(in, !message.own, at)}, By: r.reader(in, !message.own),
 		})
 	}
 	return nil
@@ -368,72 +390,6 @@ func (r *run) writing(ctx context.Context, update tg.UpdateClass, chat, who stri
 	}
 	line.Timestamp = stamp(r.m.now())
 	r.typing(line)
-	return nil
-}
-
-// tally is a poll's count as it now stands.
-func (r *run) tally(ctx context.Context, update *tg.UpdateMessagePoll) error {
-	at := messageKey{peerAddress(update.Peer), update.MsgID}
-	if at.chat == "" || at.id == 0 {
-		found, ok, err := r.holding(ctx, pollMedium(update.PollID))
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return r.drop(update, "a poll of a message the bridge does not remember")
-		}
-		at = found
-	}
-	now := r.m.now()
-	if ok, err := r.admits(ctx, lineTraffic, at.chat, now, 0); !ok || err != nil {
-		return err
-	}
-	poll, asked := update.GetPoll()
-	results := update.Results
-	if !asked || results.Min { // the words, or the account's own answer, are left out: the message has them
-		msg, err := r.messageAt(ctx, at)
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			r.m.log.Warn("a poll is not read whole", "session", r.session.key(), "chat", at.chat, "error", err)
-		} else if msg, ok := msg.(*tg.Message); ok {
-			if media, ok := msg.Media.(*tg.MessageMediaPoll); ok {
-				poll, results, asked = media.Poll, media.Results, true
-			}
-		}
-	}
-	if !asked {
-		return r.drop(update, "a tally of a poll that cannot be read")
-	}
-	if len(results.Results) == 0 {
-		return r.drop(update, "nobody's count is shown")
-	}
-	words := make(map[string]string)
-	for _, class := range poll.Answers {
-		if answer, ok := class.(*tg.PollAnswer); ok {
-			words[string(answer.Option)] = answer.Text.Text
-		}
-	}
-	vote := PollVoteData{Question: poll.Question.Text, Selected: []string{}}
-	for _, one := range results.Results {
-		vote.Results = append(vote.Results, PollResult{Option: words[string(one.Option)], Votes: one.Voters})
-		if one.Chosen {
-			vote.Selected = append(vote.Selected, words[string(one.Option)])
-		}
-	}
-	f, err := r.factsOf(ctx, at.chat, now)
-	if err != nil {
-		return err
-	}
-	content := dataPart("poll_vote", vote)
-	content.ReMessageID = r.session.messageID(at.chat, at.id)
-	line := WebhookMessage{
-		ExternalID: content.ReMessageID + "/tally/" + hashOf(content.Data), ConversationAddress: at.chat,
-		Content: content, Timestamp: stamp(now),
-	}
-	f.on(&line)
-	r.message(line)
 	return nil
 }
 

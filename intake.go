@@ -59,6 +59,7 @@ type run struct {
 	// after this run (index.go, reactions.go, chatstate.go).
 	index     map[messageKey]*indexed
 	reactions map[messageKey]reactionSet
+	votes     map[messageKey]reactionSet // polls.go
 	states    map[string]*chatState
 	met       map[string]metPerson // profiles.go
 
@@ -77,6 +78,7 @@ type outItem struct {
 	put   func(*WebhookBatch)
 	media []StreamMedium
 	word  *SessionEvent
+	names string // the group whose name the line is there to say (nameGroup)
 }
 
 func (m *Manager) newRun(session *Session, users []tg.UserClass, chats []tg.ChatClass) *run {
@@ -116,6 +118,7 @@ func (r *run) join(done *run) {
 	r.then = append(r.then, done.then...)
 	merge(&r.index, done.index)
 	merge(&r.reactions, done.reactions)
+	merge(&r.votes, done.votes)
 	merge(&r.states, done.states)
 	merge(&r.met, done.met)
 }
@@ -215,7 +218,12 @@ func (r *run) remember(ctx context.Context, tx *sql.Tx) error {
 		}
 	}
 	for at, set := range r.reactions {
-		if err := writeReactions(ctx, tx, key, at, set, r.m.now(), !r.history); err != nil {
+		if err := writeSet(ctx, tx, tableReactions, key, at, set, r.m.now(), !r.history); err != nil {
+			return err
+		}
+	}
+	for at, set := range r.votes {
+		if err := writeSet(ctx, tx, tableVotes, key, at, set, r.m.now(), !r.history); err != nil {
 			return err
 		}
 	}
@@ -234,7 +242,7 @@ func (r *run) remember(ctx context.Context, tx *sql.Tx) error {
 
 // empty answers whether the run has nothing to write.
 func (r *run) empty() bool {
-	return len(r.items) == 0 && len(r.writes) == 0 && len(r.index) == 0 && len(r.reactions) == 0 && len(r.states) == 0
+	return len(r.items) == 0 && len(r.writes) == 0 && len(r.index) == 0 && len(r.reactions) == 0 && len(r.votes) == 0 && len(r.states) == 0
 }
 
 // write writes the run, all of it at once, and then lets the session know what it

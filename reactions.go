@@ -121,17 +121,25 @@ func (r *run) reactionsChanged(ctx context.Context, chat string, id int, set tg.
 			}
 		}
 	}
+	// Taken back before added: a consumer that keeps one reaction a person has reads
+	// one emoji changed for another as that, and not as the person left with none.
+	for _, who := range sortedKeys(was) {
+		since := 0 // when they put another in its place, if they did
+		for _, emoji := range is[who] {
+			if !slices.Contains(was[who], emoji) {
+				since = max(since, when[who+" "+emoji])
+			}
+		}
+		for _, emoji := range was[who] {
+			if !slices.Contains(is[who], emoji) {
+				r.message(r.reactionLine(ctx, at, f, reacted{who, emoji, since}, "removed"))
+			}
+		}
+	}
 	for _, who := range sortedKeys(is) {
 		for _, emoji := range is[who] {
 			if !slices.Contains(was[who], emoji) {
 				r.message(r.reactionLine(ctx, at, f, reacted{who, emoji, when[who+" "+emoji]}, "added"))
-			}
-		}
-	}
-	for _, who := range sortedKeys(was) {
-		for _, emoji := range was[who] {
-			if !slices.Contains(is[who], emoji) {
-				r.message(r.reactionLine(ctx, at, f, reacted{who, emoji, 0}, "removed"))
 			}
 		}
 	}
@@ -233,31 +241,43 @@ func (r *run) readReactors(ctx context.Context, at messageKey) (named []reacted,
 
 // reactionsOn is who had what on a message as of this run.
 func (r *run) reactionsOn(ctx context.Context, at messageKey) (reactionSet, error) {
+	return r.setOn(ctx, tableReactions, at, func(up *run) map[messageKey]reactionSet { return up.reactions })
+}
+
+// The tables a set each is kept in: the reactions on a message, and the votes on a
+// poll (polls.go).
+const (
+	tableReactions = "bridge_reactions"
+	tableVotes     = "bridge_poll_votes"
+)
+
+// setOn is the set a message has in table as of this run, which holds those it changed
+// in of.
+func (r *run) setOn(ctx context.Context, table string, at messageKey, of func(*run) map[messageKey]reactionSet) (reactionSet, error) {
 	for up := r; up != nil; up = up.parent {
-		if set, ok := up.reactions[at]; ok {
+		if set, ok := of(up)[at]; ok {
 			return set, nil
 		}
 	}
 	var raw string
 	err := r.m.store.DB.QueryRowContext(ctx, `
-		select who from bridge_reactions where session = $1 and chat = $2 and id = $3`,
+		select who from `+table+` where session = $1 and chat = $2 and id = $3`,
 		r.session.key().String(), at.chat, at.id).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read a message's reactions: %w", err)
+		return nil, fmt.Errorf("read %s: %w", table, err)
 	}
 	var set reactionSet
 	return set, json.Unmarshal([]byte(raw), &set)
 }
 
-// writeReactions keeps who has what on a message, over what was, or only when
-// nothing was.
-func writeReactions(ctx context.Context, tx *sql.Tx, session string, at messageKey, set reactionSet, now time.Time, over bool) error {
+// writeSet keeps a message's set in table, over what was, or only when nothing was.
+func writeSet(ctx context.Context, tx *sql.Tx, table, session string, at messageKey, set reactionSet, now time.Time, over bool) error {
 	if len(set) == 0 {
 		_, err := tx.ExecContext(ctx, `
-			delete from bridge_reactions where session = $1 and chat = $2 and id = $3`, session, at.chat, at.id)
+			delete from `+table+` where session = $1 and chat = $2 and id = $3`, session, at.chat, at.id)
 		return err
 	}
 	raw, err := json.Marshal(set)
@@ -265,7 +285,7 @@ func writeReactions(ctx context.Context, tx *sql.Tx, session string, at messageK
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `
-		insert into bridge_reactions (session, chat, id, who, at) values ($1, $2, $3, $4, $5)
+		insert into `+table+` (session, chat, id, who, at) values ($1, $2, $3, $4, $5)
 		on conflict (session, chat, id) do update set who = excluded.who, at = excluded.at where $6`,
 		session, at.chat, at.id, string(raw), millis(now), over)
 	return err

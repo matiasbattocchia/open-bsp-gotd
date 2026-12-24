@@ -350,7 +350,7 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 // sessionTables are the tables whose rows end with their session, beside its row,
 // its keys and its rule, which ends by a call of its own.
 var sessionTables = []string{"bridge_chats", "bridge_sync", "bridge_sync_chats", "bridge_readbacks", "bridge_peers",
-	"bridge_chat_state", "bridge_messages", "bridge_reactions", "bridge_profiles", "bridge_history_requests",
+	"bridge_chat_state", "bridge_messages", "bridge_reactions", "bridge_poll_votes", "bridge_profiles", "bridge_history_requests",
 	"bridge_dispatches"}
 
 // createTables makes the bridge's tables, the same on both engines but for how
@@ -507,12 +507,14 @@ func (s *Store) createTables(ctx context.Context) error {
 			access_hash bigint not null default 0,
 			name        text not null default '',
 			username    text not null default '',
+			phone       text not null default '',
 			saved       boolean not null default false,
 			glimpse     boolean not null default false,
 			via_chat    text not null default '',
 			via_message integer not null default 0,
 			primary key (session, peer)
 		)`,
+		`create index if not exists bridge_peers_handle on bridge_peers (session, lower(username))`,
 		// What each session knows of a chat beside its messages (chatstate.go), as
 		// JSON.
 		`create table if not exists bridge_chat_state (
@@ -532,6 +534,7 @@ func (s *Store) createTables(ctx context.Context) error {
 			at      bigint not null,
 			medium  text not null default '',
 			played  boolean not null default false,
+			own     boolean not null default false,
 			choices text not null default '',
 			words   text not null default '',
 			said    boolean not null,
@@ -550,6 +553,16 @@ func (s *Store) createTables(ctx context.Context) error {
 			primary key (session, chat, id)
 		)`,
 		`create index if not exists bridge_reactions_at on bridge_reactions (at)`,
+		// Who voted for what on a poll whose voters are named (polls.go), as JSON.
+		`create table if not exists bridge_poll_votes (
+			session text not null,
+			chat    text not null,
+			id      integer not null,
+			who     text not null,
+			at      bigint not null,
+			primary key (session, chat, id)
+		)`,
+		`create index if not exists bridge_poll_votes_at on bridge_poll_votes (at)`,
 		// Whose profile each session read, when, the picture they had, and the uri it was
 		// said with (profiles.go).
 		`create table if not exists bridge_profiles (

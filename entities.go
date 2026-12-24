@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -72,9 +74,9 @@ func (r *run) entity(class tg.MessageEntityClass) (TextEntity, bool) {
 	return entity, true
 }
 
-// mentions are the people a text names, by its entities: by address, or by the
-// @handle it spells.
-func mentions(text string, entities []TextEntity) []Mention {
+// mentions are the people a text names, by its entities: by address, which is that of
+// an @handle too when the bridge has met who goes by it.
+func (r *run) mentions(ctx context.Context, text string, entities []TextEntity) []Mention {
 	var named []Mention
 	var units []uint16
 	for _, entity := range entities {
@@ -92,7 +94,32 @@ func mentions(text string, entities []TextEntity) []Mention {
 			named = append(named, Mention{Address: entity.Address, Name: said})
 			continue
 		}
-		named = append(named, Mention{Name: said, Username: strings.TrimPrefix(said, "@")})
+		handle := strings.TrimPrefix(said, "@")
+		address, err := r.goesBy(ctx, handle)
+		if err != nil {
+			r.m.log.Warn("a mention is not placed", "session", r.session.key(), "error", err)
+		}
+		named = append(named, Mention{Address: address, Name: said, Username: handle})
 	}
 	return named
+}
+
+// goesBy is the address of who goes by an @handle, "" for one the bridge never met.
+func (r *run) goesBy(ctx context.Context, handle string) (string, error) {
+	if self := r.session.self.Load(); self != nil && goesBy(handle, self.Username, self.Usernames) {
+		return r.session.Address, nil
+	}
+	for id, user := range r.users {
+		if goesBy(handle, user.Username, user.Usernames) {
+			return r.person(id), nil
+		}
+	}
+	return r.session.peers.goingBy(ctx, handle)
+}
+
+// goesBy answers whether an @handle is one of somebody's, whom Telegram lets have
+// several, in whatever case it is spelled.
+func goesBy(handle, username string, listed []tg.Username) bool {
+	return handle != "" && (strings.EqualFold(handle, username) ||
+		slices.ContainsFunc(listed, func(one tg.Username) bool { return one.Active && strings.EqualFold(handle, one.Username) }))
 }

@@ -339,7 +339,7 @@ func TestAMessageKeepsWhatIsAroundItsWords(t *testing.T) {
 	for i, want := range []string{
 		`{"version":"1","type":"data","kind":"interactive","text":"🙂 Ann @bea bold","data":{"form":"inline_keyboard","options":[{"id":"yes","title":"Yes","row":0},{"id":"hex:ff00","title":"No","row":0}],"links":[{"title":"Site","url":"https://example.com","row":1},{"title":"Pay","action":"buy","row":1}]},` +
 			`"entities":[{"type":"mention","offset":3,"length":3,"address":"5491155550100"},{"type":"mention","offset":7,"length":4},{"type":"bold","offset":12,"length":4}],"re_message_id":"tgd.5491155550100.-4001.2","quote":{"text":"part","offset":6},` +
-			`"forwarded":true,"forwarded_from":{"name":"Somebody","date":"` + stamp(b.now()) + `"},"via_bot":"5003","mentions":[{"address":"5491155550100","name":"Ann"},{"name":"@bea","username":"bea"}]}`,
+			`"forwarded":true,"forwarded_from":{"name":"Somebody","date":"` + stamp(b.now()) + `"},"via_bot":"5003","mentions":[{"address":"5491155550100","name":"Ann"},{"address":"5001","name":"@bea","username":"bea"}]}`,
 		`{"version":"1","type":"data","kind":"interactive","text":"Pick","data":{"form":"reply_keyboard","options":[{"id":"Tea","title":"Tea","row":0}],"links":[{"title":"Call me","action":"requestPhone","row":0}]}}`,
 		`{"version":"1","type":"text","kind":"text","text":"in a topic"}`,
 	} {
@@ -517,6 +517,14 @@ func TestReactionsSayWhatMoved(t *testing.T) {
 		t.Errorf("one person's taken back said %q", got)
 	}
 
+	// one changed for another: a consumer that keeps one each has the new one last
+	b.hears(session, reacts(5, 1, thumb(testUser, "🎉", at+30)))
+	if got := says(); got != "5491155550100 removed 👍 -4001.5; 5491155550100 added 🎉 -4001.5" {
+		t.Errorf("a reaction changed for another said %q", got)
+	}
+	b.hears(session, reacts(5, 1, thumb(testUser, "👍", at)))
+	b.says(session)
+
 	// many reacted, and the list is refused
 	many := reacts(5, 40, thumb(carl.ID, "👍", at))
 	many.Reactions.CanSeeList = true
@@ -558,6 +566,7 @@ func TestWhatIsDoneInAChat(t *testing.T) {
 	counted.Results.SetResults([]tg.PollAnswerVoters{{Option: []byte{0}, Voters: 3}, {Option: []byte{1}, Voters: 1, Chosen: true}})
 	b.hears(session,
 		&tg.UpdateReadHistoryOutbox{Peer: withBea(), MaxID: 9}, &tg.UpdateReadChannelInbox{ChannelID: forum.ID, MaxID: 4},
+		&tg.UpdateReadChannelOutbox{ChannelID: forum.ID, MaxID: 5},
 		&tg.UpdateReadMessagesContents{Messages: []int{5, 6, 1000}}, counted,
 		&tg.UpdateUserTyping{UserID: bea.ID, Action: &tg.SendMessageTypingAction{}},
 		&tg.UpdateChatUserTyping{ChatID: team.ID, FromID: withBea(), Action: &tg.SendMessageRecordAudioAction{}},
@@ -566,13 +575,14 @@ func TestWhatIsDoneInAChat(t *testing.T) {
 	)
 	said := b.says(session)
 	got := strings.ReplaceAll(jsonOf(t, []any{said.Statuses, said.Typing, said.Messages[0].Content}), stamp(b.now()), "T")
-	want := `[[{"external_id":"tgd.5491155550100.5001.9","conversation_address":"5001","status":{"read":"T"},"up_to":true},` +
-		`{"external_id":"tgd.5491155550100.-1000000007001.4","conversation_address":"-1000000007001","status":{"read":"T"},"up_to":true},` +
-		`{"external_id":"tgd.5491155550100.-4001.5","conversation_address":"-4001","status":{"played":"T"}}],` +
+	want := `[[{"external_id":"tgd.5491155550100.5001.9","conversation_address":"5001","status":{"read":"T"},"up_to":true,"by":"5001"},` +
+		`{"external_id":"tgd.5491155550100.-1000000007001.4","conversation_address":"-1000000007001","status":{"read":{"5491155550100":"T"}},"up_to":true,"by":"5491155550100"},` +
+		`{"external_id":"tgd.5491155550100.-1000000007001.5","conversation_address":"-1000000007001","status":{"read":"T"},"up_to":true},` +
+		`{"external_id":"tgd.5491155550100.-4001.5","conversation_address":"-4001","status":{"played":{"5491155550100":"T"}},"by":"5491155550100"}],` +
 		`[{"conversation_address":"5001","sender_address":"5001","state":"composing","timestamp":"T"},` +
 		`{"conversation_address":"-4001","sender_address":"5001","state":"composing","media":"audio","timestamp":"T"},` +
 		`{"conversation_address":"-1000000007001","sender_address":"5001","state":"paused","timestamp":"T"}],` +
-		`{"version":"1","type":"data","kind":"poll_vote","data":{"question":"When?","selected":["Tue"],"results":[{"option":"Mon","votes":3},{"option":"Tue","votes":1}]},"re_message_id":"tgd.5491155550100.-4001.7"}]`
+		`{"version":"1","type":"data","kind":"poll_vote","data":{"question":"When?","selected":["Tue"],"results":[{"option":"Mon","votes":3,"voters":[]},{"option":"Tue","votes":1,"voters":["5491155550100"]}]},"re_message_id":"tgd.5491155550100.-4001.7"}]`
 	if got != want {
 		t.Errorf("said\n%s\nnot\n%s", got, want)
 	}

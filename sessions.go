@@ -62,6 +62,9 @@ type Session struct {
 	// Held while something of the session is converted and written, so that no two
 	// runs move what is known of one chat at once.
 	taking sync.Mutex
+	// The groups whose name was said since the bridge started (messages.go).
+	namedMu sync.Mutex
+	named   map[string]bool
 	// What is known of its chats (chatstate.go), and whom it met (profiles.go).
 	states chatStates
 	people profileQueue
@@ -129,6 +132,23 @@ func (s *Session) sameConsumer(o *Session) bool {
 // word is a lifecycle word about the session.
 func (s *Session) word(event string, extra map[string]any) SessionEvent {
 	return keyWord(s.key().String(), s.AgentID, event, extra)
+}
+
+// groupNamed answers whether the group's name was said since the bridge started, and
+// nameGroup notes that it was.
+func (s *Session) groupNamed(chat string) bool {
+	s.namedMu.Lock()
+	defer s.namedMu.Unlock()
+	return s.named[chat]
+}
+
+func (s *Session) nameGroup(chat string) {
+	s.namedMu.Lock()
+	defer s.namedMu.Unlock()
+	if s.named == nil {
+		s.named = make(map[string]bool)
+	}
+	s.named[chat] = true
 }
 
 // ownChat is the address of the account's own chat, "" while its user id is not

@@ -117,6 +117,9 @@ type WebhookRoom struct {
 	Members      int           `json:"members,omitempty"`
 	Admin        bool          `json:"admin,omitempty"`
 	Broadcast    bool          `json:"broadcast,omitempty"`
+	Username     string        `json:"username,omitempty"`
+	// What a service message named in Unknown holds, by Telegram's own words for it.
+	Service map[string]any `json:"service,omitempty"`
 }
 
 // groupMember is a person as a room line or a roster names them.
@@ -178,8 +181,12 @@ type WebhookMessage struct {
 	// Who the addresses are, denormalized onto every message: SenderName is what
 	// this account calls the author, ConversationName the chat's title or a
 	// direct chat's peer's name.
-	SenderName       string `json:"sender_name,omitempty"`
-	SenderUsername   string `json:"sender_username,omitempty"`
+	SenderName     string `json:"sender_name,omitempty"`
+	SenderUsername string `json:"sender_username,omitempty"`
+	// The author's phone, when Telegram shows it to this account, as digits with no +,
+	// and whether they are a bot.
+	SenderPhone      string `json:"sender_phone,omitempty"`
+	SenderBot        bool   `json:"sender_bot,omitempty"`
 	ConversationName string `json:"conversation_name,omitempty"`
 	// SenderName is the account's own word for the author: they are in its
 	// address book, and Telegram names them as the account saved them.
@@ -190,10 +197,15 @@ type WebhookMessage struct {
 	// What a message says of its chat when it arrived: how many members it has,
 	// whether the account is its creator or an admin there, and whether it is a
 	// broadcast channel, the fact a rule's watch_only.broadcast judges.
-	ConversationMembers   int            `json:"conversation_members,omitempty"`
-	ConversationAdmin     bool           `json:"conversation_admin,omitempty"`
-	ConversationBroadcast bool           `json:"conversation_broadcast,omitempty"`
-	Content               MessageContent `json:"content"`
+	ConversationMembers   int  `json:"conversation_members,omitempty"`
+	ConversationAdmin     bool `json:"conversation_admin,omitempty"`
+	ConversationBroadcast bool `json:"conversation_broadcast,omitempty"`
+	// The chat's public @handle, which anybody opens it by; empty for a private one.
+	ConversationUsername string         `json:"conversation_username,omitempty"`
+	Content              MessageContent `json:"content"`
+	// When it was last edited, on a message of the past: live, an edit is a line of
+	// its own.
+	EditedAt string `json:"edited_at,omitempty"`
 	// Omitted for live messages; explicit for history and for the account's own,
 	// so that a consumer's automation leaves them alone.
 	Status    map[string]any `json:"status,omitempty"`
@@ -230,6 +242,10 @@ type WebhookStatus struct {
 	// The status speaks for every earlier message of its kind in its chat as
 	// well: Telegram says how far a chat is read, not which message.
 	UpTo bool `json:"up_to,omitempty"`
+	// Who read or played it: the account itself, on another of its devices, or the
+	// other side of a direct chat. Empty when a group's member did, whom Telegram does
+	// not name.
+	By string `json:"by,omitempty"`
 }
 
 // WebhookContact is a person's line on the contacts feed: their name and
@@ -260,6 +276,7 @@ type WebhookEdit struct {
 	ConversationMembers   int              `json:"conversation_members,omitempty"`
 	ConversationAdmin     bool             `json:"conversation_admin,omitempty"`
 	ConversationBroadcast bool             `json:"conversation_broadcast,omitempty"`
+	ConversationUsername  string           `json:"conversation_username,omitempty"`
 }
 
 // WebhookRevoke is a message deleted. ConversationAddress is null when Telegram
@@ -298,6 +315,16 @@ type MessageContent struct {
 	ViaBot        string           `json:"via_bot,omitempty"`
 	Mentions      []Mention        `json:"mentions,omitempty"`
 	Interactive   *InteractiveData `json:"interactive,omitempty"`
+}
+
+// withoutURIs is the content with no file's address, which is the bridge's own and new
+// each time it reads the same message.
+func (c MessageContent) withoutURIs() MessageContent {
+	if c.File != nil {
+		file := *c.File
+		file.URI, c.File = "", &file
+	}
+	return c
 }
 
 // TextEntity is one stretch of a text's formatting, offsets and lengths in
@@ -351,28 +378,40 @@ type LocationData struct {
 
 // PollData is a poll as its author wrote it (DataPart kind "poll").
 // SelectableCount is how many options one voter may pick, 0 meaning any number
-// of them.
+// of them. Public is one that names its voters, Closed one that takes no more votes.
 type PollData struct {
 	Question        string   `json:"question"`
 	Options         []string `json:"options"`
 	SelectableCount uint32   `json:"selectable_count"`
 	Quiz            bool     `json:"quiz,omitempty"`
+	Public          bool     `json:"public,omitempty"`
+	Closed          bool     `json:"closed,omitempty"`
 }
 
-// PollVoteData is a poll's tally as it now stands (DataPart kind "poll_vote",
-// its re_message_id the poll). Telegram counts votes without saying whose, so
-// Results names no voters and Selected is the account's own answer, empty when
-// it gave none.
+// PollVoteData is one voter's choice on a poll (DataPart kind "poll_vote", its
+// re_message_id the poll). It replaces that voter's earlier choice; Selected empty is
+// the vote withdrawn. Results is the poll as it stands with this vote counted.
 type PollVoteData struct {
 	Question string       `json:"question"`
 	Selected []string     `json:"selected"`
 	Results  []PollResult `json:"results,omitempty"`
 }
 
-// PollResult is one option's tally.
+// PollTallyData is what a poll that names nobody says of its votes: how many each
+// option has (DataPart kind "poll_tally", its re_message_id the poll). It is nobody's
+// vote, so it has no sender and no selection.
+type PollTallyData struct {
+	Question string       `json:"question"`
+	Results  []PollResult `json:"results"`
+	Closed   bool         `json:"closed,omitempty"`
+}
+
+// PollResult is one option's tally: how many picked it, and who, by address, of those
+// Telegram names. Voters is shorter than Votes says when it does not name them all.
 type PollResult struct {
-	Option string `json:"option"`
-	Votes  int    `json:"votes"`
+	Option string   `json:"option"`
+	Votes  int      `json:"votes"`
+	Voters []string `json:"voters"`
 }
 
 // DiceData is a dice thrown (DataPart kind "dice"): Telegram's animated emoji

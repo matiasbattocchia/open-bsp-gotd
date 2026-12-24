@@ -496,15 +496,36 @@ own store.
 A batch's body is what a push session would post; a word's is the session
 event. Both are the same on either platform. Their content parts are OpenBSP's,
 which `CONTRACT.md` lists row by row: `text`, `file`, `media_placeholder`, and
-data parts (`reaction`'s emoji in `text`, `location`, `contacts`, `poll`,
-`poll_vote`, `interactive`, `unsupported`, …). What the bridge cannot read is sent as
+data parts (`reaction`, `location`, `contacts`, `poll`, `poll_vote`,
+`poll_tally`, `interactive`, `unsupported`, …). What the bridge cannot read is sent as
 `unsupported` (content) or `unknown` (a room line), never dropped unnamed.
 
-A status (`statuses`) with `up_to: true` speaks for every earlier message of
-its kind in its chat as well: on a platform that says how far a chat is read
-rather than which message (Telegram), the read reaches the newest message it
-names and everything before it, the account's own messages for a read by the
-other side, the other side's for a read by the account.
+| Part | |
+|---|---|
+| `file` | `voice`, `round` and `animation` on its `file` tell a voice note, a round video and a GIF from a sound and a video, where the platform does |
+| `reaction` | `data: {action, name, unicode}`, `re_message_id` what is reacted to. `added` is a person's reaction, `removed` one they have no more. A reaction swapped for another is one `added` where a person holds one (WhatsApp), and the `removed`, then the `added`, where they may hold several (Telegram) |
+| `poll` | `data: {question, options, selectable_count}`, 0 for as many as one likes. `public: true` says it names its voters, `quiz` that one option is right, `closed` that it takes no more votes |
+| `poll_vote` | One voter's choice, its sender the voter: `data: {question, selected, results}`. It replaces that voter's earlier one, and `selected: []` is the vote withdrawn. `results` is `[{option, votes, voters}]`, the poll as it stands, `voters` those the platform names |
+| `poll_tally` | What a poll says when its count moved and the platform does not say whose vote it was (Telegram's anonymous polls): `data: {question, results, closed}`, and no sender. It is a count and nobody's vote |
+
+**A status** (`statuses`) says a message was sent, delivered, read or played. In a
+direct chat each is a time (`{"read": "…"}`); in a group, the time of each reader by
+address (`{"read": {"5491166660200": "…"}}`), or the time alone where the platform
+does not say whose it was. `by` is who read or played it: the account itself, on
+another of its devices, or the other side of a direct chat.
+
+With `up_to: true` it speaks for every earlier message of its kind in its chat as
+well, on a platform that says how far a chat is read rather than which message
+(Telegram): a read by the other side reaches the account's messages up to the one it
+names, a read by the account the other side's. A consumer that does not know `up_to`
+marks that one message, and leaves unread what was read before it.
+
+**A room line** (`rooms`) is a change to the chat, and the chat's name when a group
+is first heard of: a line with its `name` and no change comes before its first
+message since the bridge started. A change the contract has no field for is
+`unknown: ["<the platform's name for it>"]`; where the platform says more, `service`
+holds it, `{type, …}` in the platform's own words, and `message` the message it
+speaks of.
 
 A message is sent whole. What it answers, quotes, forwards or offers rides as
 fields of its content:
@@ -515,7 +536,7 @@ fields of its content:
 | `quote: {text, entities, offset}` | The part of that message it quotes, where the platform has quotes (Telegram) |
 | `forwarded`, `forwarded_from: {address, name, date}` | It was forwarded; where from, when the platform says (Telegram) |
 | `via_bot` | The bot it came through (Telegram) |
-| `mentions: [{address, name}]` | The people its text names |
+| `mentions: [{address, name, username}]` | The people its text names: `address` when the bridge knows whose the `username` is. Answering the account's message is no mention of it |
 | `interactive` | The choices a bot put under a message that is not a text ([A bot's buttons](#a-bots-buttons)) |
 
 #### A bot's buttons
@@ -591,7 +612,10 @@ The facts each line carries, so a consumer can judge a line without a read:
 | `conversation_admin` | the same | yes | yes |
 | `conversation_broadcast` | the same | a channel | a channel |
 | `conversation_community` | the same | the community a group belongs to | none |
+| `conversation_username` (`username` on a room line) | the same | none | a group's or a channel's public handle, by which anybody opens it |
 | `sender_username` | messages | none | yes |
+| `sender_phone` | messages | none: `sender_address` is it | when Telegram shows it to the account, digits |
+| `sender_bot` | messages | none | the sender is a bot |
 | `sender_picture: {id, visibility}` | messages | none | `visibility: {personal, min, contact, mutual}` |
 
 The account itself is named by its own number wherever an item names people
@@ -604,11 +628,12 @@ messages per account (Telegram's direct chats and basic groups). A consumer that
 merges several accounts' items keeps these per account.
 
 An edit carries the message as it now stands: its `text`, `entities` and
-`mentions`, `file` when the medium changed, and `interactive` when it offers
-choices.
+`mentions`, `file` when the medium changed, `interactive` when it offers
+choices, and `rich` when it is a document. A message read from history, already
+edited, says when in `edited_at`, where the platform does.
 
-An item never carries a platform secret: no access hashes, file references,
-thumbnails or contacts' phone numbers that the chat did not show.
+An item never carries a platform secret: no access hashes, file references or
+thumbnails, and no phone number the platform does not show the account.
 
 ### Gaps
 

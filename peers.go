@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -37,8 +38,9 @@ const (
 type peer struct {
 	kind string
 	hash int64
-	// A person's or a chat's name, and its @handle without the @.
-	name, username string
+	// A person's or a chat's name, its @handle without the @, and a person's phone when
+	// Telegram shows it to the account.
+	name, username, phone string
 	// The person is in the account's contacts.
 	saved bool
 	// Telegram gave only a glimpse of them, whose hash addresses nobody (`min`):
@@ -86,9 +88,9 @@ func (s *peerStore) get(ctx context.Context, address string) (p peer, found bool
 		return p, true, nil
 	}
 	err = s.m.store.DB.QueryRowContext(ctx, `
-		select kind, access_hash, name, username, saved, glimpse, via_chat, via_message
+		select kind, access_hash, name, username, phone, saved, glimpse, via_chat, via_message
 		from bridge_peers where session = $1 and peer = $2`, s.session, address).
-		Scan(&p.kind, &p.hash, &p.name, &p.username, &p.saved, &p.glimpse, &p.viaChat, &p.viaMessage)
+		Scan(&p.kind, &p.hash, &p.name, &p.username, &p.phone, &p.saved, &p.glimpse, &p.viaChat, &p.viaMessage)
 	if errors.Is(err, sql.ErrNoRows) {
 		return peer{}, false, nil
 	}
@@ -131,12 +133,13 @@ func (s *peerStore) put(ctx context.Context, address string, next peer) error {
 		return nil
 	}
 	if _, err := s.m.store.DB.ExecContext(ctx, `
-		insert into bridge_peers (session, peer, kind, access_hash, name, username, saved, glimpse, via_chat, via_message)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		insert into bridge_peers (session, peer, kind, access_hash, name, username, saved, glimpse, via_chat, via_message, phone)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		on conflict (session, peer) do update set
 			kind = excluded.kind, access_hash = excluded.access_hash, name = excluded.name, username = excluded.username,
-			saved = excluded.saved, glimpse = excluded.glimpse, via_chat = excluded.via_chat, via_message = excluded.via_message`,
-		s.session, address, next.kind, next.hash, next.name, next.username, next.saved, next.glimpse, next.viaChat, next.viaMessage); err != nil {
+			saved = excluded.saved, glimpse = excluded.glimpse, via_chat = excluded.via_chat, via_message = excluded.via_message,
+			phone = excluded.phone`,
+		s.session, address, next.kind, next.hash, next.name, next.username, next.saved, next.glimpse, next.viaChat, next.viaMessage, next.phone); err != nil {
 		return fmt.Errorf("keep peer %s: %w", address, err)
 	}
 	s.cache(address, next)
@@ -182,7 +185,7 @@ func (m *Manager) meetAll(ctx context.Context, session *Session, users []tg.User
 func personPeer(user *tg.User) peer {
 	p := peer{
 		kind: peerPerson, hash: user.AccessHash, name: personName(user), username: handleOf(user.Username, user.Usernames),
-		saved: user.Contact, glimpse: user.Min,
+		phone: clean(user.Phone), saved: user.Contact, glimpse: user.Min,
 	}
 	if user.Bot {
 		p.kind = peerBot
@@ -229,6 +232,32 @@ func handleOf(username string, listed []tg.Username) string {
 		}
 	}
 	return ""
+}
+
+// goingBy is the address of who goes by an @handle, "" for nobody the session met, and
+// when several did: one of them does no more, and which is not known.
+func (s *peerStore) goingBy(ctx context.Context, handle string) (string, error) {
+	rows, err := s.m.store.DB.QueryContext(ctx, `
+		select peer from bridge_peers where session = $1 and lower(username) = $2 limit 2`, s.session, strings.ToLower(handle))
+	if err != nil {
+		return "", fmt.Errorf("find @%s: %w", handle, err)
+	}
+	defer rows.Close()
+	var found []string
+	for rows.Next() {
+		var address string
+		if err := rows.Scan(&address); err != nil {
+			return "", err
+		}
+		found = append(found, address)
+	}
+	if len(found) != 1 {
+		return "", rows.Err()
+	}
+	if id, _ := strconv.ParseInt(found[0], 10, 64); id == s.self() {
+		return "", rows.Err() // the account's own is read off the account
+	}
+	return found[0], rows.Err()
 }
 
 // seenIn notes a message somebody was seen in, for one the session holds only a

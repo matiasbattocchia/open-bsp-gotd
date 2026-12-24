@@ -37,6 +37,8 @@ type indexed struct {
 	medium string
 	// It is a voice note or a round video, which its hearing answers with played.
 	played bool
+	// The account wrote it: whoever hears it is the other side.
+	own bool
 	// What it offers, nil when it offers nothing.
 	choices *InteractiveData
 	// A hash of its words (wordsOf), which says that they changed and nothing of them.
@@ -97,7 +99,7 @@ func (r *run) note(at messageKey, message indexed) {
 
 func (s *Store) indexed(ctx context.Context, session string, at messageKey) (*indexed, error) {
 	return scanIndexed(s.DB.QueryRowContext(ctx, `
-		select at, medium, played, choices, words, said from bridge_messages where session = $1 and chat = $2 and id = $3`,
+		select at, medium, played, own, choices, words, said from bridge_messages where session = $1 and chat = $2 and id = $3`,
 		session, at.chat, at.id))
 }
 
@@ -107,7 +109,7 @@ func scanIndexed(row *sql.Row) (*indexed, error) {
 		at      int64
 		choices string
 	)
-	err := row.Scan(&at, &message.medium, &message.played, &choices, &message.words, &message.said)
+	err := row.Scan(&at, &message.medium, &message.played, &message.own, &choices, &message.words, &message.said)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -181,20 +183,20 @@ func writeIndexed(ctx context.Context, db execer, session string, at messageKey,
 		choices = string(raw)
 	}
 	_, err := db.ExecContext(ctx, `
-		insert into bridge_messages (session, chat, id, shared, at, medium, played, choices, said, words)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		insert into bridge_messages (session, chat, id, shared, at, medium, played, choices, said, words, own)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		on conflict (session, chat, id) do update set
 			medium = excluded.medium, played = excluded.played, choices = excluded.choices,
 			words = excluded.words, said = bridge_messages.said or excluded.said
-			where $11`,
-		session, at.chat, at.id, !strings.HasPrefix(at.chat, "-100"), millis(message.at), message.medium, message.played, choices, message.said, message.words, over)
+			where $12`,
+		session, at.chat, at.id, !strings.HasPrefix(at.chat, "-100"), millis(message.at), message.medium, message.played, choices, message.said, message.words, message.own, over)
 	return err
 }
 
 // INDEX_SWEEP is how often messages past INDEX_KEPT are forgotten.
 const INDEX_SWEEP = 6 * time.Hour
 
-// sweepIndex forgets the messages past INDEX_KEPT and the reactions on them, at
+// sweepIndex forgets the messages past INDEX_KEPT, their reactions and their votes, at
 // once and every INDEX_SWEEP, until ctx ends.
 func (m *Manager) sweepIndex(ctx context.Context) {
 	for {
@@ -202,6 +204,7 @@ func (m *Manager) sweepIndex(ctx context.Context) {
 		for _, statement := range []string{
 			`delete from bridge_messages where at < $1`,
 			`delete from bridge_reactions where at < $1`,
+			`delete from bridge_poll_votes where at < $1`,
 		} {
 			if _, err := m.store.DB.ExecContext(ctx, statement, before); err != nil && ctx.Err() == nil {
 				m.log.Error("forgetting old messages", "error", err)

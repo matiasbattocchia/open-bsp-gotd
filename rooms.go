@@ -136,7 +136,10 @@ func (r *run) service(ctx context.Context, msg *tg.MessageService) error {
 	case *tg.MessageActionHistoryClear:
 		line.View, line.By = &roomView{Cleared: true}, nil
 	default:
-		line.Unknown = []string{actionName(action)}
+		line.Unknown, line.Service = []string{actionName(action)}, r.serviceData(action)
+		if reply, ok := msg.ReplyTo.(*tg.MessageReplyHeader); ok && reply.ReplyToMsgID != 0 { // the game, the invoice, the checklist
+			line.Message = r.session.messageID(chat, reply.ReplyToMsgID)
+		}
 	}
 	for _, one := range line.Joined {
 		next.Left = next.Left && one.Address != r.session.Address

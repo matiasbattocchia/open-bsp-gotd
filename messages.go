@@ -69,7 +69,7 @@ func (r *run) author(ctx context.Context, line *WebhookMessage, address string) 
 	if id, err := strconv.ParseInt(address, 10, 64); err == nil && r.users[id] != nil {
 		user := r.users[id]
 		line.SenderName, line.SenderSaved = personName(user), user.Contact
-		line.SenderUsername = handleOf(user.Username, user.Usernames)
+		line.SenderUsername, line.SenderPhone, line.SenderBot = handleOf(user.Username, user.Usernames), user.Phone, user.Bot
 		if photo, ok := user.Photo.(*tg.UserProfilePhoto); ok {
 			line.SenderPicture = &senderPicture{ID: strconv.FormatInt(photo.PhotoID, 10), Visibility: visibilityOf(user, photo)}
 		}
@@ -81,6 +81,7 @@ func (r *run) author(ctx context.Context, line *WebhookMessage, address string) 
 	}
 	if found {
 		line.SenderName, line.SenderUsername, line.SenderSaved = known.name, known.username, known.saved
+		line.SenderPhone, line.SenderBot = known.phone, known.kind == peerBot
 	}
 }
 
@@ -91,7 +92,7 @@ func visibilityOf(user *tg.User, photo *tg.UserProfilePhoto) pictureVisibility {
 // on stamps what a chat's lines say of it on a message.
 func (f facts) on(line *WebhookMessage) {
 	line.ConversationName, line.ConversationMembers = f.name, f.members
-	line.ConversationAdmin, line.ConversationBroadcast = f.admin, f.broadcast
+	line.ConversationAdmin, line.ConversationBroadcast, line.ConversationUsername = f.admin, f.broadcast, f.username
 	line.Muted, line.Archived = f.muted, f.archived
 }
 
@@ -141,6 +142,9 @@ func (r *run) content(ctx context.Context, msg *tg.Message) error {
 	if err != nil {
 		return err
 	}
+	if err := r.nameGroup(ctx, line); err != nil {
+		return err
+	}
 	r.message(line, medium...)
 	if r.history {
 		if err := r.carried(ctx, msg); err != nil || r.request == "" {
@@ -153,6 +157,29 @@ func (r *run) content(ctx context.Context, msg *tg.Message) error {
 		r.note(messageKey{chat, msg.ID}, kept)
 	}
 	return r.meets(ctx, line.SenderAddress, chat, msg.ID)
+}
+
+// nameGroup says a group's name on the rooms feed before the first message heard of it
+// since the bridge started, for a consumer that names its conversations from there.
+func (r *run) nameGroup(ctx context.Context, first WebhookMessage) error {
+	chat := first.ConversationAddress
+	if r.history || positive(chat) || first.ConversationBroadcast || first.ConversationName == "" || r.session.groupNamed(chat) {
+		return nil
+	}
+	for up := r; up != nil; up = up.parent {
+		for _, item := range up.items {
+			if item.names == chat {
+				return nil
+			}
+		}
+	}
+	at := len(r.items)
+	if err := r.chatLine(ctx, WebhookRoom{Address: chat, Timestamp: first.Timestamp}, r.m.now()); err != nil {
+		return err
+	}
+	r.items[at].names = chat
+	r.then = append(r.then, func() { r.session.nameGroup(chat) })
+	return nil
 }
 
 // newest moves the newest message of a chat, once it is written: what a chat too
@@ -185,11 +212,14 @@ func (r *run) convert(ctx context.Context, msg *tg.Message) (line WebhookMessage
 	f.on(&line)
 	if r.history {
 		line.Status = with(line.Status, r.pastStatus(sender == r.session.Address, msg.ID, at))
+		if edited, ok := msg.GetEditDate(); ok && !msg.EditHide {
+			line.EditedAt = stamp(unix(edited))
+		}
 	} else if sender == r.session.Address {
 		line.Status = with(line.Status, sentStatus(at))
 	}
 	r.envelope(ctx, chat, msg, &line.Content)
-	return line, part.media, indexed{at: at, medium: part.medium, played: part.played, choices: part.choices, words: wordsOf(line.Content), said: true}, nil
+	return line, part.media, indexed{at: at, medium: part.medium, played: part.played, own: sender == r.session.Address, choices: part.choices, words: wordsOf(line.Content), said: true}, nil
 }
 
 // introduce makes sure the bridge knows who wrote a message in an admitted chat:
@@ -270,7 +300,9 @@ func (m *Manager) readMessages(ctx context.Context, session *Session, chat strin
 }
 
 // envelope puts on a part what a message says around what it says: what it
-// answers and quotes, where it came from, whom it names.
+// answers and quotes, where it came from, whom it names. Telegram marks a reply to the
+// account as a mention of it too, which here is a reply and no more: a mention is
+// somebody the text names.
 func (r *run) envelope(ctx context.Context, chat string, msg *tg.Message, content *MessageContent) {
 	if reply, ok := msg.ReplyTo.(*tg.MessageReplyHeader); ok {
 		in := chat
@@ -299,16 +331,7 @@ func (r *run) envelope(ctx context.Context, chat string, msg *tg.Message, conten
 	if bot, ok := msg.GetViaBotID(); ok {
 		content.ViaBot = userAddress(bot)
 	}
-	content.Mentions = mentions(content.Text, content.Entities)
-	if msg.Mentioned && !msg.Out {
-		named := false
-		for _, one := range content.Mentions {
-			named = named || one.Address == r.session.Address
-		}
-		if !named {
-			content.Mentions = append(content.Mentions, Mention{Address: r.session.Address, Name: r.session.ownName()})
-		}
-	}
+	content.Mentions = r.mentions(ctx, content.Text, content.Entities)
 }
 
 // part is what a message says, by itself.
@@ -422,7 +445,8 @@ func (r *run) medium(ctx context.Context, chat string, id int, class tg.MessageM
 		return part{content: dataPart("contacts", []ContactData{card}), medium: "contact"}
 
 	case *tg.MessageMediaPoll:
-		poll := PollData{Question: media.Poll.Question.Text, Options: pollOptions(media.Poll), Quiz: media.Poll.Quiz}
+		poll := PollData{Question: media.Poll.Question.Text, Options: pollOptions(media.Poll), Quiz: media.Poll.Quiz,
+			Public: media.Poll.PublicVoters, Closed: media.Poll.Closed}
 		if !media.Poll.MultipleChoice {
 			poll.SelectableCount = 1
 		}
@@ -597,23 +621,7 @@ func choicesOf(class tg.ReplyMarkupClass) *InteractiveData {
 		choices.Form = "inline_keyboard"
 		for row, buttons := range markup.Rows {
 			for _, button := range buttons.Buttons {
-				title := button.Text
-				link := func(action, url string) {
-					choices.Links = append(choices.Links, InteractiveLink{Title: title, Action: action, URL: url, Row: row})
-				}
-				switch kind := button.Type.(type) {
-				case *tg.InlineButtonTypeCallback:
-					choices.Options = append(choices.Options, InteractiveOption{ID: callbackID(kind.Data), Title: title, Row: row})
-				case *tg.InlineButtonTypeURL:
-					link("", kind.URL)
-				case *tg.InlineButtonTypeURLAuth:
-					link("", kind.URL)
-				case *tg.InlineButtonTypeWebView:
-					link("", kind.URL)
-				case nil:
-				default:
-					link(buttonAction(kind.TypeName(), "inlineButtonType"), "")
-				}
+				choices.offer(button.Text, button.Type, row)
 			}
 		}
 	case *tg.ReplyKeyboardMarkup:
@@ -637,6 +645,26 @@ func choicesOf(class tg.ReplyMarkupClass) *InteractiveData {
 		return nil
 	}
 	return &choices
+}
+
+// offer adds an inline button to what a message offers.
+func (c *InteractiveData) offer(title string, class tg.InlineButtonTypeClass, row int) {
+	link := func(action, url string) {
+		c.Links = append(c.Links, InteractiveLink{Title: title, Action: action, URL: url, Row: row})
+	}
+	switch kind := class.(type) {
+	case *tg.InlineButtonTypeCallback:
+		c.Options = append(c.Options, InteractiveOption{ID: callbackID(kind.Data), Title: title, Row: row})
+	case *tg.InlineButtonTypeURL:
+		link("", kind.URL)
+	case *tg.InlineButtonTypeURLAuth:
+		link("", kind.URL)
+	case *tg.InlineButtonTypeWebView:
+		link("", kind.URL)
+	case nil:
+	default:
+		link(buttonAction(kind.TypeName(), "inlineButtonType"), "")
+	}
 }
 
 // buttonAction is what a button that needs Telegram's own app does, in Telegram's

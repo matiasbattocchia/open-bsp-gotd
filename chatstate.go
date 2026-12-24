@@ -232,7 +232,7 @@ func (r *run) hear(ctx context.Context, chat string) (chatState, error) {
 // facts are what a line says of its chat, and the account's marks on it.
 type facts struct {
 	kind             chatKind
-	name             string
+	name, username   string
 	members          int
 	admin, broadcast bool
 	muted, archived  bool
@@ -247,6 +247,9 @@ func (r *run) factsOf(ctx context.Context, chat string, at time.Time) (facts, er
 		return facts{}, err
 	}
 	f := facts{kind: kind, name: name, broadcast: kind == chatChannel}
+	if f.username, err = r.handleOf(ctx, chat); err != nil {
+		return facts{}, err
+	}
 	if kind != chatDirect && !r.history {
 		if err := r.readChat(ctx, chat, at, false); err != nil {
 			return facts{}, err
@@ -543,6 +546,13 @@ func (r *run) chatLine(ctx context.Context, line WebhookRoom, at time.Time) erro
 	}
 	if kind != chatDirect {
 		line.Members, line.Admin, line.Broadcast = state.Members, state.Admin, kind == chatChannel
+		if line.Username, err = r.handleOf(ctx, line.Address); err != nil {
+			return err
+		}
+	}
+	if r.history { // the marks are of what comes in now
+		r.room(line)
+		return nil
 	}
 	// a line that silences the chat, or lifts it, is news of the silence: marked, a
 	// consumer that hides silenced lines would hide it
