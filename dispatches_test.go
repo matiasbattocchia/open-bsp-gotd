@@ -49,7 +49,9 @@ func (b *bridge) dispatch(session *Session, key, body string) dispatched {
 	resp, data := b.request("POST", "/sessions/"+session.key().String()+"/dispatch", body, headers...)
 	answer := dispatched{code: resp.StatusCode, header: resp.Header, raw: string(data)}
 	decode(b.t, data, &answer)
-	if resp.StatusCode >= 400 && (answer.Sent == nil || *answer.Sent) {
+	if unconfirmed := resp.StatusCode == http.StatusGatewayTimeout; unconfirmed && answer.Sent != nil {
+		b.t.Errorf("what may have been sent says %s", data)
+	} else if resp.StatusCode >= 400 && !unconfirmed && (answer.Sent == nil || *answer.Sent) {
 		b.t.Errorf("a refusal does not say nothing was sent: %s", data)
 	}
 	return answer
@@ -111,7 +113,7 @@ func TestAKeyedDispatchIsSentOnce(t *testing.T) {
 	if first.code != 200 || first.ID != "tgd.5491155550100.5001.70" || first.Status != "sent" || first.Chat != "" {
 		t.Fatalf("the send answered %d %s", first.code, first.raw)
 	}
-	if req := last[*tg.MessagesSendMessageRequest](f); req.Message != "See you at 5" || req.RandomID != keyedRandomID(testKey.String(), "k1") {
+	if req := last[*tg.MessagesSendMessageRequest](f); req.Message != "See you at 5" || req.RandomID != keyedRandomID(testKey.String(), "k1", b.now()) {
 		t.Errorf("Telegram was asked %+v", req)
 	}
 	b.restart()

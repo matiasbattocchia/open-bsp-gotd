@@ -324,14 +324,14 @@ func (m *Manager) asked(ctx context.Context, session *Session, chat string, call
 		return nil, err
 	}
 	var answer tg.UpdatesClass
-	if err := m.limitedIn(ctx, session, familyChats, chat, func(ctx context.Context) (err error) {
+	if err := m.changing(ctx, session, familyChats, chat, func(ctx context.Context) (err error) {
 		answer, err = call(ctx, api)
 		return err
 	}); err != nil {
 		return nil, err
 	}
-	if err := m.meetAnswer(ctx, session, answer); err != nil {
-		return nil, err
+	if err := m.meetAnswer(ctx, session, answer); err != nil { // it is done all the same
+		m.log.Error("whom a change's answer names is not kept", "session", session.key(), "error", err)
 	}
 	m.heard(session, chat, answer)
 	return answer, nil

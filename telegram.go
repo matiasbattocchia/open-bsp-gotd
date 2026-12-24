@@ -51,10 +51,15 @@ func (m *Manager) newClient(keys session.Storage, tune func(*telegram.Options)) 
 	return telegram.NewClient(m.cfg.AppID, m.cfg.AppHash, opts)
 }
 
-// readTimeout is READ_TIMEOUT for a call that only reads, none for any other.
+// readTimeout is READ_TIMEOUT for a call that only reads, none for any other: gotd makes
+// one again by itself once it passes. A button's press reads its bot's answer, and is a
+// press for all its name.
 func readTimeout(input bin.Encoder) time.Duration {
 	method := telegram.MethodName(input)
 	_, name, _ := strings.Cut(method, ".")
+	if _, press := input.(*tg.MessagesGetBotCallbackAnswerRequest); press {
+		return 0
+	}
 	if strings.HasPrefix(name, "get") && !strings.HasPrefix(method, "upload.") {
 		return READ_TIMEOUT
 	}

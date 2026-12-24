@@ -501,10 +501,14 @@ a cell says what is Telegram's own.
   unknown_peer`, and may be sent again: a handle or a number (`@ana`,
   `+5491166660200`) meets them.
 - **A resend that Telegram refuses** (`RANDOM_ID_DUPLICATE`, after a crash between
-  a send and its answer) went out the first time. Telegram does not say as which
-  message, so the bridge finds it among the account's own in the chat since the
-  first try, by what it says, and answers its id; not found, it answers `sent`
-  with no id.
+  a send and its answer, or an answer that was lost) went out the first time.
+  Telegram does not say as which message, so the bridge looks for it among the
+  account's own in the chat: what says the same, was no other dispatch's answer,
+  and is the nearest to the first try. Not found, it is `504 unconfirmed`. The
+  `random_id` comes from the session, the key and its first try, so a key used
+  again after its 24 hours is a new message.
+- **A press** has no `random_id`: one that may have been made is `504 unconfirmed`,
+  its key goes on answering so, and gotd is kept from making it again by itself.
 - **Files on their way out** are held whole, for what Telegram shows them by is read
   out of them: 256 MB of them at once over every session, those under 8 MB apart
   from the rest, and one large file per session. One that finds no room in 30

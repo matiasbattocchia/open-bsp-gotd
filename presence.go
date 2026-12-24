@@ -94,7 +94,7 @@ func (m *Manager) sayTyping(ctx context.Context, session *Session, chat string) 
 	if err != nil {
 		return err
 	}
-	return m.limitedIn(ctx, session, familySend, chat, func(ctx context.Context) error {
+	return m.changing(ctx, session, familySend, chat, func(ctx context.Context) error {
 		_, err := api.MessagesSetTyping(ctx, &tg.MessagesSetTypingRequest{Peer: peer, Action: &tg.SendMessageTypingAction{}})
 		return err
 	})

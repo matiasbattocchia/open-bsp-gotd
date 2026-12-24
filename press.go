@@ -60,13 +60,22 @@ func (o *sending) press(ctx context.Context) (done sent, pressed bool, err error
 		return done, true, err
 	}
 
+	// Telegram knows a press by no id of the bridge's: one that may have been made is
+	// not made again under its key.
+	if o.once.interrupted {
+		return done, true, &unconfirmed{once: true, cause: errors.New("the bridge stopped while it made this press")}
+	}
 	req := &tg.MessagesGetBotCallbackAnswerRequest{Peer: o.peer, MsgID: at.id}
 	req.SetData(callbackData(picked.ID))
 	var answer *tg.MessagesBotCallbackAnswer
-	err = o.m.limitedIn(ctx, o.session, familySend, o.chat, func(ctx context.Context) (err error) {
+	err = o.m.changing(ctx, o.session, familySend, o.chat, func(ctx context.Context) (err error) {
 		answer, err = o.api.MessagesGetBotCallbackAnswer(ctx, req)
 		return err
 	})
+	var lost *unconfirmed
+	if errors.As(err, &lost) {
+		lost.once = true
+	}
 	if err != nil && !tgerr.Is(err, "BOT_RESPONSE_TIMEOUT") { // a bot that says nothing was pressed all the same
 		return done, false, err
 	}

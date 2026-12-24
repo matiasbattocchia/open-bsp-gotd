@@ -160,7 +160,7 @@ open-bsp-gotd's, at 2.1:
 
 `code` is the stable part; `message` is for people. `retry_after` (seconds)
 comes with `429`, matching `Retry-After`. `sent: false` comes on a dispatch that
-sent nothing. `capability` comes with `501`.
+sent nothing, and on no other. `capability` comes with `501`.
 
 | Status | `code` | Meaning |
 |---|---|---|
@@ -183,6 +183,7 @@ sent nothing. `capability` comes with `501`.
 | 503 | `not_connected` | The session has no link right now; nothing was sent |
 | 503 | `keys_unavailable` | The session's keys do not open ([Sealing](#sealing)) |
 | 503 | `filter_unavailable` | The session's rule is kept but cannot be read, so a send or a history request cannot be judged; nothing was done ([How a rule judges](#how-a-rule-judges)) |
+| 504 | `unconfirmed` | The platform took a send, or a change to a room, and its answer was lost: it may have happened ([Idempotency](#idempotency)) |
 | 503 | `standby` | Another process holds the store ([One process per store](#one-process-per-store)) |
 
 A refusal with no code of its own carries its status's: `forbidden` (403),
@@ -956,7 +957,8 @@ the account is in.
 
 The platform's refusals pass through: `403` when the account is no admin, `404`
 for a chat it is not in, `422` naming each seat it would not fill. What the
-consumer sees of a change afterwards is the chat's own room line.
+consumer sees of a change afterwards is the chat's own room line. A change whose
+answer was lost is `504 unconfirmed`: read the chat before making it again.
 
 ### What the bridge reads by itself
 
@@ -1025,13 +1027,24 @@ respelled number, an `@handle`); either admitted is enough.
 | is still running | `409 in_flight`, `Retry-After: 1` |
 | was answered `2xx` | The same answer, with `Idempotent-Replayed: true`; nothing is sent |
 | was answered `422` | The same answer, with `Idempotent-Replayed: true`: the same send fails the same way |
+| was answered `504 unconfirmed` | Sends again under the same id, which settles it (below). A press on a bot's button has no id: the same answer, and nothing is pressed again |
 | was answered anything else (`409 outside_filter`, `429`, `503`, …) | Sends again: nothing went out the first time |
 | comes with another body | `422 key_reused` |
 
+Another `media_url` is not another body: a link signed anew for each try names
+the same file. Nor is another `engaged_until`.
+
 The platform's own send id is derived from the key: Telegram's `random_id`,
-WhatsApp's message id. A resend after a crash between the send and its answer
-carries the same id: Telegram discards a repeated `random_id`, and on both the
-answer and the echo carry one external id.
+WhatsApp's message id. A resend after a crash between the send and its answer, or
+after an answer that was lost, carries the same id, so the platform keeps one
+message, and the answer and the echo carry one external id. Telegram does not say
+which message had the id: the bridge finds it in the chat, and one it does not
+find is `504 unconfirmed` again, never `sent`.
+
+**`504 unconfirmed`** is a send whose outcome nobody knows. Sent with a key, send it
+again with that key. Sent with none, it may be said twice: the chat, or its echo
+on the stream, tells whether it went out. A consumer of 2.0 takes a `504` for a
+bridge out of reach, which leaves it as unsure.
 
 ### Errors
 
@@ -1043,7 +1056,8 @@ its number alone, `ambiguous_session`; `422 invalid`, `refused` or
 `filter_unavailable` or `unavailable` (a medium that could not be fetched or
 uploaded, or that found no room among those being sent); `501 unsupported`
 (`dispatch.sends`) while the platform lets the account read and not write. Every
-one of them means this call sent nothing. What is wrong with a `media_url` is said
+one of them means this call sent nothing. `504 unconfirmed` alone means it may
+have ([Idempotency](#idempotency)). What is wrong with a `media_url` is said
 without the link, which may be signed.
 Without `Bridge-Contract: 2`, a rate limit is `503`, as in contract 1.
 
@@ -1317,3 +1331,7 @@ into open-bsp-whatsmeow's copy when it serves 2.1:
 12. **A cursor the session was never answered** acknowledges nothing
     ([Pull](#pull)). A 2.0 bridge deletes whatever is below the one it is sent.
 13. **`413 too_large`** on a request whose body is over 4 MB.
+14. **`504 unconfirmed`** on a dispatch and on a change to a room, with no `sent`
+    ([Idempotency](#idempotency)). A 2.0 bridge answers `503` with `sent: false`
+    for a send whose answer was lost, which may have gone out. With it, another
+    `media_url` or `engaged_until` under a key is the same send.

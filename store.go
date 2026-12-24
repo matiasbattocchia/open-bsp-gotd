@@ -573,8 +573,9 @@ func (s *Store) createTables(ctx context.Context) error {
 			started_at     bigint not null,
 			primary key (session, chat)
 		)`,
-		// Each keyed dispatch and its answer (dispatches.go): when it was last sent, and
-		// when it first was.
+		// Each keyed dispatch and its answer (dispatches.go): when it was last sent, when
+		// it first was, and the message it was answered with; and each of no key, for that
+		// message alone.
 		`create table if not exists bridge_dispatches (
 			session      text not null,
 			idem_key     text not null,
@@ -585,8 +586,10 @@ func (s *Store) createTables(ctx context.Context) error {
 			answer       text not null default '',
 			at           bigint not null,
 			first_at     bigint not null,
+			sent_id      text not null default '',
 			primary key (session, idem_key)
 		)`,
+		`create index if not exists bridge_dispatches_sent on bridge_dispatches (session, sent_id)`,
 		`create index if not exists bridge_dispatches_at on bridge_dispatches (at)`,
 	} {
 		if _, err := s.DB.ExecContext(ctx, statement); err != nil {

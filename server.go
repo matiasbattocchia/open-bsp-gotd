@@ -195,7 +195,10 @@ func callRefused(w http.ResponseWriter, err error) {
 
 // refuse is callRefused with more in its answer.
 func refuse(w http.ResponseWriter, err error, extra map[string]any) {
+	var lost *unconfirmed
 	switch {
+	case errors.As(err, &lost): // whatever extra says of nothing having been sent
+		apiError(w, http.StatusGatewayTimeout, "unconfirmed", err.Error(), nil)
 	case errors.Is(err, errKeysUnavailable):
 		apiError(w, http.StatusServiceUnavailable, "keys_unavailable", err.Error(), extra)
 	case errors.Is(err, errNotConnected), telegram.IsAuthLost(err):

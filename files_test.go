@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,7 +22,7 @@ import (
 // hurry makes transfers stall, and files wait for room, in no time.
 func hurry(t *testing.T) {
 	stall, room := STALL, ROOM_WAIT
-	STALL, ROOM_WAIT = time.Second, 50*time.Millisecond
+	STALL, ROOM_WAIT = 3*time.Second, 50*time.Millisecond
 	t.Cleanup(func() { STALL, ROOM_WAIT = stall, room })
 }
 
@@ -107,6 +108,7 @@ func TestAStorageThatHangsDoesNotHoldTheDispatch(t *testing.T) {
 	b.met(session)
 	f.takes(b, 70)
 	f.takesFiles()
+	var unsaid atomic.Int64 // what /unsaid sent
 	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		say := func(n int) { w.Write(bytes.Repeat([]byte("x"), n)); w.(http.Flusher).Flush() }
 		switch r.URL.Path {
@@ -117,13 +119,13 @@ func TestAStorageThatHangsDoesNotHoldTheDispatch(t *testing.T) {
 			w.Header().Set("Content-Length", "10")
 			say(5)
 		case "/slow":
-			for range 7 {
-				time.Sleep(STALL / 5)
+			for range 5 {
+				time.Sleep(STALL / 4)
 				say(1)
 			}
 			return
 		case "/unsaid":
-			for sent := 0; sent <= FILE_MAX+MEDIA_PART; sent += MEDIA_PART {
+			for unsaid.Store(0); r.Context().Err() == nil && unsaid.Load() < 3*FILE_MAX/2; unsaid.Add(MEDIA_PART) {
 				say(MEDIA_PART)
 			}
 			return
@@ -141,6 +143,9 @@ func TestAStorageThatHangsDoesNotHoldTheDispatch(t *testing.T) {
 	}
 	if again := send("/silent"); again.Code == "in_flight" {
 		t.Errorf("its key answers %s", again.raw)
+	}
+	if read := unsaid.Load(); read > FILE_MAX+16<<20 { // what the sockets hold on the way is no more
+		t.Errorf("of a file of no said size %d bytes are read", read)
 	}
 	hold, err := b.sendRoom.take(b.ctx, session, LARGE_ROOM)
 	if err != nil {

@@ -22,14 +22,15 @@ import (
 //   - a key still being sent: 409 in_flight, Retry-After: 1;
 //   - a key answered 2xx or 422: the same answer, Idempotent-Replayed, nothing
 //     sent;
-//   - a key answered anything else (a 429 or a 503 among them): sent again,
-//     since nothing went out;
+//   - a key answered anything else (a 429 or a 503 among them, and nothing went out;
+//     or 504 unconfirmed, and something may have): sent again;
 //   - a key sent with another body: 422 key_reused.
 //
-// The random id Telegram knows a send by is derived from the session and the key,
-// so a send again after a crash between the send and its answer carries the id the
-// first one did: Telegram refuses the second, and the bridge answers the first
-// one's message (sending.go).
+// The random id Telegram knows a send by is derived from the session, the key and when
+// it was first sent, so a send again after a crash between the send and its answer, or
+// after an answer that was lost, carries the id the first one did: Telegram refuses the
+// second, and the bridge answers the first one's message (sending.go). A button's press
+// has no such id: one that may have been made goes on answering 504.
 const (
 	IDEMPOTENCY_KEEP    = 24 * time.Hour
 	IDEMPOTENCY_KEY_MAX = 128
@@ -53,21 +54,35 @@ type dispatchKeys struct {
 	pruned  time.Time
 }
 
-// keptAnswer is a dispatch's answer as it was written.
+// keptAnswer is a dispatch's answer as it was written. forGood is one its key goes on
+// answering, whatever its status.
 type keptAnswer struct {
 	status      int
 	contentType string
 	body        string
+	forGood     bool
 }
 
-// claim is what a key says of a dispatch: send it, for the first time at since, or
-// answer what is kept, or refuse it.
+// sentID is the external id the answer gives what it made, "" when it gives none.
+func (a keptAnswer) sentID() string {
+	var made struct {
+		ID string `json:"external_id"`
+	}
+	if a.status != http.StatusOK || json.Unmarshal([]byte(a.body), &made) != nil {
+		return ""
+	}
+	return made.ID
+}
+
+// claim is what a key says of a dispatch: send it, first tried at since, by a process
+// that ended over it when interrupted; or answer what is kept; or refuse it.
 type claim struct {
-	send    bool
-	since   time.Time
-	replay  *keptAnswer
-	running bool
-	reused  bool
+	send        bool
+	since       time.Time
+	interrupted bool
+	replay      *keptAnswer
+	running     bool
+	reused      bool
 }
 
 func keyOf(session, key string) string { return session + "\x00" + key }
@@ -91,7 +106,7 @@ func (k *dispatchKeys) claim(ctx context.Context, db *sql.DB, session, key, hash
 		state     string
 		at, first int64
 	)
-	since := now
+	since, interrupted := now, false
 	err := db.QueryRowContext(ctx, `
 		select body_hash, state, status, content_type, answer, at, first_at from bridge_dispatches
 		where session = $1 and idem_key = $2`, session, key,
@@ -108,7 +123,7 @@ func (k *dispatchKeys) claim(ctx context.Context, db *sql.DB, session, key, hash
 	case k.sending[keyOf(session, key)]:
 		return claim{running: true}, nil
 	default:
-		since = fromMillis(first)
+		since, interrupted = fromMillis(first), state == keySending
 	}
 	if _, err := db.ExecContext(ctx, `
 		insert into bridge_dispatches (session, idem_key, body_hash, state, status, content_type, answer, at, first_at)
@@ -124,27 +139,45 @@ func (k *dispatchKeys) claim(ctx context.Context, db *sql.DB, session, key, hash
 		k.sending = make(map[string]bool)
 	}
 	k.sending[keyOf(session, key)] = true
-	return claim{send: true, since: since}, nil
+	return claim{send: true, since: since, interrupted: interrupted}, nil
 }
 
 // settle keeps a sent dispatch's answer, when it is one the same send would
-// meet again: a 2xx, or a 422. Any other leaves the key to be sent again, and so
-// does a send that answered nothing (it panicked).
+// meet again: a 2xx, a 422, or one kept for good. Any other leaves the key to be sent
+// again, and so does a send that answered nothing (it panicked).
 func (k *dispatchKeys) settle(ctx context.Context, db *sql.DB, session, key string, answer keptAnswer, now time.Time) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	delete(k.sending, keyOf(session, key))
 	state := keyOpen
-	if (answer.status >= 200 && answer.status < 300) || answer.status == http.StatusUnprocessableEntity {
+	if (answer.status >= 200 && answer.status < 300) || answer.status == http.StatusUnprocessableEntity || answer.forGood {
 		state = keyAnswered
 	} else {
 		answer = keptAnswer{}
 	}
 	_, err := db.ExecContext(ctx, `
-		update bridge_dispatches set state = $1, status = $2, content_type = $3, answer = $4, at = $5
-		where session = $6 and idem_key = $7`,
-		state, answer.status, answer.contentType, answer.body, millis(now), session, key)
+		update bridge_dispatches set state = $1, status = $2, content_type = $3, answer = $4, at = $5, sent_id = $6
+		where session = $7 and idem_key = $8`,
+		state, answer.status, answer.contentType, answer.body, millis(now), answer.sentID(), session, key)
 	return err
+}
+
+// keepUnkeyed remembers what a dispatch with no key was answered with, so that no other
+// is answered with the same (answeredWith). It is kept under a key no header can carry.
+func (s *Store) keepUnkeyed(ctx context.Context, session, id string, now time.Time) error {
+	_, err := s.DB.ExecContext(ctx, `
+		insert into bridge_dispatches (session, idem_key, body_hash, state, sent_id, at, first_at)
+		values ($1, $2, '', $3, $4, $5, $5) on conflict (session, idem_key) do nothing`,
+		session, "\n"+id, keyAnswered, id, millis(now))
+	return err
+}
+
+// answeredWith is whether a dispatch other than key's was answered with a message.
+func (s *Store) answeredWith(ctx context.Context, session, id, key string) (bool, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx, `
+		select count(*) from bridge_dispatches where session = $1 and sent_id = $2 and idem_key <> $3`, session, id, key).Scan(&n)
+	return n > 0, err
 }
 
 // keepingWriter keeps what a send answers, as it passes it on.
@@ -170,8 +203,11 @@ func (w *keepingWriter) Write(b []byte) (int, error) {
 }
 
 // bodyHash is what a dispatch asks for, as the bridge reads it: two bodies that
-// differ in their spelling alone ask for the same.
+// differ in their spelling alone ask for the same. So do two that differ in the link
+// their file is fetched from, which is signed anew for each try, or in how long the
+// account stays online after, which is counted from it: neither is what is sent.
 func bodyHash(req dispatchRequest) (string, error) {
+	req.MediaURL, req.EngagedUntil = "", ""
 	canonical, err := json.Marshal(req)
 	if err != nil {
 		return "", err
@@ -185,9 +221,10 @@ func bodyHash(req dispatchRequest) (string, error) {
 }
 
 // keyedRandomID is the random id Telegram knows a keyed dispatch's message by: the
-// session's and the key's alone.
-func keyedRandomID(session, key string) int64 {
-	sum := sha256.Sum256([]byte("open-bsp-gotd/dispatch\x00" + session + "\x00" + key))
+// session's, the key's and its first try's. A key used again past its keep is another
+// message, and Telegram may remember the first one still.
+func keyedRandomID(session, key string, first time.Time) int64 {
+	sum := sha256.Sum256(fmt.Appendf(nil, "open-bsp-gotd/dispatch\x00%s\x00%s\x00%d", session, key, millis(first)))
 	return int64(binary.BigEndian.Uint64(sum[:8]))
 }
 
@@ -223,6 +260,13 @@ func (s *Server) handleDispatch(rw http.ResponseWriter, r *http.Request) {
 	key := r.Header.Get("Idempotency-Key")
 	if key == "" {
 		s.send(w, r, session, req, once{})
+		w.answer.body = w.body.String()
+		if id := w.answer.sentID(); id != "" {
+			manager := s.manager()
+			if err := manager.store.keepUnkeyed(context.WithoutCancel(r.Context()), session.key().String(), id, manager.now()); err != nil {
+				s.log.Error("what a dispatch was answered with is not kept", "session", session.key(), "error", err)
+			}
+		}
 		return
 	}
 	if len(key) > IDEMPOTENCY_KEY_MAX {
@@ -259,6 +303,8 @@ func (s *Server) handleDispatch(rw http.ResponseWriter, r *http.Request) {
 				s.log.Error("a dispatch's answer is not kept: sent again, Telegram refuses it", "session", name, "key", key, "error", err)
 			}
 		}()
-		s.send(w, r, session, req, once{randomID: keyedRandomID(name, key), since: claimed.since})
+		s.send(w, r, session, req, once{
+			key: key, randomID: keyedRandomID(name, key, claimed.since), since: claimed.since, interrupted: claimed.interrupted,
+		})
 	}
 }

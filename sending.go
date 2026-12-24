@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gotd/td/rpc"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 )
@@ -50,11 +51,52 @@ type dispatchRequest struct {
 // unsent is on every refusal of a dispatch: nothing went out.
 var unsent = map[string]any{"sent": false}
 
-// once is what makes a send the same one when it is made again: the id Telegram
-// knows it by, 0 for one of its own, and when it was first tried.
+// once is what makes a send the same one when it is made again: its key, the id
+// Telegram knows it by, 0 for one of its own, and when it was first tried.
+// Interrupted is one the bridge stopped over, before anybody knew what came of it.
 type once struct {
-	randomID int64
-	since    time.Time
+	key         string
+	randomID    int64
+	since       time.Time
+	interrupted bool
+}
+
+// SEND_TIMEOUT is how long Telegram may leave a call that changes something
+// unanswered.
+var SEND_TIMEOUT = time.Minute
+
+// unconfirmed is a call that left the bridge and whose outcome nobody can tell:
+// Telegram took it and the line dropped, or it never answered. It is not a refusal,
+// and says so: 504, and nothing about having been sent (API.md, Errors). Once is one
+// that Telegram knows by no id of its own, so that made again it might happen twice: its
+// key goes on answering the same.
+type unconfirmed struct {
+	cause error
+	once  bool
+}
+
+func (e *unconfirmed) Error() string {
+	return "Telegram may have done it, and its answer was lost: " + e.cause.Error()
+}
+
+func (e *unconfirmed) Unwrap() error { return e.cause }
+
+// changing makes a call that changes something at Telegram, under the account's limits
+// (limitedIn), for SEND_TIMEOUT at most. One that ends with no answer is unconfirmed.
+func (m *Manager) changing(ctx context.Context, session *Session, family callFamily, chat string, call func(context.Context) error) error {
+	return m.limitedIn(ctx, session, family, chat, func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, SEND_TIMEOUT)
+		defer cancel()
+		err := call(ctx)
+		if err != nil && strings.Contains(err.Error(), "wait for reconnect") {
+			// gotd had no line to send it on, and sends it on the next one: it never left
+			return fmt.Errorf("%w: %w", errNotConnected, err)
+		}
+		if errors.Is(err, rpc.ErrResultLost) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return &unconfirmed{cause: err}
+		}
+		return err
+	})
 }
 
 // unsendable is a dispatch the bridge itself refuses.
@@ -76,7 +118,13 @@ func unavailable(format string, args ...any) error {
 }
 
 func dispatchRefused(w http.ResponseWriter, err error) {
-	var refused *unsendable
+	var (
+		refused *unsendable
+		lost    *unconfirmed
+	)
+	if kept, ok := w.(*keepingWriter); ok && errors.As(err, &lost) && lost.once {
+		kept.answer.forGood = true
+	}
 	switch {
 	case errors.As(err, &refused):
 		apiError(w, refused.status, refused.code, refused.message, unsent)
@@ -237,7 +285,7 @@ func (m *Manager) markRead(ctx context.Context, session *Session, at messageKey)
 		if err != nil {
 			return err
 		}
-		return m.limitedIn(ctx, session, familySend, at.chat, func(ctx context.Context) error {
+		return m.changing(ctx, session, familySend, at.chat, func(ctx context.Context) error {
 			_, err := api.ChannelsReadHistory(ctx, &tg.ChannelsReadHistoryRequest{Channel: channel, MaxID: at.id})
 			return err
 		})
@@ -247,7 +295,7 @@ func (m *Manager) markRead(ctx context.Context, session *Session, at messageKey)
 		return err
 	}
 	var done *tg.MessagesAffectedMessages
-	if err := m.limitedIn(ctx, session, familySend, at.chat, func(ctx context.Context) (err error) {
+	if err := m.changing(ctx, session, familySend, at.chat, func(ctx context.Context) (err error) {
 		done, err = api.MessagesReadHistory(ctx, &tg.MessagesReadHistoryRequest{Peer: peer, MaxID: at.id})
 		return err
 	}); err != nil {
@@ -283,7 +331,7 @@ func (m *Manager) writeContact(ctx context.Context, session *Session, chat strin
 		name = known.name
 	}
 	var answer tg.UpdatesClass
-	if err := m.limited(ctx, session, familyPeople, func(ctx context.Context) (err error) {
+	if err := m.changing(ctx, session, familyPeople, chat, func(ctx context.Context) (err error) {
 		if req.Contact.Remove {
 			name = ""
 			answer, err = api.ContactsDeleteContacts(ctx, []tg.InputUserClass{person})
@@ -298,8 +346,8 @@ func (m *Manager) writeContact(ctx context.Context, session *Session, chat strin
 		return "", err
 	}
 	session.book.forget()
-	if err := m.meetAnswer(ctx, session, answer); err != nil {
-		return "", err
+	if err := m.meetAnswer(ctx, session, answer); err != nil { // it is done all the same
+		m.log.Error("whom an address-book write's answer names is not kept", "session", session.key(), "error", err)
 	}
 	m.heard(session, chat, answer)
 	return name, nil
@@ -542,14 +590,14 @@ func (o *sending) say(
 		answer, err = call(ctx, randomID)
 		return err
 	}
-	err := o.m.limitedIn(ctx, o.session, familySend, o.chat, make)
+	err := o.m.changing(ctx, o.session, familySend, o.chat, make)
 	if reply != nil && *reply != nil && tgerr.Is(err, "REPLY_MESSAGE_ID_INVALID", "REPLY_TO_INVALID", "QUOTE_TEXT_INVALID") {
 		if quoting, ok := (*reply).(*tg.InputReplyToMessage); ok && tgerr.Is(err, "QUOTE_TEXT_INVALID") {
 			*reply = &tg.InputReplyToMessage{ReplyToMsgID: quoting.ReplyToMsgID, ReplyToPeerID: quoting.ReplyToPeerID}
 		} else {
 			*reply = nil
 		}
-		err = o.m.limitedIn(ctx, o.session, familySend, o.chat, make)
+		err = o.m.changing(ctx, o.session, familySend, o.chat, make)
 	}
 	if tgerr.Is(err, "RANDOM_ID_DUPLICATE") {
 		return o.already(ctx, like)
@@ -591,24 +639,46 @@ func messageIn(answer tg.UpdatesClass, randomID int64) int {
 	return 0
 }
 
-// already finds the message an earlier try of this send made: the oldest of the
-// account's own in the chat since then that is like it.
+// ALREADY_SEARCHED is how many of a chat's newest messages are searched for one that an
+// earlier try made.
+const ALREADY_SEARCHED = 5 * HISTORY_PAGE
+
+// already finds the message an earlier try of this send made: of the account's own in
+// the chat that are like it, and that no other dispatch was answered with, the one
+// nearest to the first try. One it does not find is not said to be sent: Telegram has it,
+// by its own word, and nobody can tell which it is.
 func (o *sending) already(ctx context.Context, like func(*tg.Message) bool) (sent, error) {
 	since := o.once.since
 	if since.IsZero() {
 		since = o.m.now()
 	}
-	read, err := o.m.stretchBefore(ctx, o.session, o.chat, o.m.limited, 0, HISTORY_PAGE, since.Add(-time.Minute))
+	read, err := o.m.stretchBefore(ctx, o.session, o.chat, o.m.limited, 0, ALREADY_SEARCHED, since.Add(-time.Minute))
 	if err != nil {
-		return sent{}, err
+		return sent{}, &unconfirmed{cause: fmt.Errorf("the message sent before is not looked for: %w", err)}
 	}
+	var (
+		found string
+		away  time.Duration
+	)
 	for _, class := range slices.Backward(read.messages) {
-		if msg, ok := class.(*tg.Message); ok && (msg.Out || o.chat == o.session.ownChat()) && like(msg) {
-			return sent{id: o.session.messageID(o.chat, msg.ID)}, nil
+		msg, ok := class.(*tg.Message)
+		if !ok || !(msg.Out || o.chat == o.session.ownChat()) || !like(msg) {
+			continue
+		}
+		id := o.session.messageID(o.chat, msg.ID)
+		if another, err := o.m.store.answeredWith(ctx, o.session.key().String(), id, o.once.key); err != nil {
+			return sent{}, &unconfirmed{cause: err}
+		} else if another {
+			continue
+		}
+		if off := unix(msg.Date).Sub(since).Abs(); found == "" || off < away {
+			found, away = id, off
 		}
 	}
-	o.m.log.Error("a message sent before is not found", "session", o.session.key(), "chat", o.chat)
-	return sent{}, nil
+	if found == "" {
+		return sent{}, &unconfirmed{cause: errors.New("Telegram has this message already, and the bridge does not find it in the chat")}
+	}
+	return sent{id: found}, nil
 }
 
 // location sends a place, with its name when it has one.
@@ -740,7 +810,7 @@ func (o *sending) react(ctx context.Context) (sent, error) {
 		req.SetReaction(now)
 	}
 	var answer tg.UpdatesClass
-	err = o.m.limitedIn(ctx, o.session, familySend, o.chat, func(ctx context.Context) (err error) {
+	err = o.m.changing(ctx, o.session, familySend, o.chat, func(ctx context.Context) (err error) {
 		answer, err = o.api.MessagesSendReaction(ctx, req)
 		return err
 	})
@@ -820,7 +890,7 @@ func (o *sending) edit(ctx context.Context) (sent, error) {
 		req.SetEntities(entities)
 	}
 	var answer tg.UpdatesClass
-	err = o.m.limitedIn(ctx, o.session, familySend, o.chat, func(ctx context.Context) (err error) {
+	err = o.m.changing(ctx, o.session, familySend, o.chat, func(ctx context.Context) (err error) {
 		answer, err = o.api.MessagesEditMessage(ctx, req)
 		return err
 	})
@@ -866,7 +936,7 @@ func (o *sending) revoke(ctx context.Context) (sent, error) {
 			return sent{}, err
 		}
 	}
-	if err := o.m.limitedIn(ctx, o.session, familySend, o.chat, func(ctx context.Context) (err error) {
+	if err := o.m.changing(ctx, o.session, familySend, o.chat, func(ctx context.Context) (err error) {
 		if channel != nil {
 			_, err = o.api.ChannelsDeleteMessages(ctx, &tg.ChannelsDeleteMessagesRequest{Channel: channel, ID: []int{at.id}})
 			return err
