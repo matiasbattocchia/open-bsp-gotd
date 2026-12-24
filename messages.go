@@ -189,7 +189,7 @@ func (r *run) convert(ctx context.Context, msg *tg.Message) (line WebhookMessage
 		line.Status = with(line.Status, sentStatus(at))
 	}
 	r.envelope(ctx, chat, msg, &line.Content)
-	return line, part.media, indexed{at: at, medium: part.medium, played: part.played, choices: part.choices, said: true}, nil
+	return line, part.media, indexed{at: at, medium: part.medium, played: part.played, choices: part.choices, words: wordsOf(line.Content), said: true}, nil
 }
 
 // introduce makes sure the bridge knows who wrote a message in an admitted chat:
@@ -562,12 +562,12 @@ func documentPart(class tg.DocumentClass, where mediumSource) part {
 	}
 	where.Kind, where.ID, where.AccessHash = "document", document.ID, document.AccessHash
 	where.FileReference, where.DC = document.FileReference, document.DCID
-	file := FilePayload{MimeType: document.MimeType, Size: document.Size}
+	file := FilePayload{MimeType: clean(document.MimeType), Size: document.Size}
 	kind, sticker, animated := "document", false, false
 	for _, class := range document.Attributes {
 		switch attribute := class.(type) {
 		case *tg.DocumentAttributeFilename:
-			file.Name = attribute.FileName
+			file.Name = clean(attribute.FileName)
 		case *tg.DocumentAttributeAudio:
 			kind, file.Voice = "audio", attribute.Voice
 		case *tg.DocumentAttributeVideo:

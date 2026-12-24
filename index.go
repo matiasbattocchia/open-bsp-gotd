@@ -14,7 +14,7 @@ import (
 )
 
 // The bridge remembers each message it admitted for INDEX_KEPT, by its id and with
-// nothing of what it said: Telegram names what happens to a message later by its id
+// nothing of what it said but a hash: Telegram names what happens to a message later by its id
 // alone, and what an edit moved it does not say at all. So the index says which chat
 // a delete is in when Telegram does not, whether a message is a voice note that was
 // just listened to, whether an edit changed its medium, and what a reply to a bot's
@@ -39,6 +39,8 @@ type indexed struct {
 	played bool
 	// What it offers, nil when it offers nothing.
 	choices *InteractiveData
+	// A hash of its words (wordsOf), which says that they changed and nothing of them.
+	words string
 	// The message itself was delivered, not only what happened to it since: an edit is
 	// told of a message the bridge missed as of any other.
 	said bool
@@ -81,6 +83,11 @@ func (r *run) indexed(ctx context.Context, at messageKey) (*indexed, error) {
 	return r.m.store.indexed(ctx, r.session.key().String(), at)
 }
 
+// wordsOf is a hash of a message's words and their styles.
+func wordsOf(content MessageContent) string {
+	return hashOf(encoded([]any{content.Text, content.Entities}))
+}
+
 func (r *run) note(at messageKey, message indexed) {
 	if r.index == nil {
 		r.index = make(map[messageKey]*indexed)
@@ -90,7 +97,7 @@ func (r *run) note(at messageKey, message indexed) {
 
 func (s *Store) indexed(ctx context.Context, session string, at messageKey) (*indexed, error) {
 	return scanIndexed(s.DB.QueryRowContext(ctx, `
-		select at, medium, played, choices, said from bridge_messages where session = $1 and chat = $2 and id = $3`,
+		select at, medium, played, choices, words, said from bridge_messages where session = $1 and chat = $2 and id = $3`,
 		session, at.chat, at.id))
 }
 
@@ -100,7 +107,7 @@ func scanIndexed(row *sql.Row) (*indexed, error) {
 		at      int64
 		choices string
 	)
-	err := row.Scan(&at, &message.medium, &message.played, &choices, &message.said)
+	err := row.Scan(&at, &message.medium, &message.played, &choices, &message.words, &message.said)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -174,13 +181,13 @@ func writeIndexed(ctx context.Context, db execer, session string, at messageKey,
 		choices = string(raw)
 	}
 	_, err := db.ExecContext(ctx, `
-		insert into bridge_messages (session, chat, id, shared, at, medium, played, choices, said)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		insert into bridge_messages (session, chat, id, shared, at, medium, played, choices, said, words)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		on conflict (session, chat, id) do update set
 			medium = excluded.medium, played = excluded.played, choices = excluded.choices,
-			said = bridge_messages.said or excluded.said
-			where $10`,
-		session, at.chat, at.id, !strings.HasPrefix(at.chat, "-100"), millis(message.at), message.medium, message.played, choices, message.said, over)
+			words = excluded.words, said = bridge_messages.said or excluded.said
+			where $11`,
+		session, at.chat, at.id, !strings.HasPrefix(at.chat, "-100"), millis(message.at), message.medium, message.played, choices, message.said, message.words, over)
 	return err
 }
 

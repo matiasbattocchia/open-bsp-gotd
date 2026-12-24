@@ -516,7 +516,7 @@ func (s *Store) createTables(ctx context.Context) error {
 			primary key (session, chat)
 		)`,
 		// The messages each session admitted, by their numbers and with nothing of
-		// what they said (index.go); shared is one numbered with the account's own,
+		// what they said but a hash (index.go); shared is one numbered with the account's own,
 		// in a direct chat or a basic group.
 		`create table if not exists bridge_messages (
 			session text not null,
@@ -527,6 +527,7 @@ func (s *Store) createTables(ctx context.Context) error {
 			medium  text not null default '',
 			played  boolean not null default false,
 			choices text not null default '',
+			words   text not null default '',
 			said    boolean not null,
 			primary key (session, chat, id)
 		)`,

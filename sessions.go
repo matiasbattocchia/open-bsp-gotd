@@ -157,9 +157,9 @@ type Manager struct {
 	// What Telegram said of each account's rate (limits.go).
 	limits limits
 
-	// How a group's member count is read when a rule needs it and nothing says it,
-	// ok false when the read fails; nil reads none.
-	readGroupSize func(ctx context.Context, session *Session, chat string) (members int, ok bool)
+	// How a group's member count is read when a rule needs it and nothing says it: 0
+	// when Telegram will not tell, an error while it may yet; nil reads none.
+	readGroupSize func(ctx context.Context, session *Session, chat string) (members int, err error)
 
 	// The manager's clock.
 	clock func() time.Time

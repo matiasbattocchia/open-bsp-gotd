@@ -70,6 +70,7 @@ type chatStates struct {
 	mu     sync.Mutex
 	known  map[string]*chatState // nil for a chat nothing is known of
 	failed map[string]time.Time  // when a chat's read last failed
+	untold map[string]time.Time  // when Telegram last refused to tell a group's size
 }
 
 func (c *chatStates) set(chat string, state *chatState) {
@@ -142,6 +143,7 @@ func (r *run) chatFacts(ctx context.Context, chat string) (kind chatKind, name s
 		return 0, "", 0, err
 	}
 	members = state.Members
+	defer func() { name = clean(name) }()
 	switch named := r.chats[chat].(type) {
 	case *tg.Chat:
 		return chatGroup, named.Title, named.ParticipantsCount, nil
@@ -438,24 +440,40 @@ func muteOf(settings tg.PeerNotifySettings) *int {
 }
 
 // groupSize is how the filter's judge learns the size of a group nothing said it
-// of (Manager.readGroupSize): one read of the chat.
-func (m *Manager) groupSize(ctx context.Context, session *Session, chat string) (int, bool) {
+// of (Manager.readGroupSize): one read of the chat. It answers 0 for a group Telegram
+// will not tell the size of, and an error while it may yet: the group is not judged
+// till then.
+func (m *Manager) groupSize(ctx context.Context, session *Session, chat string) (int, error) {
 	r := m.newRun(session, nil, nil)
 	state, err := r.chatState(ctx, chat)
 	if err != nil {
-		return 0, false
+		return 0, err
 	}
 	if state.Members > 0 {
-		return state.Members, true
+		return state.Members, nil
+	}
+	states := &session.states
+	states.mu.Lock()
+	untold := states.untold[chat]
+	states.mu.Unlock()
+	if m.now().Sub(untold) < CHAT_READ_RETRY {
+		return 0, nil
 	}
 	full, err := m.readFullChat(ctx, session, chat)
-	if err != nil || full.members == 0 {
-		if err != nil {
-			m.log.Warn("a group's size is not read: it passes the rule", "session", session.key(), "chat", chat, "error", err)
+	if refusedForGood(err) || errors.Is(err, errUnknownPeer) {
+		m.log.Warn("a group's size is not read: it passes the rule", "session", session.key(), "chat", chat, "error", err)
+		states.mu.Lock()
+		if states.untold == nil {
+			states.untold = make(map[string]time.Time)
 		}
-		return 0, false
+		states.untold[chat] = m.now()
+		states.mu.Unlock()
+		return 0, nil
 	}
-	return full.members, true
+	if err != nil {
+		return 0, err
+	}
+	return full.members, nil
 }
 
 // chatLine adds a chat's line about itself, with what every line says of its chat.

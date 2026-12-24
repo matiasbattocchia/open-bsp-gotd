@@ -182,7 +182,7 @@ func isAdmin(class tg.ChannelParticipantClass) bool {
 // edited is a message as it now stands. Telegram sends an edit for more than its
 // author's: a count, a tally, a live location's next point come as edits it marks
 // hidden, or with no date. Those say nothing, but for a bot's buttons when they
-// moved.
+// moved, or its words, which a bot may change under the same mark.
 func (r *run) edited(ctx context.Context, update tg.UpdateClass, class tg.MessageClass) error {
 	msg, ok := class.(*tg.Message)
 	if !ok {
@@ -205,14 +205,15 @@ func (r *run) edited(ctx context.Context, update tg.UpdateClass, class tg.Messag
 	// what the bridge does not remember may have moved: said, it is remembered from here
 	buttons := (was == nil && now.choices != nil) || (was != nil && !sameChoices(was.choices, now.choices))
 	medium := was == nil || was.medium != now.medium
-	if (!dated || msg.EditHide || now.medium == "live") && !buttons {
+	reworded := was != nil && was.words != wordsOf(now.content)
+	if (!dated || msg.EditHide || now.medium == "live") && !buttons && !reworded {
 		return r.drop(update, "an edit nobody made")
 	}
 	sent := unix(msg.Date)
 	if was != nil {
 		sent = was.at
 	}
-	r.note(key, indexed{at: sent, medium: now.medium, played: now.played, choices: now.choices, said: was != nil && was.said})
+	r.note(key, indexed{at: sent, medium: now.medium, played: now.played, choices: now.choices, words: wordsOf(now.content), said: was != nil && was.said})
 
 	f, err := r.factsOf(ctx, chat, at)
 	if err != nil {

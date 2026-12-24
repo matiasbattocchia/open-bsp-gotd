@@ -116,9 +116,7 @@ func (m *Manager) oweReadBack(ctx context.Context, session *Session, channelID i
 	if dialog, ok := long.Dialog.(*tg.Dialog); ok {
 		owed.until = dialog.TopMessage
 	}
-	if err := m.persist(ctx, "peers", func(ctx context.Context) error {
-		return session.peers.meet(ctx, long.Users, long.Chats)
-	}); err != nil {
+	if err := m.meetAll(ctx, session, long.Users, long.Chats); err != nil {
 		return err
 	}
 	// The chat's own time, not the account's: by now the account may have been told

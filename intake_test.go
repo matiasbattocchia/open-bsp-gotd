@@ -803,3 +803,49 @@ func TestTheIndexForgets(t *testing.T) {
 	}
 	eventually(t, "the old one is forgotten", func() bool { return fmt.Sprint(kept()) == "[2]" })
 }
+
+// A name no store takes is one it can: a NUL is left out, and what is no UTF-8 replaced.
+// Catches a session stopped for good by one person's name.
+func TestANameNoStoreTakesStopsNobody(t *testing.T) {
+	b := newBridge(t)
+	session, _ := b.talking("acme")
+	ctx, cancel := context.WithTimeout(b.ctx, 10*time.Second)
+	defer cancel()
+	odd, group := *bea, *team
+	odd.FirstName, odd.Username, group.Title = "Be\x00a\xff", "be\x00a", "Te\x00am\xff"
+	file := b.withFile(2, inTeam(), 4, "new")
+	file.Media.(*tg.MessageMediaDocument).Document.(*tg.Document).Attributes = []tg.DocumentAttributeClass{&tg.DocumentAttributeFilename{FileName: "pl\x00an\xff.pdf"}}
+	if err := b.intake(ctx, session, &tg.Updates{
+		Updates: []tg.UpdateClass{message(b.wrote(1, inTeam(), bea.ID, "h\x00i")), message(file)},
+		Users:   []tg.UserClass{&odd}, Chats: []tg.ChatClass{&group},
+	}); err != nil {
+		t.Fatalf("the update is not taken: %v", err)
+	}
+	said := b.says(session)
+	if len(said.Messages) != 2 || said.Messages[0].SenderName != "Bea\uFFFD Ruiz" || said.Messages[0].ConversationName != "Team\uFFFD" ||
+		said.Messages[1].Content.File == nil || said.Messages[1].Content.File.Name != "plan\uFFFD.pdf" {
+		t.Errorf("they say %s", jsonOf(t, said))
+	}
+	if known, _, _ := session.peers.get(b.ctx, beaChat); known.name != "Bea\uFFFD Ruiz" || known.username != "bea" {
+		t.Errorf("Bea is kept as %+v", known)
+	}
+}
+
+// Telegram marks some edits hidden, and one of a message's own words is told all the
+// same. Catches a bot's answer left at its first line.
+func TestAHiddenEditOfTheWordsIsTold(t *testing.T) {
+	b := newBridge(t)
+	session, _ := b.talking("acme")
+	b.hears(session, message(b.wrote(5, inTeam(), bot.ID, "Thinking")))
+	b.says(session)
+	edit := func(words string) tg.UpdateClass {
+		msg := b.wrote(5, inTeam(), bot.ID, words)
+		msg.SetEditDate(b.date())
+		msg.EditHide = true
+		return &tg.UpdateEditMessage{Message: msg}
+	}
+	b.hears(session, edit("Thinking"), edit("It is four"), edit("It is four"))
+	if said := b.says(session); len(said.Edits) != 1 || said.Edits[0].Text != "It is four" {
+		t.Errorf("it says %s", jsonOf(t, said))
+	}
+}

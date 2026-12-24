@@ -272,9 +272,7 @@ func (m *Manager) intake(ctx context.Context, session *Session, u tg.UpdatesClas
 	session.taking.Lock()
 	defer session.taking.Unlock()
 	r := m.newRun(session, batch.Users, batch.Chats)
-	if err := m.persist(ctx, "peers", func(ctx context.Context) error {
-		return session.peers.meet(ctx, batch.Users, batch.Chats)
-	}); err != nil {
+	if err := m.meetAll(ctx, session, batch.Users, batch.Chats); err != nil {
 		return err
 	}
 	for _, update := range batch.Updates {

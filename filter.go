@@ -204,7 +204,8 @@ func (r *filterRule) admit(item filterItem) filterVerdict {
 	return admitMode
 }
 
-// errUnjudged is an item intake could not judge: the rule did not read. It is
+// errUnjudged is an item intake could not judge: the rule did not read, or the size of
+// a group that the rule asks for, which Telegram may tell later. It is
 // held back, never dropped, and no try of its update is counted for it: nothing
 // is wrong with the update, and it is judged once the rule reads (API.md: a rule
 // that cannot be read stops intake until it can be, and nothing is lost for it).
@@ -215,10 +216,11 @@ var errUnjudged = errors.New("not judged")
 // chat when it is due (chats.go). It answers the verdict, or errUnjudged, or the
 // error of a record or an announcement not written.
 func (m *Manager) admit(ctx context.Context, session *Session, s sighting) (filterVerdict, error) {
-	verdict, err := m.judgeChat(ctx, session, s)
+	verdict, members, err := m.judge(ctx, session, s)
 	if err != nil {
 		return verdict, fmt.Errorf("%w: %w", errUnjudged, err)
 	}
+	s.members = members // a size read is kept: it is read once
 	return verdict, m.sawChat(ctx, session, s, verdict)
 }
 
@@ -226,16 +228,23 @@ func (m *Manager) admit(ctx context.Context, session *Session, s sighting) (filt
 // it answers at once, reading nothing of the chat. An error means it could not
 // judge, the verdict meaningless: the rule, or the chat's record, cannot be read.
 func (m *Manager) judgeChat(ctx context.Context, session *Session, s sighting) (filterVerdict, error) {
+	verdict, _, err := m.judge(ctx, session, s)
+	return verdict, err
+}
+
+// judge is judgeChat, answering beside the verdict the size it was made with, 0 when
+// nobody knows it.
+func (m *Manager) judge(ctx context.Context, session *Session, s sighting) (filterVerdict, int, error) {
 	rule, err := m.store.Filter(ctx, session.key().String())
 	if err != nil {
-		return refuseMode, err
+		return refuseMode, 0, err
 	}
 	if rule == nil {
-		return admitNoRule, nil
+		return admitNoRule, s.members, nil
 	}
 	known, err := m.knownChat(ctx, session, s.chat)
 	if err != nil {
-		return refuseMode, err
+		return refuseMode, 0, err
 	}
 	item := filterItem{line: s.line, kind: s.kind, chat: s.chat, was: known.movedFrom, members: s.members}
 	if item.members == 0 {
@@ -243,15 +252,15 @@ func (m *Manager) judgeChat(ctx context.Context, session *Session, s sighting) (
 	}
 	verdict := rule.admit(item)
 	// a group of unknown size, passed for it, is judged by its size once a read of
-	// the group has it; it passes only when that read fails
+	// the group has it; it passes only when Telegram refuses that read
 	if verdict == admitMode && item.kind == chatGroup && item.line != lineMembership && item.members == 0 &&
 		rule.WatchOnly.MinMembers > 0 && m.readGroupSize != nil {
-		if members, ok := m.readGroupSize(ctx, session, s.chat); ok {
-			item.members = members
-			verdict = rule.admit(item)
+		if item.members, err = m.readGroupSize(ctx, session, s.chat); err != nil {
+			return refuseMode, 0, fmt.Errorf("the size of %s, which the rule asks for, is not read: %w", s.chat, err)
 		}
+		verdict = rule.admit(item)
 	}
-	return verdict, nil
+	return verdict, item.members, nil
 }
 
 // filterCache holds each session's rule as the store has it, read once: the judge
@@ -439,6 +448,9 @@ func (m *Manager) restoreRule(ctx context.Context, key string, rule *filterRule)
 // waits for the rule rather than judge without it. It clears once the rule
 // reads, so a consumer tries again; a 500 would say the bridge failed.
 func ruleUnavailable(w http.ResponseWriter, err error) {
+	if limitedAnswer(w, err, unsent) {
+		return
+	}
 	apiError(w, http.StatusServiceUnavailable, "filter_unavailable",
 		"the session's rule cannot be read: "+err.Error(), nil)
 }

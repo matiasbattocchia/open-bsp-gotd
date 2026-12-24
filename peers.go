@@ -164,6 +164,21 @@ func (s *peerStore) meet(ctx context.Context, users []tg.UserClass, chats []tg.C
 	return nil
 }
 
+// meetAll is meet for what Telegram sends by itself, tried until it lands. Whom the store
+// refuses every time while it takes others is let go: what they wrote is not held for
+// their name.
+func (m *Manager) meetAll(ctx context.Context, session *Session, users []tg.UserClass, chats []tg.ChatClass) error {
+	tries := 0
+	return m.persist(ctx, "peers", func(ctx context.Context) error {
+		err := session.peers.meet(ctx, users, chats)
+		if tries++; err != nil && tries >= INTAKE_TRIES && m.takesWrites(ctx, session) == nil {
+			m.log.Error("the store refuses whom an update names: they are not kept", "session", session.key(), "error", err)
+			return nil
+		}
+		return err
+	})
+}
+
 func personPeer(user *tg.User) peer {
 	p := peer{
 		kind: peerPerson, hash: user.AccessHash, name: personName(user), username: handleOf(user.Username, user.Usernames),
@@ -180,9 +195,9 @@ func personPeer(user *tg.User) peer {
 func chatPeer(class tg.ChatClass) (address string, p peer, ok bool) {
 	switch chat := class.(type) {
 	case *tg.Chat:
-		return groupAddress(chat.ID), peer{kind: peerGroup, name: chat.Title}, true
+		return groupAddress(chat.ID), peer{kind: peerGroup, name: clean(chat.Title)}, true
 	case *tg.Channel:
-		p := peer{kind: peerBig, hash: chat.AccessHash, name: chat.Title, username: handleOf(chat.Username, chat.Usernames), glimpse: chat.Min}
+		p := peer{kind: peerBig, hash: chat.AccessHash, name: clean(chat.Title), username: handleOf(chat.Username, chat.Usernames), glimpse: chat.Min}
 		if chat.Broadcast {
 			p.kind = peerBroadcast
 		}
@@ -193,18 +208,24 @@ func chatPeer(class tg.ChatClass) (address string, p peer, ok bool) {
 
 // personName is a person's first and last name as one.
 func personName(user *tg.User) string {
-	return strings.TrimSpace(user.FirstName + " " + user.LastName)
+	return strings.TrimSpace(clean(user.FirstName + " " + user.LastName))
+}
+
+// clean is a name as every store takes it: what is no UTF-8 is replaced, and a NUL,
+// which Postgres refuses in any text, is taken out.
+func clean(name string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(name, "\uFFFD"), "\x00", "")
 }
 
 // handleOf is the @handle somebody goes by: the one Telegram gives, or the first
 // in use of those it lists.
 func handleOf(username string, listed []tg.Username) string {
 	if username != "" {
-		return username
+		return clean(username)
 	}
 	for _, one := range listed {
 		if one.Active {
-			return one.Username
+			return clean(one.Username)
 		}
 	}
 	return ""

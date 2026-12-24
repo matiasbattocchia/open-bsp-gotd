@@ -218,8 +218,9 @@ func refuse(w http.ResponseWriter, err error, extra map[string]any) {
 // which the same call meets again. Its 500s, and the negative codes a data center
 // too busy to answer gives, clear by themselves.
 func refusedForGood(err error) bool {
+	var limited *rateLimited // which wraps what Telegram said, a 420
 	refused, ok := tgerr.As(err)
-	return ok && refused.Code >= 400 && refused.Code < 500 && !telegram.IsAuthLost(err)
+	return ok && refused.Code >= 400 && refused.Code < 500 && !errors.As(err, &limited) && !telegram.IsAuthLost(err)
 }
 
 // handleLogout logs a session out and forgets it; with ?logout=false, it releases

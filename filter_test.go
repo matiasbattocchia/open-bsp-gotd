@@ -6,6 +6,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 )
 
 // The judge, step by step, in API.md's order. Each row is a way a rule can let
@@ -95,9 +100,9 @@ func TestAGroupIsSizedByWhatIsKnownOfIt(t *testing.T) {
 	session := b.pair(testOwner)
 	b.rule(session, `{"revision": "a", "mode": "all", "watch_only": {"min_members": 50}}`)
 	reads, answer := 0, 0
-	b.readGroupSize = func(context.Context, *Session, string) (int, bool) {
+	b.readGroupSize = func(context.Context, *Session, string) (int, error) {
 		reads++
-		return answer, answer > 0
+		return answer, nil
 	}
 	judge := func(s sighting) filterVerdict {
 		t.Helper()
@@ -221,5 +226,63 @@ func TestARuleThatDoesNotReadJudgesNothing(t *testing.T) {
 	}
 	if items := b.items(session); len(items) != 0 {
 		t.Errorf("said of an item it did not judge: %+v", items)
+	}
+}
+
+// A group whose size its rule asks for is read once, and one Telegram is too busy to
+// tell of is not judged until it tells: nothing of it passes meanwhile. One Telegram
+// will not tell of passes, and is not asked about at every message. Catches a refused
+// group let in by the flood its own reads made.
+func TestAGroupsSizeIsReadOnce(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.rule(session, `{"revision":"r1","mode":"all","watch_only":{"min_members":50}}`)
+	b.limits.now = b.now
+	tells := f.answers["channels.getFullChannel"]
+	when(f, func(*tg.ChannelsGetFullChannelRequest) (bin.Encoder, error) {
+		return nil, tgerr.New(420, "FLOOD_WAIT_300")
+	})
+	heard := make(chan struct{})
+	go func() {
+		defer close(heard)
+		for i := 1; i <= 5; i++ {
+			b.hears(session, message(b.wrote(i, inForum(), bea.ID, "secret")))
+		}
+	}()
+	eventually(t, "it is asked for", func() bool { return f.count("channels.getFullChannel") == 1 })
+	time.Sleep(3 * PERSIST_RETRY_MAX)
+	if said := b.items(session); len(said) != 0 {
+		t.Errorf("a group nobody judged says %s", jsonOf(t, said))
+	}
+	f.mu.Lock()
+	f.answers["channels.getFullChannel"] = tells
+	f.mu.Unlock()
+	b.pass(301 * time.Second)
+	<-heard
+	b.restart()
+	session = b.Get(testKey)
+	f = b.answering(session)
+	b.hears(session, message(b.wrote(6, inForum(), bea.ID, "secret")))
+	if said := b.says(session); len(said.Messages) != 0 || f.count("channels.getFullChannel") != 0 {
+		t.Errorf("a group of 300 says %s, its size read again %d times", jsonOf(t, said), f.count("channels.getFullChannel"))
+	}
+
+	when(f, func(*tg.MessagesGetFullChatRequest) (bin.Encoder, error) {
+		return nil, tgerr.New(400, "CHAT_ID_INVALID")
+	})
+	unsized := *team
+	unsized.ParticipantsCount = 0
+	for i := 7; i <= 9; i++ {
+		if err := b.intake(b.ctx, session, &tg.Updates{
+			Updates: []tg.UpdateClass{message(b.wrote(i, inTeam(), bea.ID, "hi"))}, Users: []tg.UserClass{bea}, Chats: []tg.ChatClass{&unsized},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if said := b.says(session); len(said.Messages) != 3 {
+		t.Errorf("a group Telegram will not size says %s", jsonOf(t, said))
+	}
+	if n := f.count("messages.getFullChat"); n > 2 { // for its size, and for its line
+		t.Errorf("it is asked about %d times", n)
 	}
 }

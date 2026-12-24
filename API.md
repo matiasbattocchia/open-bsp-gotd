@@ -684,7 +684,8 @@ In order, the first that applies decides:
 4. Mode `none`: refused.
 5. Mode `all`: admitted, unless `watch_only` refuses it. A group whose member
    count the bridge does not know is read once to learn it, and admitted if
-   that read fails. Membership lines (`joined`, `left`) skip this step: they
+   the platform refuses that read; while it asks to wait, or is out of reach,
+   the group's items wait too. Membership lines (`joined`, `left`) skip this step: they
    are judged by mode and lists alone.
 
 The account's own chat (Telegram's Saved Messages, WhatsApp's chat with itself)
