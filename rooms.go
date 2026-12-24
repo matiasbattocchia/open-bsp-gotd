@@ -247,6 +247,17 @@ func (r *run) chatChanged(ctx context.Context, update tg.UpdateClass, chat strin
 	if ok, err := r.admits(ctx, lineTraffic, chat, time.Time{}, 0); !ok || err != nil {
 		return err
 	}
+	if channel, ok := r.chats[chat].(*tg.Channel); ok {
+		// one the session does not follow yet: it will from its next message, and what
+		// was said before that, if the account joined it meanwhile, nobody tells of
+		if _, followed, err := r.session.sync.GetChannelPts(ctx, 0, channel.ID); err != nil {
+			return err
+		} else if !followed {
+			if err := r.m.oweSinceJoined(ctx, r.session, channel); err != nil {
+				return err
+			}
+		}
+	}
 	if admin != was.Admin && was.Title != "" {
 		line := WebhookRoom{Address: chat, Promoted: []groupMember{r.self()}}
 		if !admin {

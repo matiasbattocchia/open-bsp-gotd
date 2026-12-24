@@ -39,6 +39,9 @@ type indexed struct {
 	played bool
 	// What it offers, nil when it offers nothing.
 	choices *InteractiveData
+	// The message itself was delivered, not only what happened to it since: an edit is
+	// told of a message the bridge missed as of any other.
+	said bool
 }
 
 // externalID is a message's id on the wire (CONTRACT.md, Telegram's numbers).
@@ -87,7 +90,7 @@ func (r *run) note(at messageKey, message indexed) {
 
 func (s *Store) indexed(ctx context.Context, session string, at messageKey) (*indexed, error) {
 	return scanIndexed(s.DB.QueryRowContext(ctx, `
-		select at, medium, played, choices from bridge_messages where session = $1 and chat = $2 and id = $3`,
+		select at, medium, played, choices, said from bridge_messages where session = $1 and chat = $2 and id = $3`,
 		session, at.chat, at.id))
 }
 
@@ -97,7 +100,7 @@ func scanIndexed(row *sql.Row) (*indexed, error) {
 		at      int64
 		choices string
 	)
-	err := row.Scan(&at, &message.medium, &message.played, &choices)
+	err := row.Scan(&at, &message.medium, &message.played, &choices, &message.said)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -171,12 +174,13 @@ func writeIndexed(ctx context.Context, db execer, session string, at messageKey,
 		choices = string(raw)
 	}
 	_, err := db.ExecContext(ctx, `
-		insert into bridge_messages (session, chat, id, shared, at, medium, played, choices)
-		values ($1, $2, $3, $4, $5, $6, $7, $8)
+		insert into bridge_messages (session, chat, id, shared, at, medium, played, choices, said)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		on conflict (session, chat, id) do update set
-			medium = excluded.medium, played = excluded.played, choices = excluded.choices
-			where $9`,
-		session, at.chat, at.id, !strings.HasPrefix(at.chat, "-100"), millis(message.at), message.medium, message.played, choices, over)
+			medium = excluded.medium, played = excluded.played, choices = excluded.choices,
+			said = bridge_messages.said or excluded.said
+			where $10`,
+		session, at.chat, at.id, !strings.HasPrefix(at.chat, "-100"), millis(message.at), message.medium, message.played, choices, message.said, over)
 	return err
 }
 

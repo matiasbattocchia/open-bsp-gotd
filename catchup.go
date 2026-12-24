@@ -96,12 +96,16 @@ func (c *catchUp) UpdatesGetChannelDifference(
 
 // readBack is what a session has to read back of a `-100` chat: the messages past
 // after, or, of a chat the bridge had seen no message in, those since then; through
-// until, the newest there was when Telegram cut the catch-up.
+// until, the newest there was when Telegram cut the catch-up, 0 for the newest there
+// is. Cuts tells a catch-up cut again while it was read from the one it was read for,
+// and tries is how often it failed.
 type readBack struct {
 	chat  string
 	after int
 	since time.Time
 	until int
+	cuts  int
+	tries int
 }
 
 // oweReadBack notes that a chat is to be read back, before gotd passes over what
@@ -117,7 +121,12 @@ func (m *Manager) oweReadBack(ctx context.Context, session *Session, channelID i
 	}); err != nil {
 		return err
 	}
-	since, err := session.sync.since(ctx)
+	// The chat's own time, not the account's: by now the account may have been told
+	// everything up to this moment, and this chat was not.
+	since, err := session.sync.channelSince(ctx, channelID)
+	if err == nil && since.IsZero() {
+		since, err = session.sync.since(ctx)
+	}
 	if err != nil {
 		return err
 	}
@@ -148,7 +157,7 @@ func (s *Session) owes() {
 func (s *Store) saveReadBack(ctx context.Context, session string, owed readBack) error {
 	_, err := s.DB.ExecContext(ctx, `
 		insert into bridge_readbacks (session, chat, after_message, since_at, until_message) values ($1, $2, $3, $4, $5)
-		on conflict (session, chat) do update set until_message = excluded.until_message`,
+		on conflict (session, chat) do update set until_message = excluded.until_message, cuts = bridge_readbacks.cuts + 1`,
 		session, owed.chat, owed.after, millis(owed.since), owed.until)
 	return err
 }
@@ -156,7 +165,8 @@ func (s *Store) saveReadBack(ctx context.Context, session string, owed readBack)
 // readBacks are what a session still has to read back.
 func (s *Store) readBacks(ctx context.Context, session string) ([]readBack, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		select chat, after_message, since_at, until_message from bridge_readbacks where session = $1 order by chat`, session)
+		select chat, after_message, since_at, until_message, cuts, tries from bridge_readbacks
+		where session = $1 order by tries, chat`, session)
 	if err != nil {
 		return nil, fmt.Errorf("read what is to be read back: %w", err)
 	}
@@ -167,7 +177,7 @@ func (s *Store) readBacks(ctx context.Context, session string) ([]readBack, erro
 			one   readBack
 			since int64
 		)
-		if err := rows.Scan(&one.chat, &one.after, &since, &one.until); err != nil {
+		if err := rows.Scan(&one.chat, &one.after, &since, &one.until, &one.cuts, &one.tries); err != nil {
 			return nil, err
 		}
 		one.since = fromMillis(since)

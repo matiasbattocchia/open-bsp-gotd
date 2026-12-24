@@ -206,8 +206,13 @@ func (b *bridge) items(session *Session) []StreamItem {
 // batches are the stream's batches, decoded, in order.
 func (b *bridge) batches(session *Session) []WebhookBatch {
 	b.t.Helper()
+	return b.batchesIn(b.items(session))
+}
+
+func (b *bridge) batchesIn(items []StreamItem) []WebhookBatch {
+	b.t.Helper()
 	var batches []WebhookBatch
-	for _, item := range b.items(session) {
+	for _, item := range items {
 		if item.Type == itemBatch {
 			var batch WebhookBatch
 			decode(b.t, item.Body, &batch)
@@ -241,12 +246,18 @@ func decode(t *testing.T, raw []byte, into any) {
 // drain acknowledges everything in the session's stream.
 func (b *bridge) drain(session *Session) {
 	b.t.Helper()
-	items := b.items(session)
+	b.acknowledges(session, b.items(session))
+}
+
+// acknowledges acknowledges items read of the session's stream, and none that landed
+// since.
+func (b *bridge) acknowledges(session *Session, items []StreamItem) {
+	b.t.Helper()
 	if len(items) == 0 {
 		return
 	}
 	last, _ := streamCursor(items[len(items)-1].Cursor)
-	if err := b.stream.acknowledge(b.ctx, session.key().String(), last); err != nil {
+	if _, err := b.stream.acknowledge(b.ctx, session.key().String(), last); err != nil {
 		b.t.Fatal(err)
 	}
 }

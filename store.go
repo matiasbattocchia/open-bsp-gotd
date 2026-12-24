@@ -247,25 +247,30 @@ func openPostgres(ctx context.Context, databaseURL string, log *slog.Logger) (*S
 		db.Close()
 		return nil, err
 	}
-	if _, err := db.ExecContext(ctx, "create schema if not exists "+schemaName); err != nil {
-		release()
-		db.Close()
-		return nil, fmt.Errorf("create schema: %w", err)
-	}
 	return &Store{DB: db, dialect: "postgres", log: log, now: time.Now, release: release, lost: lost}, nil
 }
 
-// LOCK_CHECK is how often the connection holding a Postgres store is checked.
-var LOCK_CHECK = 10 * time.Second
+// Postgres lets a lock go the moment the connection holding it dies, which its holder
+// only learns by asking. So each asks every HOLD_CHECK, takes no answer within
+// HOLD_ANSWER for a no, and stops at once; and whoever takes a store that was not
+// let go on purpose waits HOLD_GRACE before it dials anybody, longer than both, for
+// the last holder to have stopped.
+var (
+	HOLD_CHECK  = time.Second
+	HOLD_ANSWER = 5 * time.Second
+	HOLD_GRACE  = 10 * time.Second
+)
 
 // holdAdvisory holds the Postgres store: a session-level advisory lock, keyed by
 // the bridge's name and the search_path it runs on, on a connection kept for the
 // process's life. Postgres lets the lock go when that connection ends, so the
-// connection is checked, and lost is closed the moment it fails. A pooler in
+// connection is checked, and lost is closed the moment it fails. bridge_hold says
+// whether the last holder let go itself, its clients closed. A pooler in
 // transaction mode hands each statement to another server session, where no
 // session lock holds: the store needs a direct connection, or a pooler in
 // session mode.
 func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() error, chan struct{}, error) {
+	every, answer, grace := HOLD_CHECK, HOLD_ANSWER, HOLD_GRACE
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("hold the store: %w", err)
@@ -280,16 +285,51 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 		conn.Close()
 		return nil, nil, fmt.Errorf("hold the store: %w", err)
 	}
+	letGo := func() error {
+		_, _ = conn.ExecContext(context.Background(),
+			`select pg_advisory_unlock(hashtext('open-bsp-gotd'), hashtext(current_setting('search_path')))`)
+		return conn.Close()
+	}
+
+	released := true
+	for _, statement := range []string{
+		"create schema if not exists " + schemaName,
+		"create table if not exists bridge_hold (one integer primary key, released boolean not null)",
+	} {
+		if _, err = conn.ExecContext(ctx, statement); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		if err = conn.QueryRowContext(ctx, `select released from bridge_hold`).Scan(&released); errors.Is(err, sql.ErrNoRows) {
+			err = nil
+		}
+	}
+	if err == nil && !released {
+		log.Warn("the store's last holder did not let it go: giving it time to notice", "wait", grace)
+		err = sleep(ctx, grace)
+	}
+	if err == nil { // which asks once more whether the hold is still there
+		_, err = conn.ExecContext(ctx, `
+			insert into bridge_hold (one, released) values (1, false) on conflict (one) do update set released = false`)
+	}
+	if err != nil {
+		letGo()
+		return nil, nil, fmt.Errorf("hold the store: %w", err)
+	}
+
 	lost := make(chan struct{})
 	done := make(chan struct{})
+	checking := make(chan struct{})
 	go func() {
+		defer close(checking)
 		for {
 			select {
 			case <-done:
 				return
-			case <-time.After(LOCK_CHECK):
+			case <-time.After(every):
 			}
-			check, cancel := context.WithTimeout(context.Background(), LOCK_CHECK)
+			check, cancel := context.WithTimeout(context.Background(), answer)
 			err := conn.PingContext(check)
 			cancel()
 			if err != nil {
@@ -301,9 +341,9 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 	}()
 	return func() error {
 		close(done)
-		_, _ = conn.ExecContext(context.Background(),
-			`select pg_advisory_unlock(hashtext('open-bsp-gotd'), hashtext(current_setting('search_path')))`)
-		return conn.Close()
+		<-checking
+		_, _ = conn.ExecContext(context.Background(), `update bridge_hold set released = true`)
+		return letGo()
 	}, lost, nil
 }
 
@@ -356,6 +396,12 @@ func (s *Store) createTables(ctx context.Context) error {
 			queued_at bigint not null
 		)`,
 		`create index if not exists bridge_stream_session on bridge_stream (session, id)`,
+		// The highest cursor each stream's reader was given: one above it is another
+		// store's.
+		`create table if not exists bridge_stream_read (
+			session text primary key,
+			handed  bigint not null
+		)`,
 		`create table if not exists bridge_stream_media (
 			id        text primary key,
 			session   text not null,
@@ -417,7 +463,7 @@ func (s *Store) createTables(ctx context.Context) error {
 			primary key (session, chat)
 		)`,
 		// Where each session is in Telegram's updates (sync_state.go): the account's
-		// sequence, and each -100 chat's by its bare id.
+		// sequence, and each -100 chat's by its bare id, with when it was last there.
 		`create table if not exists bridge_sync (
 			session text primary key,
 			pts     integer not null,
@@ -429,17 +475,21 @@ func (s *Store) createTables(ctx context.Context) error {
 			session text not null,
 			channel bigint not null,
 			pts     integer not null,
+			at      bigint not null default 0,
 			primary key (session, channel)
 		)`,
 		// The -100 chats Telegram would not catch a session up on, to be read back
 		// from their history (catchup.go): from the message past after_message, or from
-		// since_at when the bridge had seen none, through until_message.
+		// since_at when the bridge had seen none, through until_message. cuts counts how
+		// often Telegram cut it since, and tries how often reading it failed.
 		`create table if not exists bridge_readbacks (
 			session text not null,
 			chat    text not null,
 			after_message integer not null default 0,
 			since_at bigint not null default 0,
 			until_message integer not null default 0,
+			cuts integer not null default 1,
+			tries integer not null default 0,
 			primary key (session, chat)
 		)`,
 		// Whom and what each session has met (peers.go): what a call must know to
@@ -477,6 +527,7 @@ func (s *Store) createTables(ctx context.Context) error {
 			medium  text not null default '',
 			played  boolean not null default false,
 			choices text not null default '',
+			said    boolean not null,
 			primary key (session, chat, id)
 		)`,
 		`create index if not exists bridge_messages_id on bridge_messages (session, id)`,

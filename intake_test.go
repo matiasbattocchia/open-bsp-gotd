@@ -79,7 +79,8 @@ func (b *bridge) hears(session *Session, updates ...tg.UpdateClass) {
 func (b *bridge) says(session *Session) WebhookBatch {
 	b.t.Helper()
 	var all WebhookBatch
-	for _, batch := range b.batches(session) {
+	items := b.items(session)
+	for _, batch := range b.batchesIn(items) {
 		all.Messages = append(all.Messages, batch.Messages...)
 		all.Statuses = append(all.Statuses, batch.Statuses...)
 		all.Contacts = append(all.Contacts, batch.Contacts...)
@@ -89,7 +90,7 @@ func (b *bridge) says(session *Session) WebhookBatch {
 		all.Typing = append(all.Typing, batch.Typing...)
 		all.ChatSeen = append(all.ChatSeen, batch.ChatSeen...)
 	}
-	b.drain(session)
+	b.acknowledges(session, items)
 	return all
 }
 

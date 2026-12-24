@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -48,6 +49,8 @@ type streamLane struct {
 	write sync.Mutex
 	// Closed when an item lands, and replaced: whoever waits on it wakes.
 	landed chan struct{}
+	// The last cursor refused, so that it is logged once.
+	refused atomic.Int64
 }
 
 // What an item is: a batch of traffic or a lifecycle word.
@@ -241,15 +244,15 @@ type StreamItem struct {
 	Body   json.RawMessage `json:"body"`
 }
 
-// streamCursor reads a cursor the stream handed out: an item's id, in decimal.
-// The consumer holds it as an opaque string; empty is the start of the stream.
+// streamCursor reads a cursor: an item's id, in decimal. The consumer holds it as
+// an opaque string; empty is the start of the stream.
 func streamCursor(raw string) (int64, error) {
 	if raw == "" {
 		return 0, nil
 	}
 	id, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || id < 0 {
-		return 0, fmt.Errorf("%q is not a cursor this stream handed out", raw)
+		return 0, fmt.Errorf("%q is not a cursor", raw)
 	}
 	return id, nil
 }
@@ -257,9 +260,12 @@ func streamCursor(raw string) (int64, error) {
 // Read acknowledges session's items through after, deleting them and their
 // media, and answers the oldest that follow, at most limit. With none to answer
 // it waits up to wait for one to land, and answers what came; nothing, once the
-// wait is over or the reader is gone.
+// wait is over or the reader is gone. A cursor the stream never handed out
+// acknowledges nothing, and the read starts at the oldest item still owed: its
+// answer carries the cursors to go on from.
 func (s *Stream) Read(ctx context.Context, session string, after int64, limit int, wait time.Duration) ([]StreamItem, error) {
-	if err := s.acknowledge(ctx, session, after); err != nil {
+	after, err := s.acknowledge(ctx, session, after)
+	if err != nil {
 		return nil, err
 	}
 
@@ -271,7 +277,10 @@ func (s *Stream) Read(ctx context.Context, session string, after int64, limit in
 	}
 	for {
 		landed := s.landed(session)
-		items, err := s.items(ctx, session, after, limit)
+		items, last, err := s.items(ctx, session, after, limit)
+		if err == nil && len(items) > 0 {
+			err = s.handOut(ctx, session, last)
+		}
 		if err != nil || len(items) > 0 || expired == nil {
 			return items, err
 		}
@@ -285,40 +294,68 @@ func (s *Stream) Read(ctx context.Context, session string, after int64, limit in
 	}
 }
 
+// handOut keeps last as the highest cursor session's reader was given, before it is
+// given it.
+func (s *Stream) handOut(ctx context.Context, session string, last int64) error {
+	_, err := s.db.ExecContext(ctx, `
+		insert into bridge_stream_read (session, handed) values ($1, $2)
+		on conflict (session) do update set handed = excluded.handed
+		where bridge_stream_read.handed < excluded.handed`, session, last)
+	if err != nil {
+		return fmt.Errorf("keep the cursor handed out: %w", err)
+	}
+	return nil
+}
+
 // acknowledge deletes session's items through after, and the media they named,
-// in one transaction: an item that stays keeps its media.
-func (s *Stream) acknowledge(ctx context.Context, session string, after int64) error {
+// in one transaction: an item that stays keeps its media. It answers where the read
+// starts: after, or the start of the stream for a cursor above the highest handed out.
+// Such a cursor is another store's (the session was moved here, or this store was put
+// back to an earlier day, or begun again), and what is owed below it was never read.
+func (s *Stream) acknowledge(ctx context.Context, session string, after int64) (from int64, err error) {
 	if after <= 0 {
-		return nil
+		return 0, nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer tx.Rollback()
+	var highest int64
+	err = tx.QueryRowContext(ctx, `select handed from bridge_stream_read where session = $1`, session).Scan(&highest)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("read the highest cursor handed out: %w", err)
+	}
+	if after > highest {
+		if s.lane(session).refused.Swap(after) != after { // said once, not at every read
+			s.log.Warn("a cursor is above any the session's stream handed out: it acknowledges nothing, and the read starts at the oldest item owed",
+				"session", session, "after", after, "highest", highest)
+		}
+		return 0, nil
+	}
 	for _, statement := range []string{
 		`delete from bridge_stream_media where session = $1 and item <= $2`,
 		`delete from bridge_stream where session = $1 and id <= $2`,
 	} {
 		if _, err := tx.ExecContext(ctx, statement, session, after); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return tx.Commit()
+	return after, tx.Commit()
 }
 
-func (s *Stream) items(ctx context.Context, session string, after int64, limit int) ([]StreamItem, error) {
+// items reads session's oldest items after a cursor, and the id of the last.
+func (s *Stream) items(ctx context.Context, session string, after int64, limit int) (items []StreamItem, last int64, err error) {
 	rows, err := s.db.QueryContext(ctx, `
 		select id, kind, payload from bridge_stream
 		where session = $1 and id > $2 order by id limit $3`,
 		session, after, limit,
 	)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 
-	var items []StreamItem
 	for rows.Next() {
 		var (
 			id      int64
@@ -326,13 +363,13 @@ func (s *Stream) items(ctx context.Context, session string, after int64, limit i
 			payload string
 		)
 		if err := rows.Scan(&id, &item.Type, &payload); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		item.Cursor = strconv.FormatInt(id, 10)
+		item.Cursor, last = strconv.FormatInt(id, 10), id
 		item.Body = json.RawMessage(payload)
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	return items, last, rows.Err()
 }
 
 // Holds answers whether session's stream still has anything to read.
@@ -445,6 +482,12 @@ func (s *Stream) sweep(ctx context.Context) {
 		where item is not null and not exists (
 		      select 1 from bridge_stream where bridge_stream.id = bridge_stream_media.item)`); err != nil {
 		s.log.Error("dropping media no item holds", "error", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `
+		delete from bridge_stream_read
+		where not exists (select 1 from bridge_stream where bridge_stream.session = bridge_stream_read.session)
+		  and not exists (select 1 from bridge_sessions where bridge_sessions.session = bridge_stream_read.session)`); err != nil {
+		s.log.Error("dropping how far the streams of sessions that are gone were read", "error", err)
 	}
 }
 

@@ -212,7 +212,7 @@ func (r *run) edited(ctx context.Context, update tg.UpdateClass, class tg.Messag
 	if was != nil {
 		sent = was.at
 	}
-	r.note(key, indexed{at: sent, medium: now.medium, played: now.played, choices: now.choices})
+	r.note(key, indexed{at: sent, medium: now.medium, played: now.played, choices: now.choices, said: was != nil && was.said})
 
 	f, err := r.factsOf(ctx, chat, at)
 	if err != nil {

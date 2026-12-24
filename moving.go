@@ -225,9 +225,9 @@ func (s *importedState) keep(ctx context.Context, tx *sql.Tx, session string) er
 	}
 	for _, chat := range s.Channels {
 		if _, err := tx.ExecContext(ctx, `
-			insert into bridge_sync_chats (session, channel, pts) values ($1, $2, $3)
-			on conflict (session, channel) do update set pts = excluded.pts`,
-			session, chat.ID, chat.Pts); err != nil {
+			insert into bridge_sync_chats (session, channel, pts, at) values ($1, $2, $3, $4)
+			on conflict (session, channel) do update set pts = excluded.pts, at = excluded.at`,
+			session, chat.ID, chat.Pts, millis(unix(s.Date))); err != nil {
 			return fmt.Errorf("keep a chat's update state: %w", err)
 		}
 		// Whether it is a group or a channel is said with its first update.

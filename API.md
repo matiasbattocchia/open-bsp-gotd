@@ -286,8 +286,7 @@ logged.
 | `code_type_unsupported` | Telegram | A delivery a server cannot receive (Firebase SMS) |
 | `flood` | Telegram | `retry_after` says when a code can be asked again |
 | `banned` | both | |
-| `rejected` | both | Anything else the platform refused, its words in `error` |
-| `keys_unavailable` | both | The account signed in and the bridge could not keep it, its sealer or its store out of reach for 30 seconds: the account is signed out again, and a session the number had goes on |
+| `rejected` | both | Anything else the platform refused, its words in `error`; also a pairing the bridge could not save, its store or its sealer out of reach, which it unlinks: a session the number had goes on |
 
 ### Pairing a number again
 
@@ -467,7 +466,10 @@ the session's stream.
 - `after` is the `cursor` the last read answered: everything through it is
   acknowledged and leaves the bridge, its media too. Absent or `""`, nothing
   is, and the read starts at the oldest item still owed. A cursor is opaque:
-  send back what was answered.
+  send back what was answered. One above the highest the session was ever
+  answered (the session was moved here, or the bridge's store was put back to an
+  earlier day) acknowledges nothing either: the read starts at the oldest item owed,
+  and a consumer goes on from the cursors of what it is answered.
 - Items come oldest first, at most `limit` (default 20, at most 100). An item's
   `cursor` acknowledges through it; the answer's `cursor` is the last item's, or
   `after` when none came, and is the next `after`.
@@ -1160,7 +1162,9 @@ before it opens any session, and holds it for its life: a Postgres advisory
 lock, or a lock file beside SQLite. A second process waits, answering
 `503 standby` to everything until it holds the lock. A deploy therefore stops
 the old process before the new one serves; the consumer sees `disconnected`,
-a few seconds of `503`, then `connected`.
+a few seconds of `503`, then `connected`. On Postgres a process that ended without
+letting the store go (it was killed, or its connection dropped) is given 10 seconds
+more, since it may be running still: it takes at most 6 to notice, and stops.
 
 open-bsp-whatsmeow tolerates the overlap: the old process hears WhatsApp's
 `StreamReplaced`, and `replaced` is said only if it outlives a two-minute grace.
@@ -1307,5 +1311,5 @@ into open-bsp-whatsmeow's copy when it serves 2.1:
     `DELETE` on a session the platform ended ([A session that
     ended](#a-session-that-ended)). open-bsp-whatsmeow keeps no such session, and
     answers `ended: []`, or nothing.
-12. **`keys_unavailable`**, a pairing's reason ([When pairing
-    fails](#when-pairing-fails)). A 2.0 bridge answers `rejected`.
+12. **A cursor the session was never answered** acknowledges nothing
+    ([Pull](#pull)). A 2.0 bridge deletes whatever is below the one it is sent.

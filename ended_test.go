@@ -363,7 +363,7 @@ func TestASealerOutOfReachHoldsNothingUp(t *testing.T) {
 		_, state, _ = b.step("GET", "/sessions/pending/"+state.Pairing, "")
 		return state.Status == pairError
 	})
-	if state.Reason != "keys_unavailable" {
+	if state.Reason != "rejected" {
 		t.Errorf("it says %+v", state)
 	}
 	eventually(t, "the account is signed out of it", func() bool { return f.count("auth.logOut") == 1 })

@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -110,4 +112,63 @@ func TestOneProcessHoldsAPostgresStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	second.Close()
+}
+
+// Postgres drops the connection a hold is on, as in a failover, and hands the lock to
+// whoever waits: the new holder opens nothing until the old one has stopped. A hold let
+// go on purpose is taken at once. Catches two processes on every account's keys for the
+// time the first takes to notice, which costs the accounts. Runs with TEST_POSTGRES_URL.
+func TestAHoldThatIsLostIsNotTakenWhileItsHolderStillRuns(t *testing.T) {
+	url := os.Getenv("TEST_POSTGRES_URL")
+	if url == "" {
+		t.Skip("TEST_POSTGRES_URL is not set")
+	}
+	defer func(retry, check, answer, grace time.Duration) {
+		HOLD_RETRY, HOLD_CHECK, HOLD_ANSWER, HOLD_GRACE = retry, check, answer, grace
+	}(HOLD_RETRY, HOLD_CHECK, HOLD_ANSWER, HOLD_GRACE)
+	if HOLD_CHECK+HOLD_ANSWER >= HOLD_GRACE {
+		t.Errorf("a new holder waits %s, and the old one may take %s to notice", HOLD_GRACE, HOLD_CHECK+HOLD_ANSWER)
+	}
+	HOLD_RETRY, HOLD_CHECK, HOLD_ANSWER, HOLD_GRACE = 10*time.Millisecond, 300*time.Millisecond, 500*time.Millisecond, 1500*time.Millisecond
+	dsn := testDSN(t)
+	openTestStore(t, dsn).Close()
+	began := time.Now()
+	first := openTestStore(t, dsn)
+	if waited := time.Since(began); waited >= HOLD_GRACE {
+		t.Errorf("a store let go on purpose is held after %s", waited)
+	}
+	opened := make(chan *Store, 1)
+	go func() {
+		second, err := OpenStore(context.Background(), dsn, "", nil, quiet)
+		if err != nil {
+			t.Error(err)
+		}
+		opened <- second
+	}()
+	time.Sleep(50 * time.Millisecond)
+
+	admin, err := sql.Open("pgx", url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	schema := dsn[strings.LastIndex(dsn, "=")+1:]
+	if _, err := admin.Exec(`
+		select pg_terminate_backend(pid) from pg_locks where locktype = 'advisory' and granted
+		and objid = ((hashtext($1)::bigint + 4294967296) % 4294967296)::oid`, schema); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-first.Lost():
+	case second := <-opened:
+		second.Close()
+		t.Fatal("a second process holds the store before the first knows it does not")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first never knows its hold is gone")
+	}
+	second := <-opened
+	first.DB.Close()
+	if second != nil {
+		second.Close()
+	}
 }

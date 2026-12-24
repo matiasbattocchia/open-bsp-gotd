@@ -242,8 +242,8 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 // pullRequest is a read of a session's stream. After is the cursor the last read
-// answered, which acknowledges everything through it; empty, nothing, and the
-// read starts at the oldest item still owed. Wait is how many seconds to wait
+// answered, which acknowledges everything through it; empty, or one its stream
+// never handed out, nothing, and the read starts at the oldest item still owed. Wait is how many seconds to wait
 // for an item when none is owed: absent, STREAM_WAIT, which is also the most; 0
 // answers at once. Limit is how many items to answer at most.
 type pullRequest struct {

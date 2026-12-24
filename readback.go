@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"slices"
 	"time"
 
+	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 )
 
@@ -20,8 +23,11 @@ const (
 	// READ_BACK_MAX is the most message numbers read back of one chat: what is older
 	// is said with a gap.
 	READ_BACK_MAX = 5000
-	// READ_BACK_RETRY is the wait before a read-back that failed is taken up again.
+	// READ_BACK_RETRY is the wait before a read-back that failed is taken up again, and
+	// READ_BACK_TRIES how many times one that Telegram does not refuse may fail before
+	// it is let go.
 	READ_BACK_RETRY = time.Minute
+	READ_BACK_TRIES = 30
 )
 
 // readChatsBack reads back whatever the session is owed, now and whenever more is,
@@ -29,13 +35,7 @@ const (
 func (m *Manager) readChatsBack(ctx context.Context, session *Session) {
 	for {
 		again := make(<-chan time.Time)
-		owed, err := m.store.readBacks(ctx, session.key().String())
-		for _, one := range owed {
-			if err = m.readChatBack(ctx, session, one); err != nil {
-				break
-			}
-		}
-		if err != nil {
+		if err := m.readBackAll(ctx, session); err != nil {
 			if ctx.Err() != nil {
 				return
 			}
@@ -51,10 +51,60 @@ func (m *Manager) readChatsBack(ctx context.Context, session *Session) {
 	}
 }
 
-// settledReadBack ends a chat's read-back.
-func settledReadBack(session, chat string) func(context.Context, *sql.Tx) error {
+// readBackAll reads back each chat the session is owed. One that fails is left for the
+// next time, and the others are read: an error is that some are owed still.
+func (m *Manager) readBackAll(ctx context.Context, session *Session) error {
+	owed, err := m.store.readBacks(ctx, session.key().String())
+	if err != nil {
+		return err
+	}
+	var failed []error
+	for _, one := range owed {
+		if err := m.readChatBack(ctx, session, one); err != nil {
+			failed = append(failed, fmt.Errorf("%s: %w", one.chat, err))
+			if ctx.Err() != nil {
+				break
+			}
+			if err := m.failedReadBack(ctx, session, one, err); err != nil {
+				failed = append(failed, err)
+			}
+		}
+	}
+	return errors.Join(failed...)
+}
+
+// failedReadBack counts a read-back's failure, and lets the chat go with a gap at its
+// READ_BACK_TRIES'th. A link that is down, a rule that does not read and a store that
+// does not answer say nothing of the chat, and are not counted.
+func (m *Manager) failedReadBack(ctx context.Context, session *Session, owed readBack, cause error) error {
+	if errors.Is(cause, errNotConnected) || errors.Is(cause, errUnjudged) || telegram.IsAuthLost(cause) || m.takesWrites(ctx, session) != nil {
+		return nil
+	}
+	if owed.tries+1 >= READ_BACK_TRIES {
+		return m.letReadBackGo(ctx, session, owed, cause)
+	}
+	_, err := m.store.DB.ExecContext(ctx, `
+		update bridge_readbacks set tries = tries + 1 where session = $1 and chat = $2`, session.key().String(), owed.chat)
+	return err
+}
+
+// letReadBackGo ends a read-back with a gap that names its chat.
+func (m *Manager) letReadBackGo(ctx context.Context, session *Session, owed readBack, cause error) error {
+	m.log.Error("a chat cannot be read back", "session", session.key(), "chat", owed.chat, "error", cause)
+	lost := loss{from: owed.since, to: m.now()}
+	lost.chat(owed.chat)
+	if lost.from.IsZero() {
+		lost.from = lost.to
+	}
+	return m.outbox.Say(ctx, session, session.word("gap", lost.extra(gapTooLong)), settledReadBack(session.key().String(), owed))
+}
+
+// settledReadBack ends a chat's read-back, unless Telegram cut its catch-up again
+// meanwhile: what was missed then is owed still, and read from where this one got to.
+func settledReadBack(session string, owed readBack) func(context.Context, *sql.Tx) error {
 	return func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `delete from bridge_readbacks where session = $1 and chat = $2`, session, chat)
+		_, err := tx.ExecContext(ctx, `
+			delete from bridge_readbacks where session = $1 and chat = $2 and cuts = $3`, session, owed.chat, owed.cuts)
 		return err
 	}
 }
@@ -73,17 +123,9 @@ func (m *Manager) readChatBack(ctx context.Context, session *Session, owed readB
 		return err
 	}
 	if !verdict.admits() {
-		return m.outbox.Append(ctx, session, nil, settledReadBack(key, owed.chat))
+		return m.outbox.Append(ctx, session, nil, settledReadBack(key, owed))
 	}
-	letGo := func(cause error) error {
-		m.log.Error("a chat cannot be read back", "session", session.key(), "chat", owed.chat, "error", cause)
-		lost := loss{from: owed.since, to: m.now()}
-		lost.chat(owed.chat)
-		if lost.from.IsZero() {
-			lost.from = lost.to
-		}
-		return m.outbox.Say(ctx, session, session.word("gap", lost.extra(gapTooLong)), settledReadBack(key, owed.chat))
-	}
+	letGo := func(cause error) error { return m.letReadBackGo(ctx, session, owed, cause) }
 
 	if owed.until == 0 || owed.after == 0 {
 		if owed.until == 0 {
@@ -137,7 +179,7 @@ func (m *Manager) readChatBack(ctx context.Context, session *Session, owed readB
 		owed.after = next
 	}
 	m.log.Info("a chat is read back", "session", session.key(), "chat", owed.chat, "through", owed.until)
-	return m.outbox.Append(ctx, session, nil, settledReadBack(key, owed.chat))
+	return m.outbox.Append(ctx, session, nil, settledReadBack(key, owed))
 }
 
 // landReadBack writes a page of what was missed, but for what came live meanwhile.
@@ -155,7 +197,7 @@ func (m *Manager) landReadBack(
 		if err != nil {
 			return err
 		}
-		if have != nil {
+		if have != nil && have.said { // an edit alone may have come of one that did not
 			continue
 		}
 		if err := m.takeIn(ctx, r, &tg.UpdateNewChannelMessage{Message: msg}); err != nil {

@@ -267,6 +267,12 @@ func (m *Manager) follows(ctx context.Context, session *Session, channel *tg.Cha
 	if err != nil || !fresh {
 		return err
 	}
+	return m.oweSinceJoined(ctx, session, channel)
+}
+
+// oweSinceJoined notes that a `-100` chat is to be read back since the account joined
+// it, if it did while the session was away or since.
+func (m *Manager) oweSinceJoined(ctx context.Context, session *Session, channel *tg.Channel) error {
 	since, joined := fromMillis(session.connectedFrom.Load()), unix(channel.Date)
 	if since.IsZero() || !joined.After(since) {
 		return nil

@@ -58,7 +58,6 @@ const (
 	failFlood         = "flood"
 	failBanned        = "banned"
 	failRejected      = "rejected"
-	failKeys          = "keys_unavailable"
 	codeInvalid       = "code_invalid"
 	passwordInvalid   = "password_invalid"
 	stepNotAwaited    = "not_awaiting"
@@ -624,7 +623,7 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 		return err
 	}); keepErr != nil {
 		go m.unlink(row.key, keys)
-		return &pairingFailed{reason: failKeys, message: fmt.Sprintf("the account signed in, and its keys could not be sealed: it is signed out again: %v", err)}
+		return &pairingFailed{reason: failRejected, message: fmt.Sprintf("the account signed in, and its keys could not be sealed: it is signed out again: %v", err)}
 	}
 
 	m.pairing.Lock() // one at a time, so two pairings of a number take each other's place in order
@@ -649,7 +648,7 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 			m.run(old, 0)
 		}
 		go m.unlink(row.key, keys)
-		return &pairingFailed{reason: failKeys, message: fmt.Sprintf("the account signed in, and the session could not be kept: it is signed out again: %v", err)}
+		return &pairingFailed{reason: failRejected, message: fmt.Sprintf("the account signed in, and the session could not be kept: it is signed out again: %v", err)}
 	}
 	if old != nil {
 		if !old.stopped.Load() { // an import nobody started is its last holder's still

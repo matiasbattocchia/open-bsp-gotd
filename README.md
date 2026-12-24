@@ -51,7 +51,8 @@ built against gotd's own test server and fakes, never against Telegram.
   `AUTH_KEY_DUPLICATED`, which revokes the session for good. So before it opens
   any session the bridge takes an exclusive hold on its store and keeps it for
   its life: a lock file beside SQLite, a session advisory lock on Postgres. A
-  second process waits, answering `503 standby`, until the first lets go, which
+  second process waits, answering `503 standby`, until the first lets go (and, on
+  Postgres, 10 seconds more if the first was killed or lost its connection), which
   it does on `SIGTERM`. A deploy stops the old process before the new one
   serves.
 - **Push or pull, per session.** A pairing asks for one. A pull session keeps a

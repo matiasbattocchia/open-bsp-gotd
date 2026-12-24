@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,23 +13,37 @@ import (
 	"github.com/gotd/td/tgerr"
 )
 
-// holds makes the fake keep a chat's history: messages 1 to top, one a minute, the
-// last now. It answers pages as Telegram does, newest first, and counts them.
+// keeps gives the fake a chat with the messages 1 to top, a minute apart, the last one
+// now.
 func (f *fakeTelegram) keeps(b *bridge, chat tg.PeerClass, top int) {
+	ids := make([]int, top)
+	for i := range ids {
+		ids[i] = i + 1
+	}
+	f.keepsThese(b, chat, ids)
+}
+
+// keepsThese gives it one with the messages of these numbers, oldest first. Telegram
+// counts a page's offset and size in messages, whatever their numbers.
+func (f *fakeTelegram) keepsThese(b *bridge, chat tg.PeerClass, ids []int) {
 	users, chats := everybody()
 	when(f, func(req *tg.MessagesGetHistoryRequest) (bin.Encoder, error) {
-		var page []tg.MessageClass
-		for id := top; id > 0; id-- {
+		var newestFirst []tg.MessageClass
+		for i, id := range slices.Backward(ids) {
 			msg := b.wrote(id, chat, bea.ID, fmt.Sprint("m", id))
-			msg.Date = b.date() - 60*(top-id)
-			if (req.OffsetDate != 0 && msg.Date >= req.OffsetDate) || (req.OffsetID != 0 && id >= req.OffsetID-req.AddOffset) {
-				continue
-			}
-			if page = append(page, msg); len(page) == req.Limit {
-				break
-			}
+			msg.Date = b.date() - 60*(len(ids)-1-i)
+			newestFirst = append(newestFirst, msg)
 		}
-		return &tg.MessagesChannelMessages{Count: top, Messages: page, Users: users, Chats: chats}, nil
+		from := slices.IndexFunc(newestFirst, func(class tg.MessageClass) bool {
+			msg := class.(*tg.Message)
+			return (req.OffsetDate == 0 || msg.Date < req.OffsetDate) && (req.OffsetID == 0 || msg.ID < req.OffsetID)
+		})
+		if from < 0 {
+			from = len(newestFirst)
+		}
+		from += req.AddOffset
+		page := newestFirst[min(max(from, 0), len(newestFirst)):min(max(from+req.Limit, 0), len(newestFirst))]
+		return &tg.MessagesChannelMessages{Count: len(ids), Messages: page, Users: users, Chats: chats}, nil
 	})
 }
 
@@ -324,5 +339,188 @@ func TestTheAccountsOwnProfile(t *testing.T) {
 	case <-session.people.own:
 	default:
 		t.Error("a change of the account's own is not read")
+	}
+}
+
+// A followed chat nothing was heard of is cut short after an hour's absence, all of it
+// through gotd's own update manager: the account's own sequence is caught up to now
+// first, and what was said in the chat meanwhile is read back all the same, whether the
+// bridge or only its link was away. Catches a read-back that starts from the moment the
+// account was caught up, which finds nothing and says nothing.
+func TestAChatNothingWasHeardOfIsReadBackSinceItWasFollowed(t *testing.T) {
+	for _, away := range []string{"the bridge", "the link"} {
+		t.Run(away, func(t *testing.T) {
+			b, f := newWiredBridge(t)
+			session := b.signIn(f, "acme")
+			b.met(session)
+			if err := session.sync.SetChannelPts(b.ctx, 0, forum.ID, 10); err != nil {
+				t.Fatal(err)
+			}
+			b.drain(session)
+			var back, cut atomic.Bool
+			when(f, func(*tg.UpdatesGetDifferenceRequest) (bin.Encoder, error) {
+				if back.Load() && !cut.Load() {
+					users, chats := everybody()
+					return &tg.UpdatesDifference{
+						NewMessages: []tg.MessageClass{b.wrote(7, withBea(), 0, "meanwhile")}, Users: users, Chats: chats,
+						OtherUpdates: []tg.UpdateClass{&tg.UpdateChannelTooLong{ChannelID: forum.ID}},
+						State:        tg.UpdatesState{Pts: 11, Date: b.date(), Seq: 1},
+					}, nil
+				}
+				return &tg.UpdatesDifferenceEmpty{Date: b.date(), Seq: 1}, nil
+			})
+			when(f, func(req *tg.UpdatesGetChannelDifferenceRequest) (bin.Encoder, error) {
+				if !back.Load() || req.Pts >= 1000 {
+					return &tg.UpdatesChannelDifferenceEmpty{Final: true, Pts: req.Pts}, nil
+				}
+				users, chats := everybody()
+				dialog := &tg.Dialog{Peer: inForum(), TopMessage: 990}
+				dialog.SetPts(1000)
+				cut.Store(true)
+				return &tg.UpdatesChannelDifferenceTooLong{Final: true, Dialog: dialog, Users: users, Chats: chats}, nil
+			})
+			var ids []int
+			for id := 3; id <= 990; id += 3 { // and the rest deleted
+				ids = append(ids, id)
+			}
+			b.pass(time.Hour - time.Second)
+			f.keepsThese(b, inForum(), ids)
+			back.Store(true)
+			if away == "the bridge" {
+				b.restart()
+				session = b.Get(testKey)
+			} else {
+				f.drop(session.Device)
+			}
+			var said []string
+			eventually(t, "the chat is read back", func() bool {
+				for _, line := range b.says(session).Messages {
+					if line.ConversationAddress == forumChat {
+						said = append(said, line.Content.Text)
+					}
+				}
+				return len(said) >= 60 && len(b.owed(session)) == 0
+			})
+			var want []string
+			for _, id := range ids[len(ids)-60:] {
+				want = append(want, fmt.Sprint("m", id))
+			}
+			if got := strings.Join(said, " "); got != strings.Join(want, " ") {
+				t.Errorf("read back %q", got)
+			}
+		})
+	}
+}
+
+// Telegram cuts a chat's catch-up again while it is read back: what came after the end
+// the read started with is read too. Catches a second absence forgotten with the first.
+func TestACutDuringAReadBackIsReadToo(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.hears(session, message(b.wrote(100, inForum(), bea.ID, "m100")))
+	b.says(session)
+	f.keeps(b, inForum(), 400)
+	again := false
+	history := f.answers["messages.getHistory"]
+	f.answers["messages.getHistory"] = func(req bin.Object, key string) (bin.Encoder, error) {
+		if !again {
+			again = true
+			b.owes(session, readBack{chat: forumChat, after: 100, until: 400})
+		}
+		return history(req, key)
+	}
+	b.owes(session, readBack{chat: forumChat, after: 100, until: 130})
+	for range 2 {
+		if err := b.readBackAll(b.ctx, session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	said := b.says(session).Messages
+	if len(said) != 300 || said[299].Content.Text != "m400" || len(b.owed(session)) != 0 {
+		t.Errorf("read %d back, and %+v is owed", len(said), b.owed(session))
+	}
+}
+
+// A message missed and edited since comes with its chat's read-back, though its edit
+// came first; one heard live and edited is not said again. Catches a message nobody
+// ever sees because the bridge remembers it from its edit.
+func TestAMissedMessageThatWasEditedIsReadBack(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.hears(session, message(b.wrote(1, inForum(), bea.ID, "m1")), message(b.wrote(3, inForum(), bea.ID, "m3")))
+	for _, id := range []int{2, 3} {
+		edited := b.wrote(id, inForum(), bea.ID, "edited")
+		edited.SetEditDate(b.date())
+		b.hears(session, &tg.UpdateEditChannelMessage{Message: edited})
+	}
+	b.says(session)
+	f.keeps(b, inForum(), 3)
+	b.owes(session, readBack{chat: forumChat, after: 1, until: 3})
+	if err := b.readBackAll(b.ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	if got := textsOf(b.says(session).Messages); got != "m2" {
+		t.Errorf("read back %q", got)
+	}
+}
+
+// A chat that cannot be read holds up no other, and is let go with a gap that names it
+// once it failed READ_BACK_TRIES times; not for a link that is down. Catches one chat
+// that stops every read-back after it, for good and in silence.
+func TestAChatThatIsNotReadHoldsUpNoOther(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.hears(session, message(b.wrote(1, inForum(), bea.ID, "m1")))
+	b.says(session)
+	f.keeps(b, inForum(), 3)
+	stranger := channelAddress(9)
+	b.owes(session, readBack{chat: stranger, after: 1, until: 3, since: b.now()})
+	b.owes(session, readBack{chat: forumChat, after: 1, until: 3})
+	if err := b.readBackAll(b.ctx, session); err == nil {
+		t.Error("a chat that is not read is taken for one that was")
+	}
+	if got := textsOf(b.says(session).Messages); got != "m2 m3" {
+		t.Errorf("the other reads %q", got)
+	}
+	api := session.link.api
+	session.link.ready = false
+	for range READ_BACK_TRIES {
+		_ = b.failedReadBack(b.ctx, session, b.owed(session)[0], errNotConnected)
+	}
+	session.link.api, session.link.ready = api, true
+	if owed := b.owed(session); len(owed) != 1 || owed[0].tries != 1 {
+		t.Errorf("a link that is down counts: %+v", owed)
+	}
+	for range READ_BACK_TRIES {
+		_ = b.readBackAll(b.ctx, session)
+	}
+	words := b.words(session)
+	if len(b.owed(session)) != 0 || len(words) != 1 || words[0].Extra["cause"] != "too_long" || jsonOf(t, words[0].Extra["chats"]) != `["`+stranger+`"]` {
+		t.Errorf("it ends with %+v", words)
+	}
+}
+
+// A channel joined from another device while the link was down is followed from its next
+// message on: what was posted before that is read back. Catches the first posts of a
+// channel lost to a short absence.
+func TestAChannelJoinedMeanwhileIsReadBackSinceThen(t *testing.T) {
+	b := newBridge(t)
+	session, _ := b.talking("acme")
+	session.connectedFrom.Store(millis(b.now().Add(-time.Hour)))
+	joined := *news
+	joined.Date = b.date() - 600
+	for range 2 {
+		if err := b.intake(b.ctx, session, &tg.Updates{Updates: []tg.UpdateClass{&tg.UpdateChannel{ChannelID: news.ID}}, Chats: []tg.ChatClass{&joined}}); err != nil {
+			t.Fatal(err)
+		}
+		if owed := b.owed(session); len(owed) != 1 || owed[0].chat != newsChat || !owed[0].since.Equal(unix(joined.Date)) {
+			t.Errorf("owed %+v", owed)
+		}
+		if err := session.sync.SetChannelPts(b.ctx, 0, news.ID, 5); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if owed := b.owed(session); owed[0].cuts != 1 {
+		t.Error("one the session follows is read back since it was joined")
 	}
 }

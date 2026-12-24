@@ -189,7 +189,7 @@ func (r *run) convert(ctx context.Context, msg *tg.Message) (line WebhookMessage
 		line.Status = with(line.Status, sentStatus(at))
 	}
 	r.envelope(ctx, chat, msg, &line.Content)
-	return line, part.media, indexed{at: at, medium: part.medium, played: part.played, choices: part.choices}, nil
+	return line, part.media, indexed{at: at, medium: part.medium, played: part.played, choices: part.choices, said: true}, nil
 }
 
 // introduce makes sure the bridge knows who wrote a message in an admitted chat:

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
@@ -215,7 +216,7 @@ func TestItemsPastTheWindowAreAGap(t *testing.T) {
 	}
 }
 
-// The stream over HTTP: a cursor it never handed out is refused, a read echoes the
+// The stream over HTTP: a cursor it never handed out acknowledges nothing, a read echoes the
 // rule's revision, and a session that is gone is read for what it owes and then
 // is a 404.
 func TestPullOverHTTP(t *testing.T) {
@@ -235,15 +236,18 @@ func TestPullOverHTTP(t *testing.T) {
 	if empty := pull(`{"wait": 0}`); len(empty.Items) != 0 || empty.Items == nil || empty.Cursor != "" || empty.FilterRevision != nil {
 		t.Errorf("an empty stream: %+v", empty)
 	}
-	if resp, data := b.request(http.MethodPost, path+"/pull", `{"after": "the beginning"}`); resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("a cursor the stream never handed out: %d %s", resp.StatusCode, data)
-	}
 	b.rule(session, `{"revision": "9f2c41d0", "mode": "all"}`)
 	b.deliver(session, messageBatch("777000222", "a"))
 	b.deliver(session, messageBatch("777000222", "b"))
 	answer := pull(``)
 	if len(answer.Items) != 2 || answer.Cursor != answer.Items[1].Cursor || answer.FilterRevision == nil || *answer.FilterRevision != "9f2c41d0" {
 		t.Fatalf("answer = %+v", answer)
+	}
+	if again := pull(`{"after": "500000"}`); len(again.Items) != 2 || again.Cursor != answer.Cursor {
+		t.Errorf("a cursor the stream never handed out answers %+v", again)
+	}
+	if resp, data := b.request(http.MethodPost, path+"/pull", `{"after": "the beginning"}`); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("what is no cursor: %d %s", resp.StatusCode, data)
 	}
 	if one := pull(`{"limit": 1}`); len(one.Items) != 1 || one.Cursor != answer.Items[0].Cursor {
 		t.Errorf("a read of one: %+v", one)
@@ -262,6 +266,50 @@ func TestPullOverHTTP(t *testing.T) {
 	if r := refusalOf(t, resp, data); resp.StatusCode != http.StatusNotFound || r.Code != "unknown_session" {
 		t.Errorf("a gone session that owes nothing: %d %s", resp.StatusCode, data)
 	}
+}
+
+// A consumer keeps its cursor as its session moves to another bridge, or as the bridge's
+// store is put back to an earlier day: it acknowledges nothing there, and everything is
+// read. Catches items deleted that nobody read, until the store's ids pass the cursor.
+func TestACursorTheStreamNeverHandedOutAcknowledgesNothing(t *testing.T) {
+	b := newBridge(t)
+	session := b.pair(testOwner)
+	pull := func(after string) pullAnswer {
+		t.Helper()
+		_, data := b.request(http.MethodPost, "/sessions/"+testKey.String()+"/pull", `{"wait": 0, "after": "`+after+`"}`)
+		var answer pullAnswer
+		decode(t, data, &answer)
+		return answer
+	}
+	if answer := pull("7"); len(answer.Items) != 0 || answer.Cursor != "7" {
+		t.Errorf("with nothing owed: %+v", answer)
+	}
+	for _, id := range []string{"a", "b", "c"} {
+		b.deliver(session, messageBatch("777000222", id))
+	}
+	first := pull("7")
+	if len(first.Items) != 3 {
+		t.Fatalf("another store's cursor reads %+v", first)
+	}
+	for _, id := range []string{"d", "e"} { // written, and handed to nobody yet
+		b.deliver(session, messageBatch("777000222", id))
+	}
+	if answer := pull(fmt.Sprint(streamID(t, first.Cursor) + 1)); len(answer.Items) != 5 {
+		t.Errorf("a cursor above the last handed out, on an item of the stream's, reads %d", len(answer.Items))
+	}
+	b.restart()
+	if answer := pull(first.Cursor); len(answer.Items) != 2 {
+		t.Errorf("its own, after a restart, reads %+v", answer)
+	}
+}
+
+func streamID(t *testing.T, cursor string) int64 {
+	t.Helper()
+	id, err := streamCursor(cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 // A window is asked within the bridge's bounds and kept in the session's row,

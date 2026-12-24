@@ -114,8 +114,8 @@ func (s *syncStore) GetChannelPts(ctx context.Context, _, channelID int64) (pts 
 
 func (s *syncStore) SetChannelPts(ctx context.Context, _, channelID int64, pts int) error {
 	return s.set(ctx, `
-		insert into bridge_sync_chats (session, channel, pts) values ($1, $2, $3)
-		on conflict (session, channel) do update set pts = excluded.pts`, channelID, pts)
+		insert into bridge_sync_chats (session, channel, pts, at) values ($1, $2, $3, $4)
+		on conflict (session, channel) do update set pts = excluded.pts, at = excluded.at`, channelID, pts, millis(s.m.now()))
 }
 
 // ForEachChannels names every chat the session follows. They are read whole
@@ -161,8 +161,8 @@ func (s *syncStore) follow(ctx context.Context, channelID int64, pts int) (bool,
 	var fresh bool
 	err := s.m.persist(ctx, "chat followed", func(ctx context.Context) error {
 		result, err := s.m.store.DB.ExecContext(ctx, `
-			insert into bridge_sync_chats (session, channel, pts) values ($1, $2, $3) on conflict (session, channel) do nothing`,
-			s.session, channelID, pts)
+			insert into bridge_sync_chats (session, channel, pts, at) values ($1, $2, $3, $4) on conflict (session, channel) do nothing`,
+			s.session, channelID, pts, millis(s.m.now()))
 		if err != nil {
 			return err
 		}
@@ -177,6 +177,23 @@ func (s *syncStore) follow(ctx context.Context, channelID int64, pts int) (bool,
 // it starts from there.
 func (s *syncStore) unfollow(ctx context.Context, channelID int64) error {
 	return s.set(ctx, `delete from bridge_sync_chats where session = $1 and channel = $2`, channelID)
+}
+
+// channelSince is when the session was last told of a `-100` chat, or began to follow
+// it: what was said in it later, the bridge may not have heard. The zero time while it
+// follows no such chat.
+func (s *syncStore) channelSince(ctx context.Context, channelID int64) (since time.Time, err error) {
+	err = s.m.persist(ctx, "read of a chat's update state", func(ctx context.Context) error {
+		var at int64
+		err := s.m.store.DB.QueryRowContext(ctx, `
+			select at from bridge_sync_chats where session = $1 and channel = $2`, s.session, channelID).Scan(&at)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		since = fromMillis(at)
+		return err
+	})
+	return since, err
 }
 
 // since is when the session's update state stood, the zero time while it has none.
