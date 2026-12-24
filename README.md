@@ -60,6 +60,10 @@ built against gotd's own test server and fakes, never against Telegram.
   outbox: each item is written there first and posted to its receiver by a lane of
   the session's own, its media before it, and retried until the receiver takes it
   or the session's window ends. Both are in the store, so a restart loses neither.
+- **Files do not fill the memory.** A file received crosses to whoever reads it, or
+  to its session's receiver, a part of 512 KB at a time. One being sent is held
+  whole, 100 MB at most, and all of them at once 256 MB, the small apart from the
+  large, so none waits for a large one. Under a memory limit, give the bridge 1 GB.
 - **Sealed sessions.** With `SEALER` set, each session's keys are sealed at
   rest, and keys that do not open are never taken for a missing session: a
   session whose keys do not open is locked, never logged out, its keys never

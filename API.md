@@ -436,8 +436,8 @@ restart loses none. What the receiver answers decides what becomes of it:
   medium over `media.max_bytes` is tried once.
 
 A push session answers a pull with `409 push_session`. A receiver should answer
-fast and do its work after: a post is given 30 seconds, a medium from 30 seconds
-to 5 minutes by its size.
+fast and do its work after: a post is given 30 seconds, and a medium as long as it
+keeps moving, a minute with no byte taken ending it.
 
 ### Pull
 
@@ -1041,8 +1041,10 @@ Telegram, one the account never met); `409 outside_filter`, `in_flight` or, for 
 its number alone, `ambiguous_session`; `422 invalid`, `refused` or
 `key_reused`; `429 rate_limited`; `503 not_connected`, `keys_unavailable`,
 `filter_unavailable` or `unavailable` (a medium that could not be fetched or
-uploaded); `501 unsupported` (`dispatch.sends`) while the platform lets the
-account read and not write. Every one of them means this call sent nothing.
+uploaded, or that found no room among those being sent); `501 unsupported`
+(`dispatch.sends`) while the platform lets the account read and not write. Every
+one of them means this call sent nothing. What is wrong with a `media_url` is said
+without the link, which may be signed.
 Without `Bridge-Contract: 2`, a rate limit is `503`, as in contract 1.
 
 ## Media

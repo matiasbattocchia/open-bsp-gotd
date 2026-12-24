@@ -47,8 +47,8 @@ type Outbox struct {
 	db      *sql.DB
 	log     *slog.Logger
 	now     func() time.Time
-	// Opens a medium in Telegram, its first bytes read.
-	open func(ctx context.Context, session string, medium StreamMedium) (io.Reader, error)
+	// Opens a medium in Telegram, from a byte that begins a part, its first bytes read.
+	open func(ctx context.Context, session string, medium StreamMedium, from int64) (io.Reader, error)
 
 	mu     sync.Mutex
 	lanes  map[string]chan struct{} // by session key: a lane's wake
@@ -638,8 +638,13 @@ func (o *Outbox) remove(id int64) error {
 
 // deleteOwed deletes a row, and whatever media of its the receiver never had.
 func deleteOwed(ctx context.Context, tx *sql.Tx, id int64) error {
-	if _, err := tx.ExecContext(ctx, `delete from bridge_outbox_media where item = $1`, id); err != nil {
-		return err
+	for _, what := range []string{
+		`bridge_outbox_parts where medium in (select id from bridge_outbox_media where item = $1)`,
+		`bridge_outbox_media where item = $1`,
+	} {
+		if _, err := tx.ExecContext(ctx, `delete from `+what, id); err != nil {
+			return err
+		}
 	}
 	_, err := tx.ExecContext(ctx, `delete from bridge_outbox where id = $1`, id)
 	return err

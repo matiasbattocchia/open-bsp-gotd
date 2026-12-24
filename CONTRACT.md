@@ -34,9 +34,11 @@ document holds the bridge's column alone.
   reference Telegram let expire, and keeps nothing once the item naming it is
   acknowledged (API.md, Media). A push session's receiver has nobody to ask, and
   one written for open-bsp-whatsmeow expects every file it is named in hand: the
-  bridge reads each from Telegram as it posts the item that names it, its bytes
-  kept only while the receiver cannot take them, and one over 50 MB held nowhere:
-  it crosses as it is read, once.
+  bridge reads each from Telegram as it posts the item that names it. A file is
+  never held whole: it crosses a part at a time, kept in the store from its second
+  try on, while the receiver does not take it; one over 50 MB is kept nowhere, and
+  is tried once. So this bridge counts no tries at a file across restarts, as
+  open-bsp-whatsmeow does, whose files are decrypted whole in memory.
 - Every batch carries `session`, `<address>@<owner>`, and every word `session`,
   `owner`, `organization_id` and `address`.
 
@@ -503,6 +505,10 @@ a cell says what is Telegram's own.
   message, so the bridge finds it among the account's own in the chat since the
   first try, by what it says, and answers its id; not found, it answers `sent`
   with no id.
+- **Files on their way out** are held whole, for what Telegram shows them by is read
+  out of them: 256 MB of them at once over every session, those under 8 MB apart
+  from the rest, and one large file per session. One that finds no room in 30
+  seconds is `503 unavailable`.
 
 ## Capabilities
 

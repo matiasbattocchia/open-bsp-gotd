@@ -138,9 +138,24 @@ func (f *fakeTelegram) Invoke(ctx context.Context, input bin.Encoder, output bin
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	answer, err := f.answer(input.(bin.Object), "")
-	if err != nil {
-		return err
+	type said struct {
+		answer bin.Encoder
+		err    error
+	}
+	came := make(chan said, 1)
+	go func() {
+		answer, err := f.answer(input.(bin.Object), "")
+		came <- said{answer, err}
+	}()
+	var answer bin.Encoder
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case one := <-came:
+		if one.err != nil {
+			return one.err
+		}
+		answer = one.answer
 	}
 	var b bin.Buffer
 	if err := answer.Encode(&b); err != nil {

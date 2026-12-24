@@ -8,9 +8,11 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
+	"golang.org/x/sync/semaphore"
 )
 
 // Media are fetched lazily (API.md, Media): an item's file part names a row of
@@ -28,7 +30,36 @@ const (
 	// MEDIA_PART is how much of a file one call asks for: Telegram takes a part whose
 	// size divides a megabyte, from an offset that is a multiple of it.
 	MEDIA_PART = 512 << 10
+	// PICTURE_MAX is the largest profile picture read, whose size nobody says before.
+	PICTURE_MAX = 10 << 20
 )
+
+// STALL is how long a transfer goes on with nothing moving: a part Telegram does not
+// answer, a storage or a receiver that takes or gives no more bytes. However long a file
+// takes, one that moves is waited for.
+var STALL = time.Minute
+
+// errStalled is a transfer in which nothing moved for STALL.
+var errStalled = fmt.Errorf("nothing moved for a while: %w", context.DeadlineExceeded)
+
+// watched is ctx for a transfer: it ends, for errStalled, once STALL passes with no
+// call of moved.
+func watched(ctx context.Context) (_ context.Context, moved, done func()) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	timer := time.AfterFunc(STALL, func() { cancel(errStalled) })
+	return ctx, func() { timer.Reset(STALL) }, func() {
+		timer.Stop()
+		cancel(nil)
+	}
+}
+
+// whyEnded is err, or errStalled when that is what ended ctx.
+func whyEnded(ctx context.Context, err error) error {
+	if err != nil && errors.Is(context.Cause(ctx), errStalled) {
+		return errStalled
+	}
+	return err
+}
 
 // mediumSource is where a medium's bytes are: Telegram's own reference to the
 // file, and where the bridge met it, which is what a new reference is asked by
@@ -83,6 +114,8 @@ type download struct {
 	source  mediumSource
 	// Keeps where the file now is, once its reference is renewed; nil keeps nothing.
 	renewed func(mediumSource) error
+	// Something waits on every part: no wait for Telegram's rate is sat out.
+	hurried bool
 	offset  int64
 	done    bool
 }
@@ -95,7 +128,7 @@ func (d *download) next(ctx context.Context) ([]byte, error) {
 		return nil, nil
 	}
 	under := d.m.limited
-	if d.offset > 0 {
+	if d.offset > 0 && !d.hurried {
 		under = d.m.patient
 	}
 	for tries := 0; ; tries++ {
@@ -109,6 +142,9 @@ func (d *download) next(ctx context.Context) ([]byte, error) {
 		}
 		var answer tg.UploadFileClass
 		err = under(ctx, d.session, familyMedia, func(ctx context.Context) (err error) {
+			ctx, _, done := watched(ctx)
+			defer done()
+			defer func() { err = whyEnded(ctx, err) }()
 			answer, err = api.UploadGetFile(ctx, &tg.UploadGetFileRequest{Location: where, Offset: d.offset, Limit: MEDIA_PART})
 			return err
 		})
@@ -263,11 +299,21 @@ func (s *Server) handleMedium(w http.ResponseWriter, r *http.Request) {
 	d.serve(w, r, medium.Size, most, header)
 }
 
+// picturesHeld bounds the pictures of more than one part held at once, over every
+// session. Files are not held, so nothing waits for them here.
+var picturesHeld = semaphore.NewWeighted(4)
+
 // serve passes a medium on: whole when it is one part or its size is not known,
 // else part by part as it comes. One that fails after bytes went out cuts the
 // answer short of its Content-Length, which the consumer sees.
 func (d *download) serve(w http.ResponseWriter, r *http.Request, size, most int64, header func()) {
 	part, err := d.next(r.Context())
+	if err == nil && size <= 0 && !d.done { // held whole, to say its size: a few at once
+		if err = picturesHeld.Acquire(r.Context(), 1); err == nil {
+			defer picturesHeld.Release(1)
+			d.hurried, most = true, min(most, PICTURE_MAX)
+		}
+	}
 	if err == nil && (size <= 0 || d.done) {
 		if part, err = d.rest(r.Context(), part, most); err == nil {
 			size = int64(len(part))

@@ -16,6 +16,7 @@ import (
 
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
+	"golang.org/x/sync/semaphore"
 )
 
 // Session is one owner's pairing of one Telegram account. Address is the
@@ -78,6 +79,8 @@ type Session struct {
 	// What it is sending, and until when it shows itself online (dispatches.go,
 	// presence.go).
 	online onlineHold
+	// Its one large file at a time (sending_media.go).
+	largeFile *semaphore.Weighted
 }
 
 // sessionKey names a session: its owner and its number. Written
@@ -157,6 +160,9 @@ type Manager struct {
 	// What Telegram said of each account's rate (limits.go).
 	limits limits
 
+	// What the files being sent may take in memory (sending_media.go).
+	sendRoom *sendRoom
+
 	// How a group's member count is read when a rule needs it and nothing says it: 0
 	// when Telegram will not tell, an error while it may yet; nil reads none.
 	readGroupSize func(ctx context.Context, session *Session, chat string) (members int, err error)
@@ -186,6 +192,7 @@ func NewManager(cfg *Config, store *Store, log *slog.Logger) *Manager {
 		stop:     stop,
 		clock:    store.now,
 		jitter:   startJitter,
+		sendRoom: newSendRoom(),
 	}
 	m.stream.ending = life.Done()
 	m.outbox = NewOutbox(m.stream, NewOpenBSP(cfg), log.With("part", "outbox"))
@@ -273,6 +280,8 @@ func (m *Manager) newSession(row sessionRow) *Session {
 
 		owed:  make(chan struct{}, 1),
 		asked: make(chan struct{}, 1),
+
+		largeFile: semaphore.NewWeighted(1),
 	}
 	session.userID.Store(row.userID)
 	session.stopped.Store(row.stopped)

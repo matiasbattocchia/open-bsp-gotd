@@ -436,9 +436,15 @@ func (s *Store) createTables(ctx context.Context) error {
 			name      text not null default '',
 			size      bigint not null default 0,
 			source    text not null,
-			data      ` + bytes + `
+			keep      boolean not null default false
 		)`,
 		`create index if not exists bridge_outbox_media_item on bridge_outbox_media (item)`,
+		`create table if not exists bridge_outbox_parts (
+			medium text not null,
+			n      integer not null,
+			data   ` + bytes + ` not null,
+			primary key (medium, n)
+		)`,
 		// Each session's rule (filter.go): the revision its writer named, the rule
 		// as JSON, and when it was written.
 		`create table if not exists bridge_filters (

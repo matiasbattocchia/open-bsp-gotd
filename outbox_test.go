@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -59,6 +60,9 @@ func (r *receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	switch {
 	case strings.HasSuffix(req.URL.Path, "/telegram-webhook/media"):
 		file, header, err := req.FormFile("file")
+		if errors.Is(err, io.ErrUnexpectedEOF) { // the bridge stopped while it posted
+			return
+		}
 		if err != nil {
 			r.t.Error(err)
 			return
@@ -71,6 +75,7 @@ func (r *receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		raw, _ := io.ReadAll(req.Body)
 		var said struct {
 			Event    string           `json:"event"`
+			Extra    map[string]any   `json:"extra"`
 			Messages []WebhookMessage `json:"messages"`
 			Edits    []WebhookEdit    `json:"edits"`
 			Contacts []WebhookContact `json:"contacts"`
@@ -78,6 +83,8 @@ func (r *receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		decode(r.t, raw, &said)
 		body = string(raw)
 		switch {
+		case said.Event == "connected" && said.Extra["device"] == nil: // no pairing's: its line came back
+			post = "reconnected"
 		case said.Event != "":
 			post = said.Event
 		case len(said.Messages) > 0:
@@ -370,7 +377,7 @@ func TestWordsKeepTheirOrder(t *testing.T) {
 	r.answers(takesAll)
 	b.owesNothing()
 	took, _ := r.seen()
-	expectPosts(t, "the receiver took", took, "a", "disconnected", "connected")
+	expectPosts(t, "the receiver took", took, "a", "disconnected", "reconnected")
 }
 
 // A request's history_done is the end of its batches, whatever each of them waits for,
@@ -552,8 +559,9 @@ func TestAStopDoesNotHangOnAReceiver(t *testing.T) {
 }
 
 // A push session's file is read from Telegram, handed over before the message that names
-// it, and named by the receiver's uri. While the receiver is away it is kept, read from
-// Telegram once however often it is tried, and handed over by the next process. One the
+// it, and named by the receiver's uri. While the receiver will not take it, it is kept:
+// Telegram is read once more after the first try however often it is tried, and the next
+// process hands it over. One the
 // receiver has is not handed over again when it dies between the file and the batch.
 // Catches a message with a file nobody can open, and an outage that reads a file from
 // Telegram a thousand times.
@@ -568,7 +576,7 @@ func TestAFileIsHandedOverBeforeItsMessage(t *testing.T) {
 		_, asked := r.seen()
 		return slices.Contains(asked, external(teamChat, 6)) && len(slices.DeleteFunc(asked, func(post string) bool { return post != "media:01234567" })) > 3
 	})
-	if n := f.count("upload.getFile"); n != 2 {
+	if n := f.count("upload.getFile"); n != 4 {
 		t.Errorf("Telegram is asked for the file's two parts %d times", n)
 	}
 	file := external(teamChat, 5)
@@ -687,7 +695,7 @@ func TestAnEditsFileIsHandedOverToo(t *testing.T) {
 	b := newBridge(t)
 	r := newReceiver(t, takesAll)
 	session, _ := b.pushing(r)
-	b.outbox.open = func(_ context.Context, _ string, medium StreamMedium) (io.Reader, error) {
+	b.outbox.open = func(_ context.Context, _ string, medium StreamMedium, _ int64) (io.Reader, error) {
 		if medium.Name == "gone.jpg" {
 			return nil, errGone
 		}
@@ -834,7 +842,7 @@ func TestASessionChangesConsumers(t *testing.T) {
 	told := func(r *receiver) []string {
 		took, _ := r.seen()
 		return slices.DeleteFunc(took, func(post string) bool {
-			return post == "profile" || post == "disconnected" || (post == "connected" && r.word(post).Extra["device"] == nil)
+			return post == "profile" || post == "disconnected" || post == "reconnected"
 		})
 	}
 

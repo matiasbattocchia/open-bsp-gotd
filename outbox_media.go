@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync/atomic"
 )
 
 // A push session's media cross to its receiver before the row that names them, since
@@ -22,17 +23,18 @@ import (
 // can open, so the bridge asks for it, as that bridge does: every medium of an item it
 // posts, and nothing of a chat the rule refuses, since no item names it.
 //
-// Bytes are kept in the store only while the receiver cannot take them
-// (bridge_outbox_media.data), so that an outage does not read the same file from
-// Telegram again at every try. One over MEDIA_MAX is held nowhere: it crosses as it is
-// read, and is tried that once.
+// A file crosses as it is read, a part at a time, and is never held whole: however many
+// sessions hand over however many files, none waits for room, and none takes the process
+// down. One its receiver read and did not take is kept in the store from its next try on
+// (bridge_outbox_parts), so that an outage does not read the same file from Telegram
+// again at every one. One over MEDIA_MAX is kept nowhere, and is tried that once.
 
-// owedMedium is a medium a row names and its receiver has yet to be handed. Data is nil
-// while its bytes are still Telegram's alone.
+// owedMedium is a medium a row names and its receiver has yet to be handed. Keep is one
+// whose bytes go through the store.
 type owedMedium struct {
 	StreamMedium
 	folder string
-	data   []byte
+	keep   bool
 }
 
 // folder is where a receiver files the medium: a profile's picture in one of its own.
@@ -94,53 +96,174 @@ func (o *Outbox) post(session string, row *outboxRow) error {
 	return receiver.postJSON(o.life, row.path(), row.payload)
 }
 
-// handOver reads a medium from Telegram, unless an earlier try did, uploads it, and
+// handOver uploads a medium as Telegram hands it over, or as the store kept it, and
 // answers the receiver's uri.
 func (o *Outbox) handOver(session string, receiver *OpenBSP, medium owedMedium) (string, error) {
-	ctx, cancel := context.WithTimeout(o.life, transferTimeout(medium.Size))
+	ctx, cancel := context.WithCancel(o.life)
 	defer cancel()
-	upload := Medium{
-		Session: session, Folder: medium.folder, Name: medium.Name, MimeType: medium.MimeType,
-		Body: bytes.NewReader(medium.data), Size: int64(len(medium.data)),
-	}
-	fresh := medium.data == nil
 	large := medium.Size > MEDIA_MAX
-	if fresh {
-		file, err := o.open(ctx, session, medium.StreamMedium)
-		if err != nil {
-			return "", &mediumError{medium: medium, unread: true, err: err}
-		}
-		if large {
-			upload.Body, upload.Size = file, medium.Size
-		} else {
-			data, err := io.ReadAll(io.LimitReader(file, MEDIA_MAX+1))
-			if err == nil && len(data) > MEDIA_MAX {
-				err = tooLarge(len(data))
-			}
-			if err != nil {
-				return "", &mediumError{medium: medium, unread: true, err: err}
-			}
-			medium.data = data
-			upload.Body, upload.Size = bytes.NewReader(data), int64(len(data))
-		}
+	file, err := o.reading(ctx, session, &medium)
+	if err != nil {
+		return "", &mediumError{medium: medium, unread: true, err: err}
 	}
-	uri, err := receiver.Upload(o.life, upload)
-	if err == nil {
+	uri, err := receiver.Upload(ctx, Medium{
+		Session: session, Folder: medium.folder, Name: medium.Name, MimeType: medium.MimeType, Body: file, Size: medium.Size,
+	})
+	unread, _ := file.err.Load().(error)
+	switch {
+	case err == nil:
 		return uri, nil
-	}
-	if fresh && !large && deliveryVerdict(err) != refused {
-		if _, keepErr := o.db.ExecContext(o.life, `
-			update bridge_outbox_media set data = $1 where id = $2`, medium.data, medium.ID); keepErr != nil {
-			o.log.Warn("a medium its receiver could not take is not kept, and is read again", "session", session, "error", keepErr)
+	case unread != nil:
+		return "", &mediumError{medium: medium, unread: true, once: large, err: unread}
+	case file.taken.Load() > 0 && !medium.keep && !large && deliveryVerdict(err) != refused:
+		if keepErr := o.throughStore(medium.ID, medium.Size); keepErr != nil {
+			o.log.Warn("a medium its receiver could not take is read again from Telegram", "session", session, "error", keepErr)
 		}
 	}
 	return "", &mediumError{medium: medium, once: large, err: err}
 }
 
+// measured reads a medium of so many bytes, no more, and remembers what went wrong with
+// the reading, which whoever takes the bytes would report as its own. A request may read
+// its body a moment after it is answered.
+type measured struct {
+	from  io.Reader
+	size  int64
+	taken atomic.Int64
+	err   atomic.Value
+}
+
+func (r *measured) Read(into []byte) (int, error) {
+	taken := r.taken.Load()
+	if taken == r.size {
+		return 0, io.EOF
+	}
+	n, err := r.from.Read(into[:min(int64(len(into)), r.size-taken)])
+	taken = r.taken.Add(int64(n))
+	if err == io.EOF && taken < r.size {
+		err = fmt.Errorf("it came %d bytes long, and is said to be %d: %w", taken, r.size, io.ErrUnexpectedEOF)
+	}
+	if err != nil && err != io.EOF {
+		r.err.CompareAndSwap(nil, error(&readError{err}))
+	}
+	return n, err
+}
+
+// readError is one type for whatever goes wrong with a read.
+type readError struct{ error }
+
+func (e *readError) Unwrap() error { return e.error }
+
+// reading opens a medium to upload: straight from Telegram, or through the store once it
+// is to be kept. One whose size nobody says, a profile's picture, is measured first: it
+// is one part almost always, and is kept when it is more.
+func (o *Outbox) reading(ctx context.Context, session string, medium *owedMedium) (*measured, error) {
+	if medium.keep {
+		return o.readingKept(ctx, session, medium)
+	}
+	file, err := o.open(ctx, session, medium.StreamMedium, 0)
+	if err != nil {
+		return nil, err
+	}
+	if medium.Size > 0 {
+		return &measured{from: file, size: medium.Size}, nil
+	}
+	part := make([]byte, MEDIA_PART)
+	n, err := io.ReadFull(file, part)
+	if err == io.EOF || err == io.ErrUnexpectedEOF { // whole
+		medium.Size = int64(n)
+		return &measured{from: bytes.NewReader(part[:n]), size: medium.Size}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := o.throughStore(medium.ID, 0); err != nil {
+		return nil, err
+	}
+	medium.keep = true
+	return o.readingKept(ctx, session, medium)
+}
+
+// throughStore has a medium's bytes go through the store from here on, size what it weighs, 0
+// when nobody says.
+func (o *Outbox) throughStore(id string, size int64) error {
+	_, err := o.db.ExecContext(o.life, `update bridge_outbox_media set keep = true, size = $1 where id = $2`, size, id)
+	return err
+}
+
+// readingKept opens a medium the store keeps, once all of it is there: what is missing is
+// read from Telegram from where an earlier try left it.
+func (o *Outbox) readingKept(ctx context.Context, session string, medium *owedMedium) (*measured, error) {
+	var parts, have int64
+	if err := o.db.QueryRowContext(o.life, `
+		select count(*), coalesce(sum(length(data)), 0) from bridge_outbox_parts where medium = $1`, medium.ID).Scan(&parts, &have); err != nil {
+		return nil, err
+	}
+	if have == 0 || have != medium.Size {
+		most := medium.Size
+		if most == 0 {
+			most = PICTURE_MAX
+		}
+		file, err := o.open(ctx, session, medium.StreamMedium, have)
+		if err != nil {
+			return nil, err
+		}
+		for part, whole := make([]byte, MEDIA_PART), false; !whole; parts++ {
+			n, err := io.ReadFull(file, part)
+			if whole = err == io.EOF || err == io.ErrUnexpectedEOF; err != nil && !whole {
+				return nil, err
+			}
+			if n == 0 {
+				break
+			}
+			if have += int64(n); have > most {
+				return nil, tooLarge(have)
+			}
+			if _, err := o.db.ExecContext(o.life, `
+				insert into bridge_outbox_parts (medium, n, data) values ($1, $2, $3)`, medium.ID, parts, part[:n]); err != nil {
+				return nil, err
+			}
+		}
+		if medium.Size == 0 {
+			medium.Size = have
+			if err := o.throughStore(medium.ID, have); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return &measured{from: &keptReader{ctx: ctx, o: o, medium: medium.ID}, size: medium.Size}, nil
+}
+
+// keptReader reads a medium out of the store, a part at a time.
+type keptReader struct {
+	ctx    context.Context
+	o      *Outbox
+	medium string
+	n      int
+	part   []byte
+}
+
+func (r *keptReader) Read(into []byte) (int, error) {
+	if len(r.part) == 0 {
+		err := r.o.db.QueryRowContext(r.ctx, `
+			select data from bridge_outbox_parts where medium = $1 and n = $2`, r.medium, r.n).Scan(&r.part)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, io.EOF
+		}
+		if err != nil {
+			return 0, err
+		}
+		r.n++
+	}
+	n := copy(into, r.part)
+	r.part = r.part[n:]
+	return n, nil
+}
+
 // mediaOf are the media of a row its receiver has yet to be handed.
 func (o *Outbox) mediaOf(row int64) ([]owedMedium, error) {
 	rows, err := o.db.QueryContext(o.life, `
-		select id, folder, mime_type, name, size, source, data from bridge_outbox_media where item = $1 order by id`, row)
+		select id, folder, mime_type, name, size, source, keep from bridge_outbox_media where item = $1 order by id`, row)
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +274,7 @@ func (o *Outbox) mediaOf(row int64) ([]owedMedium, error) {
 			medium owedMedium
 			source string
 		)
-		if err := rows.Scan(&medium.ID, &medium.folder, &medium.MimeType, &medium.Name, &medium.Size, &source, &medium.data); err != nil {
+		if err := rows.Scan(&medium.ID, &medium.folder, &medium.MimeType, &medium.Name, &medium.Size, &source, &medium.keep); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(source), &medium.Source); err != nil {
@@ -191,8 +314,12 @@ func (o *Outbox) settle(session string, row *outboxRow, medium owedMedium, uri s
 				return err
 			}
 		}
-		_, err := tx.ExecContext(o.life, `delete from bridge_outbox_media where id = $1`, medium.ID)
-		return err
+		for _, table := range []string{`bridge_outbox_parts where medium`, `bridge_outbox_media where id`} {
+			if _, err := tx.ExecContext(o.life, `delete from `+table+` = $1`, medium.ID); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
@@ -255,9 +382,9 @@ func downloadVerdict(err error) verdict {
 	return faulted
 }
 
-// openMedium opens a push session's medium, for its receiver (Outbox.open). A session the
-// bridge holds no more has none: Telegram serves them to its account alone.
-func (m *Manager) openMedium(ctx context.Context, key string, medium StreamMedium) (io.Reader, error) {
+// openMedium opens a push session's medium for its receiver, from a part on (Outbox.open).
+// A session the bridge holds no more has none: Telegram serves them to its account alone.
+func (m *Manager) openMedium(ctx context.Context, key string, medium StreamMedium, from int64) (io.Reader, error) {
 	parsed, _ := parseSessionKey(key)
 	session := m.Get(parsed)
 	if session == nil {
@@ -270,7 +397,8 @@ func (m *Manager) openMedium(ctx context.Context, key string, medium StreamMediu
 		}
 		return nil, fmt.Errorf("%w: its session ended", errGone)
 	}
-	d := &download{m: m, session: session, source: medium.Source}
+	// a receiver at the other end of it waits out no rate of Telegram's
+	d := &download{m: m, session: session, source: medium.Source, offset: from, hurried: true}
 	part, err := d.next(ctx)
 	if err != nil {
 		return nil, err

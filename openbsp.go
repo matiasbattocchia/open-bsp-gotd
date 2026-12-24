@@ -528,18 +528,6 @@ func (o *OpenBSP) Base() string {
 	return o.baseURL
 }
 
-// transferTimeout is how long a medium of size bytes is given to cross, from Telegram
-// or to its receiver: the floor covers a receiver's cold start, the ceiling bounds
-// what one medium holds up of its session's items.
-func transferTimeout(size int64) time.Duration {
-	const (
-		floor   = 30 * time.Second
-		perMB   = 10 * time.Second
-		ceiling = 5 * time.Minute
-	)
-	return min(floor+time.Duration(size/(1000*1000))*perMB, ceiling)
-}
-
 // ResponseError is a receiver that answered, and not with a success: Status is what
 // tells a refusal from what may clear (deliveryVerdict), RetryAfter how long it asks to
 // be left alone, 0 when it does not say. Reason is what it said of a medium, which ends
@@ -617,6 +605,19 @@ type Medium struct {
 
 const pictureFolder = "pictures"
 
+// moving is a body that says each time some of it is asked for, and each time it is
+// there.
+type moving struct {
+	io.Reader
+	moved func()
+}
+
+func (r moving) Read(into []byte) (int, error) {
+	r.moved()
+	defer r.moved()
+	return r.Reader.Read(into)
+}
+
 // Upload hands a medium to the receiver's /media and answers the uri it is named by
 // from then on, in a file part or a profile. The part carries the medium's own type,
 // so the receiver names the bytes as what they are.
@@ -650,12 +651,12 @@ func (o *OpenBSP) Upload(ctx context.Context, medium Medium) (string, error) {
 		return "", err
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, transferTimeout(medium.Size))
-	defer cancel()
-	whole := io.MultiReader(bytes.NewReader(body.Bytes()[:before]), medium.Body, bytes.NewReader(body.Bytes()[before:]))
+	ctx, moved, done := watched(ctx)
+	defer done()
+	whole := io.MultiReader(bytes.NewReader(body.Bytes()[:before]), moving{medium.Body, moved}, bytes.NewReader(body.Bytes()[before:]))
 	resp, err := o.post(ctx, o.mediaHTTP, mediaPath, form.FormDataContentType(), whole, int64(body.Len())+medium.Size)
 	if err != nil {
-		return "", err
+		return "", whyEnded(ctx, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {

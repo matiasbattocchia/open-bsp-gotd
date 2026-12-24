@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -124,4 +125,15 @@ func TestAMediumThatFailsIsNotTakenForWhole(t *testing.T) {
 	if resp, body := b.request("GET", path, ""); resp.StatusCode != 404 || !strings.Contains(string(body), `"gone"`) {
 		t.Errorf("a deleted message's medium answered %d %s", resp.StatusCode, body)
 	}
+}
+
+// takesFiles makes the fake take whatever is uploaded to it.
+func (f *fakeTelegram) takesFiles() {
+	when(f, func(*tg.UploadSaveFilePartRequest) (bin.Encoder, error) { return &tg.BoolTrue{}, nil })
+	when(f, func(*tg.UploadSaveBigFilePartRequest) (bin.Encoder, error) { return &tg.BoolTrue{}, nil })
+}
+
+// withLink is a dispatch whose file is fetched from an address.
+func withLink(body, address string) string {
+	return strings.TrimSuffix(body, "}") + `,"media_url":` + strconv.Quote(address) + `}`
 }

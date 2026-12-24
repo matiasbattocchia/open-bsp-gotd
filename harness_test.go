@@ -76,6 +76,9 @@ type bridge struct {
 	ctx    context.Context
 	fake   *fakeTelegram // what its clients dial, nil while they dial nothing
 	sealer *fileSealer   // what seals its keys, nil for none
+
+	// How long a call waits for its answer before the test fails, 0 for two minutes.
+	patience time.Duration
 }
 
 // newBridge is a bridge that holds nothing yet.
@@ -182,7 +185,13 @@ func (b *bridge) rule(session *Session, raw string) {
 // request is a call to the bridge's routes, bearer and all.
 func (b *bridge) request(method, path, body string, headers ...string) (*http.Response, []byte) {
 	b.t.Helper()
-	req, _ := http.NewRequest(method, b.server.URL+path, strings.NewReader(body))
+	patience := b.patience
+	if patience == 0 {
+		patience = 2 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), patience)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, method, b.server.URL+path, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer t")
 	for i := 0; i+1 < len(headers); i += 2 {
 		req.Header.Set(headers[i], headers[i+1])

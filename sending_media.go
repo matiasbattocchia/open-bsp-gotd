@@ -1,18 +1,22 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
 	"net/url"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gotd/td/telegram/uploader"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
+	"golang.org/x/sync/semaphore"
 )
 
 // A file a dispatch sends: fetched from the consumer's media_url, uploaded to
@@ -26,9 +30,63 @@ const (
 	// FILE_MAX is the largest file sent, WhatsApp's limit for a document: the bridge
 	// holds it while it is sent.
 	FILE_MAX = 100 * 1000 * 1000
-	// FETCH_TIMEOUT bounds the fetch of a file from its consumer.
-	FETCH_TIMEOUT = 5 * time.Minute
+	// SMALL_FILE is the largest file that waits for room among the small ones.
+	SMALL_FILE = 8 << 20
+	// SMALL_ROOM and LARGE_ROOM are what the files being sent at once may weigh, over
+	// every session, small and large ones apart: 256 MB between them.
+	SMALL_ROOM = 64 << 20
+	LARGE_ROOM = 192 << 20
 )
+
+// ROOM_WAIT is how long a file waits for room before it is refused, to be sent again.
+var ROOM_WAIT = 30 * time.Second
+
+// sendRoom is the memory the files being sent take. A file is held whole, since what
+// Telegram's apps show it by is read out of it, so all that are held at once are
+// bounded. Each kind waits in turn: a small file never waits for a large one, and a large
+// one is not passed over for ever by those that fit. An account has one large file at a
+// time, so that one Telegram makes slow leaves room for the others'.
+type sendRoom struct {
+	small, large *semaphore.Weighted
+}
+
+func newSendRoom() *sendRoom {
+	return &sendRoom{small: semaphore.NewWeighted(SMALL_ROOM), large: semaphore.NewWeighted(LARGE_ROOM)}
+}
+
+// take waits until size bytes fit, and answers what gives their room back, which may be
+// called twice.
+func (r *sendRoom) take(ctx context.Context, session *Session, size int64) (release func(), err error) {
+	waiting, cancel := context.WithTimeout(ctx, ROOM_WAIT)
+	defer cancel()
+	var held []func()
+	hold := func(room *semaphore.Weighted, weight int64) {
+		if err == nil {
+			if err = room.Acquire(waiting, weight); err == nil {
+				held = append(held, func() { room.Release(weight) })
+			}
+		}
+	}
+	if size <= SMALL_FILE {
+		hold(r.small, size)
+	} else {
+		hold(session.largeFile, 1)
+		hold(r.large, size)
+	}
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			for _, give := range held {
+				give()
+			}
+		})
+	}
+	if err != nil {
+		release()
+		return nil, unavailable("the files being sent leave no room for this one")
+	}
+	return release, nil
+}
 
 // file sends a file.
 func (o *sending) file(ctx context.Context) (sent, error) {
@@ -46,10 +104,15 @@ func (o *sending) file(ctx context.Context) (sent, error) {
 	default:
 		return sent{}, invalid("unsupported file kind %q", kind)
 	}
-	data, err := fetch(ctx, o.m.receiverOf(o.session), o.mediaURL)
+	// a rate Telegram has already set is said before anything is fetched
+	if err := o.m.limited(ctx, o.session, familyMedia, func(context.Context) error { return nil }); err != nil {
+		return sent{}, err
+	}
+	data, release, err := o.fetch(ctx)
 	if err != nil {
 		return sent{}, err
 	}
+	defer release()
 	out := outgoingFile{FilePayload: *file, kind: kind, data: data}
 	if out.MimeType == "" {
 		out.MimeType = http.DetectContentType(data)
@@ -58,8 +121,13 @@ func (o *sending) file(ctx context.Context) (sent, error) {
 	if err != nil {
 		return sent{}, err
 	}
+	_, photo := media.(*tg.InputMediaUploadedPhoto)
+	if !photo {
+		data, out.data = nil, nil
+		release() // Telegram has it
+	}
 	done, err := o.media(ctx, media)
-	if _, photo := media.(*tg.InputMediaUploadedPhoto); photo && tgerr.Is(err,
+	if photo && tgerr.Is(err,
 		"PHOTO_INVALID_DIMENSIONS", "PHOTO_EXT_INVALID", "PHOTO_INVALID", "PHOTO_SAVE_FILE_INVALID", "IMAGE_PROCESS_FAILED") {
 		// an image Telegram does not take for a photo is still the file it is
 		out.kind = "document"
@@ -79,51 +147,93 @@ func (m *Manager) receiverOf(session *Session) string {
 	return m.outbox.openbsp.at(session.WebhookURL).Base()
 }
 
-// fetch downloads a dispatch's file. A relative media_url is the receiver's, whose
-// session it is, at base.
-func fetch(ctx context.Context, base, raw string) ([]byte, error) {
+// mediaAddress is where a dispatch's file is fetched from. A relative media_url is the
+// receiver's, whose session it is, at base. What is wrong with one is said without the
+// address (withoutLink).
+func mediaAddress(base, raw string) (string, error) {
 	at, err := url.Parse(raw)
 	if err != nil {
-		return nil, invalid("media_url: %v", err)
+		return "", invalid("media_url: %v", withoutLink(err))
 	}
 	if !at.IsAbs() {
 		receiver, err := url.Parse(base)
 		if base == "" || err != nil {
-			return nil, invalid("media_url is relative, and a session that pulls has no receiver to resolve it against")
+			return "", invalid("media_url is relative, and a session that pulls has no receiver to resolve it against")
 		}
 		at = receiver.ResolveReference(at)
-		raw = at.String()
 	}
 	if at.Scheme != "https" && at.Scheme != "http" {
-		return nil, invalid("media_url %s is no http address", raw)
+		return "", invalid("media_url is no http address")
 	}
-	ctx, cancel := context.WithTimeout(ctx, FETCH_TIMEOUT)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	return at.String(), nil
+}
+
+// withoutLink is err without the address it quotes. A link is signed: whoever reads it in
+// an answer or a log could open the file.
+func withoutLink(err error) error {
+	var quoting *url.Error
+	for errors.As(err, &quoting) {
+		err = quoting.Err
+	}
+	return err
+}
+
+// fetch downloads the dispatch's file, within FILE_MAX whatever anybody said of its
+// size, and answers what gives back the room it takes. The room is asked for once the
+// storage answers, never while waiting for it, and the storage has STALL to send some
+// more.
+func (o *sending) fetch(ctx context.Context) (data []byte, release func(), err error) {
+	from, err := mediaAddress(o.m.receiverOf(o.session), o.mediaURL)
 	if err != nil {
-		return nil, invalid("media_url: %v", err)
+		return nil, nil, err
 	}
+	fetching, moved, done := watched(ctx)
+	defer done()
+	req, err := http.NewRequestWithContext(fetching, http.MethodGet, from, nil)
+	if err != nil {
+		return nil, nil, invalid("media_url: %v", withoutLink(err))
+	}
+	req.Header.Set("Accept-Encoding", "identity") // so that it says the file's own size
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, unavailable("fetch media: %v", err)
+		return nil, nil, unavailable("fetch media: %v", withoutLink(whyEnded(fetching, err)))
 	}
 	defer resp.Body.Close()
+	size := resp.ContentLength
 	switch {
 	case resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests:
-		return nil, unavailable("fetch media: storage responded %d", resp.StatusCode)
+		return nil, nil, unavailable("fetch media: storage responded %d", resp.StatusCode)
 	case resp.StatusCode >= 300: // a file storage no longer has, or never had, stays missing
-		return nil, invalid("fetch media: storage responded %d", resp.StatusCode)
+		return nil, nil, invalid("fetch media: storage responded %d", resp.StatusCode)
+	case size > FILE_MAX:
+		return nil, nil, invalid("file too large: %d bytes (limit %d)", size, FILE_MAX)
+	case size == 0:
+		return nil, nil, invalid("an empty file: Telegram takes none")
+	case size < 0:
+		size = FILE_MAX
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, FILE_MAX+1))
+	give, err := o.m.sendRoom.take(ctx, o.session, size)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() {
+		if err != nil {
+			give()
+		}
+	}()
+	moved()
+	var file bytes.Buffer
+	file.Grow(int(size) + bytes.MinRead) // all of it now: a buffer that grows holds it twice
+	_, err = file.ReadFrom(io.LimitReader(moving{resp.Body, moved}, FILE_MAX+1))
 	switch {
 	case err != nil:
-		return nil, unavailable("read media: %v", err)
-	case len(data) > FILE_MAX:
-		return nil, invalid("file too large: more than %d bytes", FILE_MAX)
-	case len(data) == 0:
-		return nil, invalid("an empty file: Telegram takes none")
+		return nil, nil, unavailable("read media: %v", withoutLink(whyEnded(fetching, err)))
+	case file.Len() > FILE_MAX:
+		return nil, nil, invalid("file too large: more than %d bytes", FILE_MAX)
+	case file.Len() == 0:
+		return nil, nil, invalid("an empty file: Telegram takes none")
 	}
-	return data, nil
+	return file.Bytes(), give, nil
 }
 
 // outgoingFile is a file on its way out.
@@ -134,13 +244,15 @@ type outgoingFile struct {
 }
 
 // upload sends a file's bytes to Telegram, and answers the medium to send. A failed
-// upload is worth another go.
+// upload is worth another go: nothing was said to anybody.
 func (o *sending) upload(ctx context.Context, file outgoingFile) (tg.InputMediaClass, error) {
 	name := file.name()
 	var held tg.InputFileClass
 	if err := o.m.limited(ctx, o.session, familyMedia, func(ctx context.Context) (err error) {
-		held, err = uploader.NewUploader(o.api).FromBytes(ctx, name, file.data)
-		return err
+		ctx, moved, done := watched(ctx)
+		defer done()
+		held, err = uploader.NewUploader(o.api).WithProgress(uploaded(moved)).FromBytes(ctx, name, file.data)
+		return whyEnded(ctx, err)
 	}); err != nil {
 		if refusedForGood(err) {
 			return nil, unavailable("upload to Telegram: %v", err)
@@ -148,6 +260,14 @@ func (o *sending) upload(ctx context.Context, file outgoingFile) (tg.InputMediaC
 		return nil, err
 	}
 	return file.media(held), nil
+}
+
+// uploaded is called at each part Telegram took.
+type uploaded func()
+
+func (moved uploaded) Chunk(context.Context, uploader.ProgressState) error {
+	moved()
+	return nil
 }
 
 // name is what the file is called: its own name, or one its kind and type give.
