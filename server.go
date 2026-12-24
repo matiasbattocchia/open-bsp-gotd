@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"net"
 	"net/http"
 	"runtime/debug"
 	"sync/atomic"
 	"time"
 
+	"github.com/gotd/td/rpc"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tgerr"
 )
@@ -99,9 +102,41 @@ func (s *Server) routes() http.Handler {
 	} {
 		mux.HandleFunc(pattern, s.auth(handler))
 	}
-	mux.Handle("/sessions/{session}/{leaf...}", session)
-	return withContract(mux)
+	mux.Handle("/sessions/{session}/{leaf...}", s.answering(session))
+	return withContract(s.answering(mux))
 }
+
+// answering is mux, which refuses a route it does not have as every call is refused:
+// behind the bearer, and in JSON.
+func (s *Server) answering(mux *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		refuses, pattern := mux.Handler(r)
+		if pattern != "" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		s.auth(func(w http.ResponseWriter, r *http.Request) {
+			said := muxRefusal{header: http.Header{}}
+			refuses.ServeHTTP(&said, r)
+			if said.status != http.StatusMethodNotAllowed {
+				apiError(w, http.StatusNotFound, "", "the bridge has no route "+r.URL.Path, nil)
+				return
+			}
+			w.Header().Set("Allow", said.header.Get("Allow"))
+			apiError(w, said.status, "", r.Method+" is not for this route, which takes "+said.header.Get("Allow"), nil)
+		})(w, r)
+	})
+}
+
+// muxRefusal takes a mux's own answer, for its status and the methods it names.
+type muxRefusal struct {
+	header http.Header
+	status int
+}
+
+func (r *muxRefusal) Header() http.Header         { return r.header }
+func (r *muxRefusal) WriteHeader(status int)      { r.status = status }
+func (r *muxRefusal) Write(b []byte) (int, error) { return len(b), nil }
 
 // auth guards every route: a panic answers 500 rather than a dropped
 // connection; a bearer other than BRIDGE_TOKEN answers 401; and while another
@@ -198,13 +233,15 @@ func refuse(w http.ResponseWriter, err error, extra map[string]any) {
 	var lost *unconfirmed
 	switch {
 	case errors.As(err, &lost): // whatever extra says of nothing having been sent
-		apiError(w, http.StatusGatewayTimeout, "unconfirmed", err.Error(), nil)
+		extra = maps.Clone(extra)
+		delete(extra, "sent")
+		apiError(w, http.StatusGatewayTimeout, "unconfirmed", err.Error(), extra)
 	case errors.Is(err, errKeysUnavailable):
 		apiError(w, http.StatusServiceUnavailable, "keys_unavailable", err.Error(), extra)
 	case errors.Is(err, errNotConnected), telegram.IsAuthLost(err):
 		apiError(w, http.StatusServiceUnavailable, "not_connected", err.Error(), extra)
 	case errors.Is(err, errUnjudged):
-		ruleUnavailable(w, err)
+		ruleUnavailable(w, err, extra)
 	case errors.Is(err, errUnknownPeer), errors.Is(err, errNobody):
 		apiError(w, http.StatusNotFound, "unknown_peer", err.Error(), extra)
 	case limitedAnswer(w, err, extra):
@@ -212,9 +249,32 @@ func refuse(w http.ResponseWriter, err error, extra map[string]any) {
 		frozen(w, extra)
 	case refusedForGood(err):
 		apiError(w, http.StatusUnprocessableEntity, "refused", err.Error(), extra)
-	default:
+	case transient(err):
+		apiError(w, http.StatusServiceUnavailable, "not_connected", err.Error(), extra)
+	default: // the bridge's own store
 		apiError(w, http.StatusServiceUnavailable, "", err.Error(), extra)
 	}
+}
+
+// transient is whether a call failed for what clears by itself: a line cut or too slow,
+// or Telegram too busy to answer.
+func transient(err error) bool {
+	var network net.Error
+	if said, ok := tgerr.As(err); ok {
+		return said.Code >= 500 || said.Code < 0
+	}
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.As(err, &network) ||
+		errors.Is(err, rpc.ErrEngineClosed) || errors.Is(err, rpc.ErrResultLost)
+}
+
+// keysOpen answers whether the session's keys open, or writes the refusal of one whose
+// keys do not: nothing of a locked session's chats is read.
+func (s *Server) keysOpen(w http.ResponseWriter, session *Session) bool {
+	if session.link.locked.Load() {
+		callRefused(w, errKeysUnavailable)
+		return false
+	}
+	return true
 }
 
 // refusedForGood is whether Telegram answered a call with a refusal of its own,

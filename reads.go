@@ -252,9 +252,10 @@ type addressBook struct {
 
 // bookEntry is one entry of the address book as a lookup answers it.
 type bookEntry struct {
-	Address string `json:"address"`
-	Name    string `json:"name"`
-	phone   string
+	Address  string `json:"address"`
+	Name     string `json:"name"`
+	Username string `json:"username,omitempty"`
+	phone    string
 }
 
 // forget has the next lookup read the book again.
@@ -290,7 +291,7 @@ func (m *Manager) contactsOf(ctx context.Context, session *Session) ([]bookEntry
 		}
 		for _, class := range all.Users {
 			if user, ok := class.(*tg.User); ok && user.Contact {
-				people = append(people, bookEntry{Address: userAddress(user.ID), Name: personName(user), phone: user.Phone})
+				people = append(people, bookEntry{Address: userAddress(user.ID), Name: personName(user), Username: handleOf(user.Username, user.Usernames), phone: user.Phone})
 			}
 		}
 	}
@@ -306,7 +307,8 @@ func (m *Manager) contactsOf(ctx context.Context, session *Session) ([]bookEntry
 
 // handleContacts is GET /sessions/{session}/contacts?q=: the address book's entries
 // a query matches. Every word of it is found somewhere in the name, case and
-// accents folded, in any order; digits match the person's number, as they do on
+// accents folded, in any order, or the whole of it in their public @handle, which one
+// written with its @ matches alone; digits match the person's number, as they do on
 // WhatsApp, where the number is the address, or their address. The answer carries
 // no number.
 func (s *Server) handleContacts(w http.ResponseWriter, r *http.Request) {
@@ -325,9 +327,13 @@ func (s *Server) handleContacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	digits, words := digitsOf(query), nameWords(query)
+	handle, only := strings.CutPrefix(strings.ToLower(query), "@")
+	if only {
+		digits, words = "", nil
+	}
 	found := []bookEntry{}
 	for _, one := range people {
-		if namesMatch(words, one.Name) ||
+		if namesMatch(words, one.Name) || (handle != "" && strings.Contains(strings.ToLower(one.Username), handle)) ||
 			(digits != "" && (strings.Contains(one.phone, digits) || strings.Contains(one.Address, digits))) {
 			if found = append(found, one); len(found) == BOOK_LIMIT {
 				break
@@ -544,14 +550,19 @@ func (m *Manager) membersOf(ctx context.Context, session *Session, chat string, 
 // chatRefused answers a call on a chat Telegram did not make: the account is not in
 // it, or no admin of it, or what any call is refused by.
 func chatRefused(w http.ResponseWriter, chat string, err error) {
+	refuseIn(w, chat, err, nil)
+}
+
+// refuseIn is chatRefused with more in its answer.
+func refuseIn(w http.ResponseWriter, chat string, err error, extra map[string]any) {
 	switch {
 	case errors.Is(err, errUnknownPeer),
 		tgerr.Is(err, "CHANNEL_PRIVATE", "CHANNEL_INVALID", "CHAT_ID_INVALID", "PEER_ID_INVALID", "USER_NOT_PARTICIPANT", "CHANNEL_PUBLIC_GROUP_NA"):
-		apiError(w, http.StatusNotFound, "unknown_chat", "the account is in no chat "+chat+": "+err.Error(), nil)
+		apiError(w, http.StatusNotFound, "unknown_chat", "the account is in no chat "+chat+": "+err.Error(), extra)
 	case tgerr.Is(err, "CHAT_ADMIN_REQUIRED", "CHAT_WRITE_FORBIDDEN", "CHAT_FORBIDDEN", "RIGHT_FORBIDDEN", "USER_ADMIN_INVALID", "CHAT_SEND_PLAIN_FORBIDDEN"),
 		tgerr.IsCode(err, http.StatusForbidden) && !tgerr.Is(err, "USER_PRIVACY_RESTRICTED"):
-		apiError(w, http.StatusForbidden, "", err.Error()+": the account may not do this there", nil)
+		apiError(w, http.StatusForbidden, "", err.Error()+": the account may not do this there", extra)
 	default:
-		callRefused(w, err)
+		refuse(w, err, extra)
 	}
 }

@@ -67,7 +67,7 @@ func (r *run) foldersChanged(ctx context.Context, class tg.UpdateClass) error {
 	}
 	update, one := class.(*tg.UpdateDialogFilter)
 	if !one || state.ReadAt == 0 {
-		folders, err := r.m.readFolders(ctx, r.session)
+		folders, err := r.m.readFolders(ctx, r.session, r.m.limited)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -129,13 +129,13 @@ func labels(folders map[int]folder) map[string][]string {
 	return in
 }
 
-func (m *Manager) readFolders(ctx context.Context, session *Session) (map[int]folder, error) {
+func (m *Manager) readFolders(ctx context.Context, session *Session, under calls) (map[int]folder, error) {
 	api, err := session.api()
 	if err != nil {
 		return nil, err
 	}
 	var answer *tg.MessagesDialogFilters
-	if err := m.limited(ctx, session, familyChats, func(ctx context.Context) error {
+	if err := under(ctx, session, familyChats, func(ctx context.Context) error {
 		answer, err = api.MessagesGetDialogFilters(ctx)
 		return err
 	}); err != nil {

@@ -236,7 +236,7 @@ func (s *Server) watchedFirst(w http.ResponseWriter, r *http.Request, session *S
 		}
 	}
 	if err != nil {
-		ruleUnavailable(w, err)
+		ruleUnavailable(w, err, unsent)
 		return false
 	}
 	if !verdict.admits() {

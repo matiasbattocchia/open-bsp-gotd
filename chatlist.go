@@ -58,18 +58,20 @@ func (m *Manager) watchChatList(ctx context.Context, session *Session) {
 func (m *Manager) readChatList(ctx context.Context, session *Session) error {
 	session.listing.Lock()
 	defer session.listing.Unlock()
-	return m.readChatListNow(ctx, session)
+	return m.readChatListNow(ctx, session, m.patient)
 }
 
-func (m *Manager) readChatListNow(ctx context.Context, session *Session) error {
+// readChatListNow reads the list, each call made under under: patient for the bridge
+// itself, limited for a consumer that waits.
+func (m *Manager) readChatListNow(ctx context.Context, session *Session, under calls) error {
 	api, err := session.api()
 	if err != nil {
 		return err
 	}
-	if err := m.readMutes(ctx, session, api); err != nil {
+	if err := m.readMutes(ctx, session, api, under); err != nil {
 		return err
 	}
-	folders, err := m.readFolders(ctx, session)
+	folders, err := m.readFolders(ctx, session, under)
 	if err != nil {
 		return err
 	}
@@ -78,7 +80,7 @@ func (m *Manager) readChatListNow(ctx context.Context, session *Session) error {
 	}
 	seen := make(map[string]bool)
 	for _, archive := range []int{0, folderArchive} {
-		if err := m.readChatFolder(ctx, session, api, archive, seen); err != nil {
+		if err := m.readChatFolder(ctx, session, api, under, archive, seen); err != nil {
 			return err
 		}
 	}
@@ -118,12 +120,12 @@ func (m *Manager) inTurn(ctx context.Context, session *Session, do func(*run) er
 
 // readMutes reads whether each kind of chat is muted, for the chats with no
 // setting of their own.
-func (m *Manager) readMutes(ctx context.Context, session *Session, api *tg.Client) error {
+func (m *Manager) readMutes(ctx context.Context, session *Session, api *tg.Client, under calls) error {
 	for key, kind := range map[string]tg.InputNotifyPeerClass{
 		muteDirect: &tg.InputNotifyUsers{}, muteGroups: &tg.InputNotifyChats{}, muteBroadcast: &tg.InputNotifyBroadcasts{},
 	} {
 		var settings *tg.PeerNotifySettings
-		if err := m.patient(ctx, session, familyChats, func(ctx context.Context) (err error) {
+		if err := under(ctx, session, familyChats, func(ctx context.Context) (err error) {
 			settings, err = api.AccountGetNotifySettings(ctx, kind)
 			return err
 		}); err != nil {
@@ -144,12 +146,12 @@ func (m *Manager) readMutes(ctx context.Context, session *Session, api *tg.Clien
 // readChatFolder reads the list's chats, or the archive's, page by page. Telegram
 // goes on from the last chat of a page by its newest message, its date and its
 // chat, a service message's as any other's.
-func (m *Manager) readChatFolder(ctx context.Context, session *Session, api *tg.Client, archive int, seen map[string]bool) error {
+func (m *Manager) readChatFolder(ctx context.Context, session *Session, api *tg.Client, under calls, archive int, seen map[string]bool) error {
 	req := &tg.MessagesGetDialogsRequest{OffsetPeer: &tg.InputPeerEmpty{}, Limit: CHAT_LIST_PAGE}
 	req.SetFolderID(archive)
 	for {
 		var answer tg.MessagesDialogsClass
-		if err := m.patient(ctx, session, familyChats, func(ctx context.Context) (err error) {
+		if err := under(ctx, session, familyChats, func(ctx context.Context) (err error) {
 			answer, err = api.MessagesGetDialogs(ctx, req)
 			return err
 		}); err != nil {

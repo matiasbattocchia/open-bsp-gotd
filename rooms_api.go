@@ -31,6 +31,7 @@ type chatListing struct {
 	Address      string `json:"address"`
 	Kind         string `json:"kind"`
 	Name         string `json:"name,omitempty"`
+	Username     string `json:"username,omitempty"`
 	Members      int    `json:"members,omitempty"`
 	Admin        bool   `json:"admin"`
 	Muted        bool   `json:"muted"`
@@ -96,7 +97,8 @@ func (m *Manager) everyChat(ctx context.Context, session *Session) ([]string, er
 	return chats, nil
 }
 
-// listOnce reads the chat list if it never was, waiting for a read that runs.
+// listOnce reads the chat list if it never was, waiting for a read that runs: but not
+// for as long as Telegram may hold that one, which is refused as a call of its own is.
 func (m *Manager) listOnce(ctx context.Context, session *Session) error {
 	read := func() (bool, error) {
 		state, err := m.newRun(session, nil, nil).chatState(ctx, chatListKey)
@@ -105,13 +107,27 @@ func (m *Manager) listOnce(ctx context.Context, session *Session) error {
 	if done, err := read(); done || err != nil {
 		return err
 	}
-	session.listing.Lock()
+	for !session.listing.TryLock() {
+		if _, err := session.api(); err != nil {
+			return err
+		}
+		if wait := m.limits.flooded(session.Address, familyChats); wait > LIMIT_ABSORB {
+			return &rateLimited{family: familyChats, wait: wait}
+		}
+		if err := sleep(ctx, LIST_LOOK); err != nil {
+			return err
+		}
+	}
 	defer session.listing.Unlock()
 	if done, err := read(); done || err != nil {
 		return err
 	}
-	return m.readChatListNow(ctx, session)
+	return m.readChatListNow(ctx, session, m.limited)
 }
+
+// LIST_LOOK is how often a consumer's call looks whether the read of the list that runs
+// is done.
+const LIST_LOOK = 100 * time.Millisecond
 
 // handleChatList is GET /sessions/{session}/chats, a page at a time.
 func (s *Server) handleChatList(w http.ResponseWriter, r *http.Request) {
@@ -121,6 +137,9 @@ func (s *Server) handleChatList(w http.ResponseWriter, r *http.Request) {
 	}
 	after, limit, ok := pageOf(w, r)
 	if !ok {
+		return
+	}
+	if !s.keysOpen(w, session) {
 		return
 	}
 	manager := s.manager()
@@ -172,6 +191,9 @@ func (r *run) listing(ctx context.Context, chat string) (chatListing, error) {
 		one.Name = known.name
 	}
 	if kind != chatDirect {
+		if one.Username, err = r.handleOf(ctx, chat); err != nil {
+			return one, err
+		}
 		one.Members, one.Admin = max(state.Members, 0), state.Admin
 		if one.Members == 0 {
 			one.Members = known.members
@@ -198,6 +220,7 @@ type chatAnswer struct {
 	Members   int    `json:"members,omitempty"`
 	Admin     *bool  `json:"admin,omitempty"`
 	Broadcast bool   `json:"broadcast,omitempty"`
+	Username  string `json:"username,omitempty"`
 }
 
 // factsAnswer is a chat's facts as the bridge holds them, a group's or a channel's
@@ -207,7 +230,7 @@ func (m *Manager) factsAnswer(ctx context.Context, session *Session, chat string
 	if err != nil {
 		return chatAnswer{}, err
 	}
-	answer := chatAnswer{Address: chat, Kind: one.Kind, Name: one.Name, Broadcast: one.Kind == chatChannel.String()}
+	answer := chatAnswer{Address: chat, Kind: one.Kind, Name: one.Name, Broadcast: one.Kind == chatChannel.String(), Username: one.Username}
 	if one.Kind != chatDirect.String() {
 		answer.Members, answer.Admin = one.Members, &one.Admin
 		if answer.Members == 0 {
@@ -220,7 +243,7 @@ func (m *Manager) factsAnswer(ctx context.Context, session *Session, chat string
 // handleChat is GET /sessions/{session}/chats/{chat}.
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	session, ok := s.resolve(w, r)
-	if !ok {
+	if !ok || !s.keysOpen(w, session) {
 		return
 	}
 	chat, ok := s.chatOf(w, r, session)
@@ -266,10 +289,10 @@ type seat struct {
 	input   tg.InputUserClass
 }
 
-// seatsOf reads the people a write names, or writes the refusal: one the account
-// cannot address is refused before anything is sent.
-func (s *Server) seatsOf(w http.ResponseWriter, r *http.Request, session *Session, members []string) ([]seat, bool) {
-	var seats []seat
+// seatsOf reads the people a write names, and whom of them the account cannot address,
+// which costs them their seat and nobody else's. It writes the refusal of a write that
+// names nobody, or something that is no person.
+func (s *Server) seatsOf(w http.ResponseWriter, r *http.Request, session *Session, members []string) (seats []seat, unmet []seatRefusal, ok bool) {
 	for _, raw := range members {
 		if strings.TrimSpace(raw) == "" {
 			continue
@@ -285,18 +308,38 @@ func (s *Server) seatsOf(w http.ResponseWriter, r *http.Request, session *Sessio
 				continue
 			}
 		}
-		if errors.Is(err, errNoChat) {
+		switch {
+		case errors.Is(err, errUnknownPeer), errors.Is(err, errNobody):
+			unmet = append(unmet, seatRefusal{Address: raw, Message: err.Error()})
+			continue
+		case errors.Is(err, errNoChat):
 			apiError(w, http.StatusUnprocessableEntity, "invalid", fmt.Sprintf("%q is no person: an id, @handle or +<E.164>", raw), nil)
-		} else {
+		default:
 			callRefused(w, err)
 		}
-		return nil, false
+		return nil, nil, false
 	}
-	if len(seats) == 0 {
+	if len(seats)+len(unmet) == 0 {
 		apiError(w, http.StatusUnprocessableEntity, "invalid", "no members named", nil)
-		return nil, false
+		return nil, nil, false
 	}
-	return seats, true
+	return seats, unmet, true
+}
+
+// notDone refuses a write on a chat's members Telegram did not carry out for some of
+// them, each named under how with why: 422, whoever else it was for being done.
+func notDone(w http.ResponseWriter, how, what string, refused []seatRefusal, of int) {
+	apiError(w, http.StatusUnprocessableEntity, "refused", fmt.Sprintf("%d of %d not %s", len(refused), of, what), map[string]any{how: refused})
+}
+
+// cutShort answers a write on a chat's members that stopped halfway for a reason that is
+// none of theirs, and names under how those it did not get to, the one it stopped at
+// first.
+func cutShort(w http.ResponseWriter, chat string, err error, how string, refused []seatRefusal, left []seat) {
+	for _, one := range left {
+		refused = append(refused, seatRefusal{Address: one.address, Message: err.Error()})
+	}
+	refuseIn(w, chat, err, map[string]any{how: refused})
 }
 
 func inputs(seats []seat) []tg.InputUserClass {
@@ -368,11 +411,8 @@ func chatIn(answer tg.UpdatesClass) (address string, class tg.ChatClass) {
 
 // answerChat answers a chat a write made or joined, as the write's own answer names
 // it: what it changes in what the bridge knows comes with the updates.
-func (s *Server) answerChat(w http.ResponseWriter, chat string, class tg.ChatClass, notAdded []seatRefusal) {
-	answer := struct {
-		chatAnswer
-		NotAdded []seatRefusal `json:"not_added,omitempty"`
-	}{chatAnswer{Address: chat, Kind: chatGroup.String()}, notAdded}
+func answerChat(chat string, class tg.ChatClass) chatAnswer {
+	answer := chatAnswer{Address: chat, Kind: chatGroup.String()}
 	admin := false
 	switch made := class.(type) {
 	case *tg.Chat:
@@ -383,17 +423,19 @@ func (s *Server) answerChat(w http.ResponseWriter, chat string, class tg.ChatCla
 		_, admin = made.GetAdminRights()
 		admin = admin || made.Creator
 		answer.Name, answer.Members, answer.Broadcast = made.Title, made.ParticipantsCount, made.Broadcast
+		answer.Username = handleOf(made.Username, made.Usernames)
 		if made.Broadcast {
 			answer.Kind = chatChannel.String()
 		}
 	}
 	answer.Admin = &admin
-	writeJSON(w, answer)
+	return answer
 }
 
 // handleChatCreate is POST /sessions/{session}/chats {name, members}: a group made
 // under the name, with these people in it and the account. The group exists whoever
-// Telegram would not seat, each of them named in not_added.
+// Telegram would not seat, each of them named in not_added; but none is made for people
+// the account can address none of, since Telegram makes no group of one.
 func (s *Server) handleChatCreate(w http.ResponseWriter, r *http.Request) {
 	session, ok := s.readSession(w, r)
 	if !ok {
@@ -407,8 +449,12 @@ func (s *Server) handleChatCreate(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusUnprocessableEntity, "invalid", "a group needs a name", nil)
 		return
 	}
-	seats, ok := s.seatsOf(w, r, session, req.Members)
+	seats, refused, ok := s.seatsOf(w, r, session, req.Members)
 	if !ok {
+		return
+	}
+	if len(seats) == 0 {
+		notDone(w, "not_added", "added, and no group is made", refused, len(refused))
 		return
 	}
 	var made *tg.MessagesInvitedUsers
@@ -424,10 +470,13 @@ func (s *Server) handleChatCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	chat, class := chatIn(answer)
 	if chat == "" {
-		apiError(w, http.StatusServiceUnavailable, "", "Telegram made the group and did not name it", nil)
+		callRefused(w, &unconfirmed{cause: errors.New("it made the group and did not name it")})
 		return
 	}
-	s.answerChat(w, chat, class, missing(made))
+	writeJSON(w, struct {
+		chatAnswer
+		NotAdded []seatRefusal `json:"not_added"`
+	}{answerChat(chat, class), append(append([]seatRefusal{}, refused...), missing(made)...)})
 }
 
 func missing(invited *tg.MessagesInvitedUsers) []seatRefusal {
@@ -542,7 +591,7 @@ func (s *Server) handleChatJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if chat == "" {
-		apiError(w, http.StatusServiceUnavailable, "", "Telegram let the account in and did not name the chat", nil)
+		callRefused(w, &unconfirmed{cause: errors.New("it let the account in and did not name the chat")})
 		return
 	}
 	if channel, ok := class.(*tg.Channel); ok { // followed from here, whatever it says next
@@ -550,7 +599,7 @@ func (s *Server) handleChatJoin(w http.ResponseWriter, r *http.Request) {
 			manager.log.Warn("a chat just joined is not followed yet", "session", session.key(), "chat", chat, "error", err)
 		}
 	}
-	s.answerChat(w, chat, class, nil)
+	writeJSON(w, answerChat(chat, class))
 }
 
 // invitedTo is the chat an invite link leads to, for an account in it already.
@@ -681,11 +730,10 @@ func (s *Server) handleChatAdd(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	seats, ok := s.seatsOf(w, r, session, req.Members)
+	seats, refused, ok := s.seatsOf(w, r, session, req.Members)
 	if !ok {
 		return
 	}
-	var refused []seatRefusal
 	invite := func(call func(context.Context, *tg.Client) (*tg.MessagesInvitedUsers, error)) error {
 		_, err := s.manager().asked(r.Context(), session, chat, func(ctx context.Context, api *tg.Client) (tg.UpdatesClass, error) {
 			invited, err := call(ctx, api)
@@ -697,7 +745,7 @@ func (s *Server) handleChatAdd(w http.ResponseWriter, r *http.Request) {
 		})
 		return err
 	}
-	if kind == mapping.Channel {
+	if kind == mapping.Channel && len(seats) > 0 {
 		channel, err := session.peers.channel(r.Context(), chat)
 		if err == nil {
 			err = invite(func(ctx context.Context, api *tg.Client) (*tg.MessagesInvitedUsers, error) {
@@ -713,12 +761,12 @@ func (s *Server) handleChatAdd(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else {
-		for _, one := range seats { // a basic group takes them one at a time
+		for i, one := range seats { // a basic group takes them one at a time
 			err := invite(func(ctx context.Context, api *tg.Client) (*tg.MessagesInvitedUsers, error) {
 				return api.MessagesAddChatUser(ctx, &tg.MessagesAddChatUserRequest{ChatID: id, UserID: one.input, FwdLimit: FORWARDED_TO_NEWCOMER})
 			})
 			if err != nil && seatError(err) == "" {
-				chatRefused(w, chat, err)
+				cutShort(w, chat, err, "not_added", refused, seats[i:])
 				return
 			} else if err != nil {
 				refused = append(refused, seatRefusal{Address: one.address, Message: seatError(err)})
@@ -726,8 +774,7 @@ func (s *Server) handleChatAdd(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(refused) > 0 {
-		apiError(w, http.StatusUnprocessableEntity, "refused", fmt.Sprintf("%d of %d not added", len(refused), len(seats)),
-			map[string]any{"not_added": refused})
+		notDone(w, "not_added", "added", refused, len(req.Members))
 		return
 	}
 	writeJSON(w, map[string]any{})
@@ -829,7 +876,7 @@ func (s *Server) handleChatRemove(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	seats, ok := s.seatsOf(w, r, session, req.Members)
+	seats, unmet, ok := s.seatsOf(w, r, session, req.Members)
 	if !ok {
 		return
 	}
@@ -839,12 +886,13 @@ func (s *Server) handleChatRemove(w http.ResponseWriter, r *http.Request) {
 		chatRefused(w, chat, err)
 		return
 	}
-	if len(absent) > 0 {
-		apiError(w, http.StatusUnprocessableEntity, "invalid", fmt.Sprintf("%d of %d not in the chat", len(absent), len(seats)),
+	if absent = append(unmet, absent...); len(absent) > 0 {
+		apiError(w, http.StatusUnprocessableEntity, "invalid", fmt.Sprintf("%d of %d not in the chat", len(absent), len(req.Members)),
 			map[string]any{"not_removed": absent})
 		return
 	}
-	for _, one := range seats {
+	var refused []seatRefusal
+	for i, one := range seats {
 		if kind == mapping.Chat {
 			_, err = manager.asked(r.Context(), session, chat, func(ctx context.Context, api *tg.Client) (tg.UpdatesClass, error) {
 				return api.MessagesDeleteChatUser(ctx, &tg.MessagesDeleteChatUserRequest{ChatID: id, UserID: one.input})
@@ -852,10 +900,16 @@ func (s *Server) handleChatRemove(w http.ResponseWriter, r *http.Request) {
 		} else {
 			err = manager.takeOut(r.Context(), session, chat, one)
 		}
-		if err != nil {
-			chatRefused(w, chat, err)
+		if err != nil && seatError(err) == "" {
+			cutShort(w, chat, err, "not_removed", refused, seats[i:])
 			return
+		} else if err != nil {
+			refused = append(refused, seatRefusal{Address: one.address, Message: seatError(err)})
 		}
+	}
+	if len(refused) > 0 {
+		notDone(w, "not_removed", "removed", refused, len(req.Members))
+		return
 	}
 	writeJSON(w, map[string]any{})
 }

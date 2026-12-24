@@ -128,7 +128,7 @@ func (s *Server) handleHistoryRequest(w http.ResponseWriter, r *http.Request) {
 	manager := s.manager()
 	admitted, err := manager.admitsChat(r.Context(), session, req.chat)
 	if err != nil {
-		ruleUnavailable(w, err)
+		ruleUnavailable(w, err, nil)
 		return
 	}
 	if !admitted {

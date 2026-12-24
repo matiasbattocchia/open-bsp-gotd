@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -112,8 +114,9 @@ func TestAPictureIsItsBytes(t *testing.T) {
 }
 
 // The address book is searched by any words of a name, accents aside, or by the
-// digits of a number, which the answer does not carry; it is read once in a while,
-// and again after a write. Catches a lookup that dumps the book, or leaks it.
+// digits of a number, which the answer does not carry, or by a public handle; it is read
+// once in a while, and again after a write. Catches a lookup that dumps the book, or leaks
+// it, and somebody known by their handle whom nobody finds.
 func TestTheAddressBookIsSearched(t *testing.T) {
 	b := newBridge(t)
 	session, f := b.talking("acme")
@@ -121,7 +124,7 @@ func TestTheAddressBookIsSearched(t *testing.T) {
 		return &tg.ContactsContacts{Users: []tg.UserClass{
 			&tg.User{ID: 1, AccessHash: 1, FirstName: "José", LastName: "de la Peña", Contact: true, Phone: "5491166660200"},
 			&tg.User{ID: 2, AccessHash: 1, FirstName: "Josefina", Contact: true, Phone: "15550001"},
-			&tg.User{ID: 3, AccessHash: 1, FirstName: "Bea", Contact: true},
+			&tg.User{ID: 3, AccessHash: 1, FirstName: "Bea", Username: "bruiz99", Contact: true},
 		}}, nil
 	})
 	for query, want := range map[string]string{
@@ -129,6 +132,9 @@ func TestTheAddressBookIsSearched(t *testing.T) {
 		"pena+JOSE":   `{"contacts":[{"address":"1","name":"José de la Peña"}]}`,
 		"%2B1+555-00": `{"contacts":[{"address":"2","name":"Josefina"}]}`,
 		"nobody":      `{"contacts":[]}`,
+		"@BRuiz":      `{"contacts":[{"address":"3","name":"Bea","username":"bruiz99"}]}`,
+		"bruiz99":     `{"contacts":[{"address":"3","name":"Bea","username":"bruiz99"}]}`,
+		"@jose":       `{"contacts":[]}`,
 	} {
 		if code, body := b.read("/contacts?q=" + query); code != 200 || body != want {
 			t.Errorf("%s is %d %s", query, code, body)
@@ -325,13 +331,28 @@ func TestAChatIsMadeOrJoined(t *testing.T) {
 	if req := last[*tg.MessagesCreateChatRequest](f); req.Title != "Plans" || len(req.Users) != 2 {
 		t.Errorf("asked for %+v", req)
 	}
+	when(f, func(*tg.MessagesCreateChatRequest) (bin.Encoder, error) {
+		return &tg.MessagesInvitedUsers{Updates: &tg.Updates{Chats: []tg.ChatClass{made}}}, nil
+	})
+	if code, body := b.writes("POST", "/chats", `{"name":"Plans","members":["5001"]}`); code != 200 || !strings.HasSuffix(body, `"not_added":[]}`) {
+		t.Errorf("a group everybody is in is %d %s", code, body)
+	}
+	code, body = b.writes("POST", "/chats", `{"name":"Plans","members":["5001","999","@nobody"]}`)
+	if code != 200 || !strings.Contains(body, `"not_added":[{"address":"999",`) || !strings.Contains(body, `{"address":"@nobody",`) ||
+		len(last[*tg.MessagesCreateChatRequest](f).Users) != 1 {
+		t.Errorf("a group of one the account knows and two it does not is %d %s", code, body)
+	}
+	f.calls = nil
 	for body, want := range map[string]int{
-		`{"name":"","members":["5001"]}`: 422, `{"name":"x","members":[]}`: 422, `{"name":"x","members":["999"]}`: 404,
-		`{"name":"x","members":["@nobody"]}`: 404, `{"name":"x","members":["Bea"]}`: 422, `{`: 400,
+		`{"name":"","members":["5001"]}`: 422, `{"name":"x","members":[]}`: 422, `{"name":"x","members":["999"]}`: 422,
+		`{"name":"x","members":["@nobody"]}`: 422, `{"name":"x","members":["Bea"]}`: 422, `{`: 400,
 	} {
 		if code, answer := b.writes("POST", "/chats", body); code != want {
 			t.Errorf("%s answered %d %s", body, code, answer)
 		}
+	}
+	if n := f.count("messages.createChat"); n != 0 {
+		t.Errorf("%d groups are made of nobody", n)
 	}
 
 	_, chats := everybody()
@@ -360,8 +381,8 @@ func TestAChatIsMadeOrJoined(t *testing.T) {
 		`{"link":"https://t.me/+new"}`:        `200 {"address":"-1000000007001","kind":"group","name":"Forum","admin":false}`,
 		`{"link":"t.me/joinchat/in"}`:         `200 {"address":"-4001","kind":"group","name":"Team","members":4,"admin":false}`,
 		`{"link":"tg://join?invite=ask"}`:     `202 {"asked":true}`,
-		`{"handle":"@News"}`:                  `200 {"address":"-1000000008001","kind":"channel","name":"News","admin":false,"broadcast":true}`,
-		`{"link":"https://t.me/news"}`:        `200 {"address":"-1000000008001","kind":"channel","name":"News","admin":false,"broadcast":true}`,
+		`{"handle":"@News"}`:                  `200 {"address":"-1000000008001","kind":"channel","name":"News","admin":true,"broadcast":true}`,
+		`{"link":"https://t.me/news"}`:        `200 {"address":"-1000000008001","kind":"channel","name":"News","admin":true,"broadcast":true}`,
 		`{"link":"https://t.me/+gone"}`:       `404 {"code":"unknown_chat"`,
 		`{"link":"https://example.com/+new"}`: `422 {"code":"invalid"`,
 		`{"handle":"@bea"}`:                   `422 {"code":"invalid"`,
@@ -408,6 +429,23 @@ func TestAChatIsChanged(t *testing.T) {
 		!strings.Contains(body, `"not_added":[{"address":"5002"`) {
 		t.Errorf("somebody not added answered %d %s", code, body)
 	}
+	if code, body := b.writes("POST", "/chats/-4001/members", `{"members":["999","5001"]}`); code != 422 ||
+		!strings.Contains(body, `"not_added":[{"address":"999"`) || strings.Contains(body, `"5001"`) {
+		t.Errorf("somebody the account never met answered %d %s", code, body)
+	}
+	when(f, func(req *tg.MessagesAddChatUserRequest) (bin.Encoder, error) {
+		if req.UserID.(*tg.InputUser).UserID == carl.ID {
+			return nil, tgerr.New(420, "FLOOD_WAIT_60")
+		}
+		return &tg.MessagesInvitedUsers{Updates: done().(tg.UpdatesClass)}, nil
+	})
+	if code, body := b.writes("POST", "/chats/-4001/members", `{"members":["5001","5002","5003"]}`); code != 429 ||
+		!strings.Contains(body, `"not_added":[{"address":"5002"`) || !strings.Contains(body, `{"address":"5003"`) || strings.Contains(body, `"5001"`) {
+		t.Errorf("a rate halfway answered %d %s", code, body)
+	}
+	b.limits.mu.Lock()
+	b.limits.until = nil
+	b.limits.mu.Unlock()
 	when(f, func(*tg.ChannelsInviteToChannelRequest) (bin.Encoder, error) {
 		return &tg.MessagesInvitedUsers{Updates: done().(tg.UpdatesClass), MissingInvitees: []tg.MissingInvitee{{UserID: carl.ID}}}, nil
 	})
@@ -434,7 +472,26 @@ func TestAChatIsChanged(t *testing.T) {
 		t.Errorf("somebody taken out answered %d %s, by %v", code, body, bans)
 	}
 
-	when(f, func(*tg.MessagesDeleteChatUserRequest) (bin.Encoder, error) { return done(), nil })
+	if code, body := b.writes("DELETE", "/chats/"+forumChat+"/members", `{"members":["5001","999"]}`); code != 422 ||
+		!strings.Contains(body, `"not_removed":[{"address":"999"`) || len(bans) != 2 {
+		t.Errorf("somebody nobody met answered %d %s, and %v were banned", code, body, bans)
+	}
+
+	when(f, func(req *tg.MessagesGetFullChatRequest) (bin.Encoder, error) {
+		return &tg.MessagesChatFull{Users: users, FullChat: &tg.ChatFull{ID: req.ChatID, Participants: &tg.ChatParticipants{
+			ChatID: req.ChatID, Participants: []tg.ChatParticipantClass{&tg.ChatParticipant{UserID: bea.ID}, &tg.ChatParticipantAdmin{UserID: carl.ID}},
+		}}}, nil
+	})
+	when(f, func(req *tg.MessagesDeleteChatUserRequest) (bin.Encoder, error) {
+		if to, ok := req.UserID.(*tg.InputUser); ok && to.UserID == carl.ID {
+			return nil, tgerr.New(400, "CHAT_ADMIN_REQUIRED")
+		}
+		return done(), nil
+	})
+	if code, body := b.writes("DELETE", "/chats/-4001/members", `{"members":["5001","5002"]}`); code != 403 ||
+		!strings.Contains(body, `"not_removed":[{"address":"5002"`) || strings.Contains(body, `"5001"`) {
+		t.Errorf("a removal refused halfway answered %d %s", code, body)
+	}
 	when(f, func(*tg.ChannelsLeaveChannelRequest) (bin.Encoder, error) {
 		return nil, tgerr.New(400, "USER_NOT_PARTICIPANT")
 	})
@@ -443,5 +500,61 @@ func TestAChatIsChanged(t *testing.T) {
 	}
 	if code, body := b.writes("DELETE", "/chats/"+forumChat, ""); code != 404 {
 		t.Errorf("a chat the account is not in answered %d %s", code, body)
+	}
+}
+
+// A call that waits for Telegram is told what holds it: the first read of the chat list
+// its rate, whoever is reading it, and a call Telegram is too busy for that the link is
+// at fault. A session whose keys do not open answers nothing of its chats. Catches a
+// consumer that hangs, and one that takes a passing fault for a refusal.
+func TestAReadThatCannotBeMadeSaysWhy(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	b.limits.now = b.now
+	when(f, func(*tg.AccountGetNotifySettingsRequest) (bin.Encoder, error) { return &tg.PeerNotifySettings{}, nil })
+	when(f, func(*tg.MessagesGetDialogFiltersRequest) (bin.Encoder, error) {
+		return &tg.MessagesDialogFilters{}, nil
+	})
+	when(f, func(*tg.MessagesGetDialogsRequest) (bin.Encoder, error) { return nil, tgerr.New(420, "FLOOD_WAIT_300") })
+	answered := func(name, path string, status int, code string) {
+		t.Helper()
+		if got, body := b.read(path); got != status || !strings.Contains(body, `"code":"`+code+`"`) {
+			t.Errorf("%s answered %d %s", name, got, body)
+		}
+	}
+	answered("the first read of the list", "/chats", 429, "rate_limited")
+	session.listing.Lock() // as the bridge's own read, which waits it out
+	answered("one beside the bridge's own", "/chats", 429, "rate_limited")
+	session.listing.Unlock()
+
+	b.pass(301 * 1e9)
+	for name, err := range map[string]error{
+		"too busy": tgerr.New(500, "RPC_CALL_FAIL"), "timed out": tgerr.New(-503, "Timeout"), "cut": context.DeadlineExceeded,
+	} {
+		when(f, func(*tg.MessagesGetDialogsRequest) (bin.Encoder, error) { return nil, err })
+		answered(name, "/chats", 503, "not_connected")
+	}
+
+	session.link.locked.Store(true)
+	answered("a locked session's list", "/chats", 503, "keys_unavailable")
+	answered("a locked session's chat", "/chats/"+teamChat, 503, "keys_unavailable")
+	session.link.locked.Store(false)
+
+	if _, err := b.store.DB.Exec(`insert into bridge_filters (session, revision, rule, updated_at) values ($1, 'a', '{"mode":"some"}', 0)`, testKey.String()); err != nil {
+		t.Fatal(err)
+	}
+	b.restart()
+	b.answering(b.Get(testKey))
+	if _, err := b.judgeChat(b.ctx, b.Get(testKey), sighting{chat: teamChat}); err == nil || errors.Is(err, errNotConnected) {
+		t.Fatalf("the rule reads: %v", err)
+	}
+	if refused := b.dispatch(b.Get(testKey), "", saying(teamChat, `{"type":"text","text":"hi"}`)); refused.code != 503 ||
+		!strings.Contains(refused.raw, `"filter_unavailable"`) || !strings.Contains(refused.raw, `"sent":false`) {
+		t.Errorf("a dispatch nobody can judge answered %d %s", refused.code, refused.raw)
+	}
+	resp, body := b.request("POST", "/sessions/"+testKey.String()+"/chats/"+teamChat+"/history", `{"since":"2026-12-16T00:00:00Z"}`)
+	if resp.StatusCode != 503 || strings.Contains(string(body), "sent") {
+		t.Errorf("a history request nobody can judge answered %d %s", resp.StatusCode, body)
 	}
 }

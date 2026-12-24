@@ -180,6 +180,18 @@ func (r *run) chatFacts(ctx context.Context, chat string) (kind chatKind, name s
 	return chatGroup, "", members, nil
 }
 
+// handleOf is the public @handle of a group or a channel, "" for a private one.
+func (r *run) handleOf(ctx context.Context, chat string) (string, error) {
+	if positive(chat) {
+		return "", nil
+	}
+	if named, ok := r.chats[chat].(*tg.Channel); ok {
+		return handleOf(named.Username, named.Usernames), nil
+	}
+	known, _, err := r.session.peers.get(ctx, chat)
+	return known.username, err
+}
+
 // hear takes in what an update says of a chat by naming it: how many are in it,
 // and the account's place there.
 func (r *run) hear(ctx context.Context, chat string) (chatState, error) {

@@ -447,12 +447,12 @@ func (m *Manager) restoreRule(ctx context.Context, key string, rule *filterRule)
 // judge cannot read it: 503 filter_unavailable, and nothing is done, as intake
 // waits for the rule rather than judge without it. It clears once the rule
 // reads, so a consumer tries again; a 500 would say the bridge failed.
-func ruleUnavailable(w http.ResponseWriter, err error) {
-	if limitedAnswer(w, err, unsent) {
+func ruleUnavailable(w http.ResponseWriter, err error, extra map[string]any) {
+	if limitedAnswer(w, err, extra) {
 		return
 	}
 	apiError(w, http.StatusServiceUnavailable, "filter_unavailable",
-		"the session's rule cannot be read: "+err.Error(), nil)
+		"the session's rule cannot be read: "+err.Error(), extra)
 }
 
 // handleFilter is GET /sessions/{session}/filter: the rule as stored, or

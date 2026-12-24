@@ -167,7 +167,8 @@ sent nothing, and on no other. `capability` comes with `501`.
 | 400 | `bad_request`, `contract_unsupported` | The request cannot be read |
 | 401 | `unauthorized` | Bearer missing or wrong |
 | 403 | `import_disabled` | The operator has not enabled import |
-| 404 | `unknown_session` (with `ended`, when the platform ended it: [A session that ended](#a-session-that-ended)), `unknown_pairing`, `unknown_chat`, `unknown_peer`, `no_picture`, `gone` | No such thing; `gone` is a medium whose item was read |
+| 404 | `unknown_session` (with `ended`, when the platform ended it: [A session that ended](#a-session-that-ended)), `unknown_pairing`, `unknown_chat`, `unknown_peer`, `no_picture`, `gone` | No such thing; `gone` is a medium whose item was read; `not_found`, a path that is no route of the bridge's |
+| 405 | `method_not_allowed` | The path is a route's, and takes the methods `Allow` lists |
 | 409 | `push_session` | A pull read of a session that pushes |
 | 409 | `ambiguous_session` | A contract 1 route named an address that two owners hold |
 | 409 | `in_flight` | The same idempotency key, or a history request on the same chat, is running |
@@ -183,12 +184,13 @@ sent nothing, and on no other. `capability` comes with `501`.
 | 503 | `not_connected` | The session has no link right now; nothing was sent |
 | 503 | `keys_unavailable` | The session's keys do not open ([Sealing](#sealing)) |
 | 503 | `filter_unavailable` | The session's rule is kept but cannot be read, so a send or a history request cannot be judged; nothing was done ([How a rule judges](#how-a-rule-judges)) |
-| 504 | `unconfirmed` | The platform took a send, or a change to a room, and its answer was lost: it may have happened ([Idempotency](#idempotency)) |
 | 503 | `standby` | Another process holds the store ([One process per store](#one-process-per-store)) |
+| 503 | `unavailable` | Something else is out of reach: the bridge's store, room for a file. On a dispatch, nothing was sent |
+| 504 | `unconfirmed` | The platform took a send, or a change to a room, and its answer was lost: it may have happened ([Idempotency](#idempotency)) |
 
 A refusal with no code of its own carries its status's: `forbidden` (403),
 `not_found` (404), `refused` (406), `conflict` (409), `internal` (500),
-`upstream` (502), `unavailable` (503), else `error`. A platform's refusal of a
+`upstream` (502), else `error`. A platform's refusal of a
 room write passes its status through ([Rooms](#rooms)).
 
 ## Sessions
@@ -808,13 +810,16 @@ Conventions:
 - **Pages.** A list answers `next_cursor`, `null` at the end; send it back as
   `cursor`. `limit` defaults to 100, at most 200.
 - **Rate limits.** A platform's flood limit, or the bridge's own limiter,
-  answers `429` with `Retry-After`. The bridge waits out anything of 5 seconds
-  or less on a read itself. It keeps one flood record per account and call
+  answers `429` with `Retry-After`, on every read, the first page of a chat list
+  included. The bridge waits out anything of 5 seconds or less on a read itself. It keeps one flood record per account and call
   family, and while one lasts, every caller gets `429` at once, so a burst never
   reaches the platform.
 - **Unknown things.** An unknown chat is `404 unknown_chat`; a person the bridge
   cannot address is `404 unknown_peer` (on Telegram, one it has never met, so it
   holds no access hash). Neither is `unknown_session`.
+- **A session with no link** answers `503 not_connected` to what needs the
+  platform. One whose keys do not open answers `503 keys_unavailable` to every
+  read, those the bridge could answer from what it keeps too.
 - **Reads keep nothing.** A read answers what the consumer asked for, filter or
   not, and stores nothing in the stream but the profile a person's read posts
   on the contacts feed ([People](#people)). Only a history *request* is intake,
@@ -852,7 +857,7 @@ picture's bytes, with `Picture-Id`, or `404 {code: "no_picture"}`.
 `GET /sessions/{session}/chats`:
 
 ```json
-{"chats": [{"address": "-4123456789", "kind": "group", "name": "Suppliers", "members": 14,
+{"chats": [{"address": "-4123456789", "kind": "group", "name": "Suppliers", "username": "suppliers", "members": 14,
             "admin": false, "muted": false, "archived": false, "last_activity": "2026-12-17T10:02:11Z"}],
  "next_cursor": null}
 ```
@@ -864,8 +869,8 @@ out). The list is ordered by address, which no traffic moves, so a chat
 active between two pages' reads is neither skipped nor answered twice.
 
 `GET /sessions/{session}/chats/{chat}` answers one chat's facts: `address`,
-`kind`, `name`, `members`, `admin`, `broadcast` or `community` where
-the platform has them.
+`kind`, `name`, `members`, `admin`, and `username`, `broadcast` or `community`
+where the platform has them.
 
 ### Members
 
@@ -934,9 +939,10 @@ id.
 
 ### Contacts
 
-`GET /sessions/{session}/contacts?q=ana`: `{contacts: [{address, name}]}`, the
-address book's entries that match `q` (required; at most 25): names folded for
-case and accents, every word found, digits matched against the address.
+`GET /sessions/{session}/contacts?q=ana`: `{contacts: [{address, name, username}]}`,
+the address book's entries that match `q` (required; at most 25): names folded for
+case and accents, every word found, digits matched against the address. Where people
+have handles (Telegram), `q` matches those too, and `q=@ana` those alone.
 
 ### Rooms
 
@@ -944,19 +950,34 @@ Writes on chats, where the platform allows:
 
 | Route | Body | |
 |---|---|---|
-| `POST /sessions/{session}/chats` | `{name, members}` | Make a group; answers it, with `not_added` for each seat not filled |
+| `POST /sessions/{session}/chats` | `{name, members}` | Make a group; answers it, with `not_added` ([Seats](#seats)) |
 | `POST /sessions/{session}/chats/join` | `{link}` or `{handle}` | Join (`chats.join`); answers the chat |
 | `PATCH /sessions/{session}/chats/{chat}` | `{name}` | Rename |
 | `DELETE /sessions/{session}/chats/{chat}` | | Leave |
 | `POST /sessions/{session}/chats/{chat}/members` | `{members}` | Add |
 | `DELETE /sessions/{session}/chats/{chat}/members` | `{members}` | Remove |
 
+#### Seats
+
+Whoever cannot be seated costs nobody else their seat. `not_added` and
+`not_removed` are lists of `{address, message}`, `address` as it was asked for.
+
+- **Making a group** always answers `not_added`, `[]` when everybody is in. Where
+  the platform makes no group of one (Telegram), one with nobody the bridge can
+  address is not made: `422`, with `not_added`.
+- **Adding** answers `200` when everybody was, and `422 refused` with `not_added`
+  when somebody was not: the rest were, and only the ones named are asked for again.
+- **Removing** does the same with `not_removed`; but somebody who is not in the chat
+  is said first, `422 invalid`, and nobody is removed.
+- A call cut short halfway (a flood, a dropped line) names whoever was left in the
+  same list, beside its own code.
+
 A chat whose admins let people in one by one answers a join with `202
 {"asked": true}`: the request is made, and the chat's own room line says when
 the account is in.
 
 The platform's refusals pass through: `403` when the account is no admin, `404`
-for a chat it is not in, `422` naming each seat it would not fill. What the
+for a chat it is not in. What the
 consumer sees of a change afterwards is the chat's own room line. A change whose
 answer was lost is `504 unconfirmed`: read the chat before making it again.
 

@@ -209,3 +209,28 @@ func TestABodyTooLargeIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// A route the bridge does not have, or has for another method, is refused as any call
+// is: behind the bearer, in JSON. Catches a client that decodes every answer and fails
+// on a page of text.
+func TestAnUnknownRouteIsRefusedInJSON(t *testing.T) {
+	server, _ := testServer(t, false)
+	for _, tc := range []struct {
+		method, path, bearer, code, allow string
+		status                            int
+	}{
+		{"GET", "/nothing", "t", "not_found", "", 404},
+		{"GET", "/sessions/1@acme/nothing", "t", "not_found", "", 404},
+		{"GET", "/sessions/1@acme/dispatch", "t", "method_not_allowed", "POST", 405},
+		{"PUT", "/capabilities", "t", "method_not_allowed", "GET, HEAD", 405},
+		{"GET", "/nothing", "", "unauthorized", "", 401},
+	} {
+		resp, data := call(t, server, tc.method, tc.path, tc.bearer, "")
+		if said := refusalOf(t, resp, data); resp.StatusCode != tc.status || said.Code != tc.code || resp.Header.Get("Allow") != tc.allow {
+			t.Errorf("%s %s answers %d %s, and allows %q", tc.method, tc.path, resp.StatusCode, data, resp.Header.Get("Allow"))
+		}
+		if resp.Header.Get(contractHeader) == "" {
+			t.Errorf("%s %s names no contract", tc.method, tc.path)
+		}
+	}
+}

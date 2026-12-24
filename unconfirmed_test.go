@@ -92,6 +92,12 @@ func TestEveryChangeCanBeUnconfirmed(t *testing.T) {
 	if code, body := b.writes("POST", "/chats", `{"name":"Plan","members":["5001"]}`); code != 504 || !strings.Contains(body, "unconfirmed") {
 		t.Errorf("a group answers %d %s", code, body)
 	}
+	when(f, func(*tg.MessagesCreateChatRequest) (bin.Encoder, error) {
+		return &tg.MessagesInvitedUsers{Updates: &tg.Updates{}}, nil
+	})
+	if code, body := b.writes("POST", "/chats", `{"name":"Plan","members":["5001"]}`); code != 504 || !strings.Contains(body, "unconfirmed") {
+		t.Errorf("a group made and not named answers %d %s", code, body)
+	}
 }
 
 // A send made again answers its own message: none another send was answered with, and

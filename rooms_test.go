@@ -150,7 +150,7 @@ func TestAFoldersChats(t *testing.T) {
 	changed := &tg.UpdateDialogFilter{ID: 2}
 	changed.SetFilter(work("Work", &tg.InputPeerChannel{ChannelID: news.ID}))
 	b.hears(session, changed)
-	want := `{"address":"-1000000008001","name":"News","view":{"labels":{"added":["Work"]}},"timestamp":"T","broadcast":true}` + "\n" +
+	want := `{"address":"-1000000008001","name":"News","view":{"labels":{"added":["Work"]}},"timestamp":"T","admin":true,"broadcast":true}` + "\n" +
 		`{"address":"-4001","name":"Team","view":{"labels":{"removed":["Work"]}},"timestamp":"T","members":4}`
 	if got := b.roomsSaid(session); got != want {
 		t.Errorf("said\n%s\nnot\n%s", got, want)
@@ -220,7 +220,7 @@ func TestTheAccountComesAndGoes(t *testing.T) {
 		t.Errorf("said again %s", got)
 	}
 	joined := *news
-	joined.Date = b.date()
+	joined.Date, joined.Creator = b.date(), false
 	if got := hears(&joined); !strings.Contains(got, `"joined":[{"address":"5491155550100","name":"Ana Test"}]`) {
 		t.Errorf("a channel joined said %q", got)
 	}

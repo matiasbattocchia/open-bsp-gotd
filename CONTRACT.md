@@ -459,7 +459,8 @@ session moves by handing it over (API.md, Moving a session).
 - **The address book** (`GET /contacts`) is read whole at most every 5 minutes
   and matched in the bridge. On WhatsApp an address is a number, so digits match
   it; here they match the number Telegram gives the account for its contact, or
-  the id, and the answer never carries the number.
+  the id, and the answer never carries the number. Words match handles too, and
+  `@ana` handles alone.
 - **Members** of a large group come in Telegram's own order, the newest first.
   Telegram lists at most some thousands of a group's, and may hide them from all
   but its admins: `complete` compares what was listed with the group's size, and
