@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gotd/td/telegram"
 )
 
 const (
@@ -101,6 +103,7 @@ func (b *bridge) open() {
 	b.server = httptest.NewServer(s.routes())
 	b.jitter = func() time.Duration { return 0 }
 	b.keysRetry, b.keyDoubtWait = 20*time.Millisecond, 20*time.Millisecond
+	b.servers = func(opts *telegram.Options) { opts.Resolver = nowhere{b.t} }
 	if b.fake != nil {
 		b.servers = b.fake.dial
 	}

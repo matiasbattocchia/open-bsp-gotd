@@ -31,12 +31,15 @@ type kmsSealer struct {
 	// that are not there yet lock sessions, and a later try makes it again.
 	mu  sync.Mutex
 	api kmsAPI
-	// How the client is made; nil, kms.NewKeyManagementClient.
+	// How the client is made; nil, kmsClient.
 	dial func(context.Context) (kmsAPI, error)
 }
 
 // KMS_TIMEOUT bounds one call to Cloud KMS.
 const KMS_TIMEOUT = 30 * time.Second
+
+// kmsClient is Cloud KMS's own client. A variable for the tests, which refuse it.
+var kmsClient = func(ctx context.Context) (kmsAPI, error) { return kms.NewKeyManagementClient(ctx) }
 
 func newKMSSealer(key string) *kmsSealer {
 	return &kmsSealer{key: key}
@@ -50,7 +53,7 @@ func (s *kmsSealer) client(ctx context.Context) (kmsAPI, error) {
 	}
 	dial := s.dial
 	if dial == nil {
-		dial = func(ctx context.Context) (kmsAPI, error) { return kms.NewKeyManagementClient(ctx) }
+		dial = kmsClient
 	}
 	api, err := dial(ctx)
 	if err != nil {

@@ -20,6 +20,10 @@ import (
 // changes something is never asked twice behind its caller's back.
 const READ_TIMEOUT = time.Minute
 
+// telegramServers is how every client of this process finds Telegram's servers: nil, by
+// gotd's own list of them. A variable for the tests, whose default is to find none.
+var telegramServers dcs.Resolver
+
 // newClient builds a Telegram client on a session's keys. It runs under the
 // operator's application, and the account's list of sessions shows it as
 // DEVICE_NAME. tune sets what its caller needs of it.
@@ -35,6 +39,7 @@ func (m *Manager) newClient(keys session.Storage, tune func(*telegram.Options)) 
 			LangCode:       "en",
 		},
 		RequestTimeout: readTimeout,
+		Resolver:       telegramServers,
 	}
 	if m.cfg.TestDC != 0 {
 		opts.DC, opts.DCList = m.cfg.TestDC, dcs.Test()

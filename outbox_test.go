@@ -564,15 +564,15 @@ func TestAFileIsHandedOverBeforeItsMessage(t *testing.T) {
 	data := bytes.Repeat([]byte("0123456789abcdef"), MEDIA_PART/16+3)
 	f.holdsFile(data, "new")
 	b.hears(session, message(b.withFile(5, inTeam(), len(data), "new")), message(b.wrote(6, inTeam(), bea.ID, "hi")))
-	eventually(t, "the file is tried again", func() bool {
+	eventually(t, "the file is tried again, and lets the next message pass", func() bool {
 		_, asked := r.seen()
-		return len(slices.DeleteFunc(asked, func(post string) bool { return post != "media:01234567" })) > 3
+		return slices.Contains(asked, external(teamChat, 6)) && len(slices.DeleteFunc(asked, func(post string) bool { return post != "media:01234567" })) > 3
 	})
 	if n := f.count("upload.getFile"); n != 2 {
 		t.Errorf("Telegram is asked for the file's two parts %d times", n)
 	}
 	file := external(teamChat, 5)
-	if _, asked := r.seen(); slices.Contains(asked, file) || !slices.Contains(asked, external(teamChat, 6)) {
+	if _, asked := r.seen(); slices.Contains(asked, file) {
 		t.Errorf("the receiver was asked %v", asked)
 	}
 	dies := 0
