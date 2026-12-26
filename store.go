@@ -254,7 +254,8 @@ func openPostgres(ctx context.Context, databaseURL string, log *slog.Logger) (*S
 // only learns by asking. So each asks every HOLD_CHECK, takes no answer within
 // HOLD_ANSWER for a no, and stops at once; and whoever takes a store that was not
 // let go on purpose waits HOLD_GRACE before it dials anybody, longer than both, for
-// the last holder to have stopped.
+// the last holder to have stopped. A holder that stood still itself stops as it wakes
+// (watchHold).
 var (
 	HOLD_CHECK  = time.Second
 	HOLD_ANSWER = 5 * time.Second
@@ -323,20 +324,13 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 	checking := make(chan struct{})
 	go func() {
 		defer close(checking)
-		for {
-			select {
-			case <-done:
-				return
-			case <-time.After(every):
-			}
+		if err := watchHold(done, every, grace-every, time.Now, func() error {
 			check, cancel := context.WithTimeout(context.Background(), answer)
-			err := conn.PingContext(check)
-			cancel()
-			if err != nil {
-				log.Error("the connection holding the store failed: the hold is gone", "error", err)
-				close(lost)
-				return
-			}
+			defer cancel()
+			return conn.PingContext(check)
+		}); err != nil {
+			log.Error("the hold on the store is gone", "error", err)
+			close(lost)
 		}
 	}()
 	return func() error {
@@ -345,6 +339,32 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 		_, _ = conn.ExecContext(context.Background(), `update bridge_hold set released = true`)
 		return letGo()
 	}, lost, nil
+}
+
+// watchHold asks every so often whether the store is held still, and returns why it is not,
+// or nil once done. A process may be stopped as a whole, for longer than whoever takes the
+// store after it waits: its machine paused, its container frozen. It has asked nothing
+// meanwhile, and wakes with every client it had. So one that wakes most or later after the
+// last time it asked and was told yes holds nothing, and does not ask: each second it did
+// would be one of two clients on one key.
+func watchHold(done <-chan struct{}, every, most time.Duration, now func() time.Time, ask func() error) error {
+	last := now()
+	for {
+		select {
+		case <-done:
+			return nil
+		case <-time.After(every):
+		}
+		asked := now()
+		// By either clock: a paused machine's own may have stood still with it.
+		if away := max(asked.Sub(last), asked.Round(0).Sub(last.Round(0))); away >= most {
+			return fmt.Errorf("the process stood still for %s", away)
+		}
+		if err := ask(); err != nil {
+			return err
+		}
+		last = asked
+	}
 }
 
 // sessionTables are the tables whose rows end with their session, beside its row,

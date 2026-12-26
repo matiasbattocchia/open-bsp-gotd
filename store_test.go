@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,6 +113,39 @@ func TestOneProcessHoldsAPostgresStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	second.Close()
+}
+
+// A process that stood still for as long as the next holder waits, by its own clock or by
+// the wall's, knows as it wakes that it holds nothing, and does not ask first. One asked in
+// time goes on until it is told no. Catches a process thawed beside the one that took its
+// place, on the same keys for as long as an answer takes.
+func TestAHolderThatStoodStillHoldsNothing(t *testing.T) {
+	const every = time.Millisecond
+	begun := time.Now()
+	for name, stood := range map[string]func(time.Duration) time.Time{
+		"frozen": begun.Add,
+		"paused": func(away time.Duration) time.Time { return begun.Round(0).Add(away) }, // whose own clock stood still too
+	} {
+		asked, seconds := 0, 0
+		clock := func() time.Time {
+			if seconds++; asked == 3 {
+				seconds += 9
+			}
+			return stood(time.Duration(seconds) * time.Second)
+		}
+		err := watchHold(nil, every, 9*time.Second, clock, func() error { asked++; return nil })
+		if err == nil || asked != 3 {
+			t.Errorf("%s: it asks %d times, and says %v", name, asked, err)
+		}
+	}
+	if err := watchHold(nil, every, 9*time.Second, time.Now, func() error { return errors.New("no") }); err == nil {
+		t.Error("told no, it holds the store still")
+	}
+	done := make(chan struct{})
+	close(done)
+	if err := watchHold(done, time.Hour, 9*time.Second, time.Now, nil); err != nil {
+		t.Error(err)
+	}
 }
 
 // Postgres drops the connection a hold is on, as in a failover, and hands the lock to

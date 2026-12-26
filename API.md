@@ -1336,7 +1336,9 @@ lock, or a lock file beside SQLite. A second process waits, answering
 the old process before the new one serves; the consumer sees `disconnected`,
 a few seconds of `503`, then `connected`. On Postgres a process that ended without
 letting the store go (it was killed, or its connection dropped) is given 10 seconds
-more, since it may be running still: it takes at most 6 to notice, and stops.
+more, since it may be running still: it takes at most 6 to notice, and stops. One that
+was frozen for longer than that (its machine paused, its container stopped) stops the
+moment it wakes, without asking.
 
 open-bsp-whatsmeow tolerates the overlap: the old process hears WhatsApp's
 `StreamReplaced`, and `replaced` is said only if it outlives a two-minute grace.
