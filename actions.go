@@ -238,7 +238,8 @@ func (r *run) edited(ctx context.Context, update tg.UpdateClass, class tg.Messag
 		OriginalMessageID: original, ConversationAddress: chat, ConversationName: f.name, SenderAddress: sender,
 		Text: now.content.Text, Entities: now.content.Entities, Mentions: now.content.Mentions, Interactive: now.choices,
 		Timestamp: stamp(at), Muted: f.muted, Archived: f.archived,
-		ConversationMembers: f.members, ConversationAdmin: f.admin, ConversationBroadcast: f.broadcast, ConversationUsername: f.username,
+		ConversationMembers: f.members, ConversationAdmin: f.admin, ConversationCommunity: f.community,
+		ConversationBroadcast: f.broadcast, ConversationUsername: f.username,
 	}
 	line.ExternalID = editID(original, at, now.content)
 	if medium && now.content.File != nil {

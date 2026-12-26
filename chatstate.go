@@ -38,6 +38,9 @@ type chatState struct {
 	Members    int  `json:"members,omitempty"`
 	// The account is its creator, or an admin in it.
 	Admin bool `json:"admin,omitempty"`
+	// The community it belongs to, by Telegram's id, whose name is kept under a key of
+	// its own (communityKey).
+	Community int64 `json:"community,omitempty"`
 	// The account is not in it any more.
 	Left bool `json:"left,omitempty"`
 	// It was in the account's chat list when that was last read, and when it last had
@@ -74,6 +77,8 @@ type chatStates struct {
 	sized  map[string]int        // the size a group was last read to have, for a rule
 	// When a channel nothing says of was last read, and is one the account only follows.
 	follows map[string]time.Time
+	// When the name of a community nothing says may be asked for again.
+	unnamed map[int64]time.Time
 }
 
 func (c *chatStates) set(chat string, state *chatState) {
@@ -219,21 +224,97 @@ func (r *run) hear(ctx context.Context, chat string) (chatState, error) {
 		}
 		title(said.Title)
 		_, admin := said.GetAdminRights()
-		next.Admin = said.Creator || admin
+		next.Admin, next.Community = said.Creator || admin, said.LinkedCommunityID
 		if said.ParticipantsCount > 0 {
 			next.Members = said.ParticipantsCount
 		}
 	}
-	if !r.history && (next.Members != state.Members || next.Admin != state.Admin || next.Title != state.Title) {
+	if !r.history && (next.Members != state.Members || next.Admin != state.Admin || next.Title != state.Title || next.Community != state.Community) {
 		r.change(chat, next)
 	}
 	return next, nil
+}
+
+// communityKey is what the name of a community is kept under, among the chats' states:
+// it is a list of groups, in which nobody writes.
+func communityKey(id int64) string { return fmt.Sprintf("community:%d", id) }
+
+// communityName is what a community goes by, as the update names it or as it was last
+// heard of, "" when nothing said it.
+func (r *run) communityName(ctx context.Context, id int64) (string, error) {
+	if id == 0 {
+		return "", nil
+	}
+	switch said := r.chats[communityKey(id)].(type) {
+	case *tg.Community:
+		return clean(said.Title), nil
+	case *tg.CommunityForbidden:
+		return clean(said.Title), nil
+	}
+	known, err := r.chatState(ctx, communityKey(id))
+	return known.Title, err
+}
+
+// community is communityName for a line on its way out: the name is kept, and read when
+// nothing ever said it. The account's communities are read together, not again for a day
+// when this one is not among them; a read that failed leaves the line without the name.
+func (r *run) community(ctx context.Context, id int64) (string, error) {
+	name, err := r.communityName(ctx, id)
+	if err != nil || id == 0 || r.history {
+		return name, err
+	}
+	if name == "" {
+		if err := r.readCommunities(ctx, id); err != nil {
+			return "", err
+		}
+		if name, err = r.communityName(ctx, id); err != nil {
+			return "", err
+		}
+	}
+	known, err := r.chatState(ctx, communityKey(id))
+	if err == nil && known.Title != name {
+		r.change(communityKey(id), chatState{Title: name})
+	}
+	return name, err
+}
+
+func (r *run) readCommunities(ctx context.Context, id int64) error {
+	states := &r.session.states
+	states.mu.Lock()
+	wait := r.m.now().Before(states.unnamed[id])
+	states.mu.Unlock()
+	api, err := r.session.api()
+	if wait || err != nil {
+		return nil
+	}
+	var answer tg.MessagesChatsClass
+	again := CHAT_READ_EVERY
+	if err := r.m.limited(ctx, r.session, familyChats, func(ctx context.Context) (err error) {
+		answer, err = api.CommunitiesGetJoinedCommunities(ctx)
+		return err
+	}); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		r.m.log.Warn("the account's communities are not read", "session", r.session.key(), "error", err)
+		again = CHAT_READ_RETRY
+	} else {
+		r.name(nil, answer.GetChats())
+	}
+	states.mu.Lock()
+	defer states.mu.Unlock()
+	if states.unnamed == nil {
+		states.unnamed = make(map[int64]time.Time)
+	}
+	states.unnamed[id] = r.m.now().Add(again)
+	return nil
 }
 
 // facts are what a line says of its chat, and the account's marks on it.
 type facts struct {
 	kind             chatKind
 	name, username   string
+	community        string
 	members          int
 	admin, broadcast bool
 	muted, archived  bool
@@ -262,6 +343,9 @@ func (r *run) factsOf(ctx context.Context, chat string, at time.Time) (facts, er
 	}
 	if kind != chatDirect {
 		f.members, f.admin = state.Members, state.Admin
+		if f.community, err = r.community(ctx, state.Community); err != nil {
+			return facts{}, err
+		}
 	}
 	if r.history { // the marks are of what comes in now
 		return f, nil
@@ -570,6 +654,9 @@ func (r *run) chatLine(ctx context.Context, line WebhookRoom, at time.Time) erro
 	if kind != chatDirect {
 		line.Members, line.Admin, line.Broadcast = state.Members, state.Admin, kind == chatChannel
 		if line.Username, err = r.handleOf(ctx, line.Address); err != nil {
+			return err
+		}
+		if line.Community, err = r.community(ctx, state.Community); err != nil {
 			return err
 		}
 	}

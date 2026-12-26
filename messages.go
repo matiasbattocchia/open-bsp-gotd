@@ -91,7 +91,7 @@ func visibilityOf(user *tg.User, photo *tg.UserProfilePhoto) pictureVisibility {
 
 // on stamps what a chat's lines say of it on a message.
 func (f facts) on(line *WebhookMessage) {
-	line.ConversationName, line.ConversationMembers = f.name, f.members
+	line.ConversationName, line.ConversationMembers, line.ConversationCommunity = f.name, f.members, f.community
 	line.ConversationAdmin, line.ConversationBroadcast, line.ConversationUsername = f.admin, f.broadcast, f.username
 	line.Muted, line.Archived = f.muted, f.archived
 }

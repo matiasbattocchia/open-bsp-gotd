@@ -105,6 +105,8 @@ func (r *run) name(users []tg.UserClass, chats []tg.ChatClass) {
 			r.chats[groupAddress(chat.GetID())] = chat
 		case *tg.Channel, *tg.ChannelForbidden:
 			r.chats[channelAddress(chat.GetID())] = chat
+		case *tg.Community, *tg.CommunityForbidden:
+			r.chats[communityKey(chat.GetID())] = chat
 		}
 	}
 }

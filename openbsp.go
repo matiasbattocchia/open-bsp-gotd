@@ -82,8 +82,8 @@ type WebhookTyping struct {
 // marks then, as on a message, on every line but the one that archives or mutes
 // the chat or lifts it: that line is the news of the silence, and a silenced
 // line would hide it. A line carries what the chat's messages say of it:
-// Members, how many are in it; Admin, the account an admin there; Broadcast, a
-// channel.
+// Members, how many are in it; Admin, the account an admin there; Community, the name
+// of the community it belongs to; Broadcast, a channel.
 type WebhookRoom struct {
 	Address      string        `json:"address"`
 	Name         string        `json:"name,omitempty"`
@@ -116,6 +116,7 @@ type WebhookRoom struct {
 	Archived     bool          `json:"archived,omitempty"`
 	Members      int           `json:"members,omitempty"`
 	Admin        bool          `json:"admin,omitempty"`
+	Community    string        `json:"community,omitempty"`
 	Broadcast    bool          `json:"broadcast,omitempty"`
 	Username     string        `json:"username,omitempty"`
 	// What a service message named in Unknown holds, by Telegram's own words for it.
@@ -195,11 +196,13 @@ type WebhookMessage struct {
 	// without a read.
 	SenderPicture *senderPicture `json:"sender_picture,omitempty"`
 	// What a message says of its chat when it arrived: how many members it has,
-	// whether the account is its creator or an admin there, and whether it is a
-	// broadcast channel, the fact a rule's watch_only.broadcast judges.
-	ConversationMembers   int  `json:"conversation_members,omitempty"`
-	ConversationAdmin     bool `json:"conversation_admin,omitempty"`
-	ConversationBroadcast bool `json:"conversation_broadcast,omitempty"`
+	// whether the account is its creator or an admin there, the name of the community
+	// it belongs to, and whether it is a broadcast channel, the fact a rule's
+	// watch_only.broadcast judges.
+	ConversationMembers   int    `json:"conversation_members,omitempty"`
+	ConversationAdmin     bool   `json:"conversation_admin,omitempty"`
+	ConversationCommunity string `json:"conversation_community,omitempty"`
+	ConversationBroadcast bool   `json:"conversation_broadcast,omitempty"`
 	// The chat's public @handle, which anybody opens it by; empty for a private one.
 	ConversationUsername string         `json:"conversation_username,omitempty"`
 	Content              MessageContent `json:"content"`
@@ -277,6 +280,7 @@ type WebhookEdit struct {
 	Archived              bool          `json:"archived,omitempty"`
 	ConversationMembers   int           `json:"conversation_members,omitempty"`
 	ConversationAdmin     bool          `json:"conversation_admin,omitempty"`
+	ConversationCommunity string        `json:"conversation_community,omitempty"`
 	ConversationBroadcast bool          `json:"conversation_broadcast,omitempty"`
 	ConversationUsername  string        `json:"conversation_username,omitempty"`
 }

@@ -220,17 +220,26 @@ type chatAnswer struct {
 	Members   int    `json:"members,omitempty"`
 	Admin     *bool  `json:"admin,omitempty"`
 	Broadcast bool   `json:"broadcast,omitempty"`
+	Community string `json:"community,omitempty"`
 	Username  string `json:"username,omitempty"`
 }
 
 // factsAnswer is a chat's facts as the bridge holds them, a group's or a channel's
 // size read when nothing said it yet and the session has a link.
 func (m *Manager) factsAnswer(ctx context.Context, session *Session, chat string) (chatAnswer, error) {
-	one, err := m.newRun(session, nil, nil).listing(ctx, chat)
+	r := m.newRun(session, nil, nil)
+	one, err := r.listing(ctx, chat)
+	if err != nil {
+		return chatAnswer{}, err
+	}
+	state, err := r.chatState(ctx, chat)
 	if err != nil {
 		return chatAnswer{}, err
 	}
 	answer := chatAnswer{Address: chat, Kind: one.Kind, Name: one.Name, Broadcast: one.Kind == chatChannel.String(), Username: one.Username}
+	if answer.Community, err = r.communityName(ctx, state.Community); err != nil {
+		return chatAnswer{}, err
+	}
 	if one.Kind != chatDirect.String() {
 		answer.Members, answer.Admin = one.Members, &one.Admin
 		if answer.Members == 0 {

@@ -173,6 +173,79 @@ func TestAFoldersChats(t *testing.T) {
 	}
 }
 
+// A group's lines name the community it belongs to, whose name is read once when no
+// update said it, and is still known after a restart; one the account is not in goes
+// unnamed, and is not asked for with every line. A group that comes into one, or leaves
+// it, says so. Catches a community that only WhatsApp has.
+func TestAGroupNamesItsCommunity(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	when(f, func(*tg.CommunitiesGetJoinedCommunitiesRequest) (bin.Encoder, error) {
+		return &tg.MessagesChats{Chats: []tg.ChatClass{&tg.Community{ID: 9001, Title: "Block 5", Photo: &tg.ChatPhotoEmpty{}}}}, nil
+	})
+	in := func(community int64) []tg.ChatClass {
+		group := *forum
+		if community != 0 {
+			group.SetLinkedCommunityID(community)
+		}
+		return []tg.ChatClass{&group}
+	}
+	b.names(session, []tg.UserClass{bea}, in(9001), message(b.wrote(1, inForum(), bea.ID, "hey")))
+	edited := b.wrote(1, inForum(), bea.ID, "hey you")
+	edited.SetEditDate(b.date())
+	b.names(session, []tg.UserClass{bea}, in(9001), &tg.UpdateEditChannelMessage{Message: edited})
+	b.restart()
+	session = b.Get(testKey)
+	f = b.answering(session)
+	pinned := &tg.MessageService{ID: 2, PeerID: inForum(), Date: b.date(), Action: &tg.MessageActionPinMessage{}}
+	b.names(session, []tg.UserClass{bea}, in(9001), message(pinned))
+	said := b.says(session)
+	if len(said.Messages) != 1 || said.Messages[0].ConversationCommunity != "Block 5" {
+		t.Errorf("its message says %s", jsonOf(t, said.Messages))
+	}
+	if len(said.Edits) != 1 || said.Edits[0].ConversationCommunity != "Block 5" {
+		t.Errorf("its edit says %s", jsonOf(t, said.Edits))
+	}
+	if len(said.Rooms) != 2 || said.Rooms[0].Community != "Block 5" || said.Rooms[1].Community != "Block 5" { // its name's, and the pin's
+		t.Errorf("its room lines say %s", jsonOf(t, said.Rooms))
+	}
+	if _, body := b.read("/chats/" + forumChat); !strings.Contains(body, `"community":"Block 5"`) {
+		t.Errorf("the chat is %s", body)
+	}
+
+	moved := func(id int, to int64) string {
+		action := &tg.MessageActionChangeCommunity{}
+		if to != 0 {
+			action.SetCommunityID(to)
+		}
+		msg := &tg.MessageService{ID: id, PeerID: inForum(), Date: b.date(), Action: action}
+		msg.SetFromID(withBea())
+		b.names(session, []tg.UserClass{bea}, in(to), message(msg))
+		return b.roomsSaid(session)
+	}
+	const room, facts = `{"address":"-1000000007001","name":"Forum","by":{"address":"5001","name":"Bea Ruiz"},`, `"timestamp":"T","members":300`
+	if got, want := moved(3, 0), room+`"unlinked":[{"address":"-1000000009001","name":"Block 5","type":"parent_group"}],`+facts+`}`; got != want {
+		t.Errorf("out of it said\n%s\nnot\n%s", got, want)
+	}
+	if got, want := moved(4, 9001), room+`"linked":[{"address":"-1000000009001","name":"Block 5","type":"parent_group"}],`+facts+`,"community":"Block 5"}`; got != want {
+		t.Errorf("into it said\n%s\nnot\n%s", got, want)
+	}
+	if n := f.count("communities.getJoinedCommunities"); n != 0 {
+		t.Errorf("a name it has was asked for %d times", n)
+	}
+
+	when(f, func(*tg.CommunitiesGetJoinedCommunitiesRequest) (bin.Encoder, error) { return &tg.MessagesChats{}, nil })
+	for id := range 3 {
+		b.names(session, []tg.UserClass{bea}, in(9002), message(b.wrote(10+id, inForum(), bea.ID, "hey")))
+	}
+	if said := b.says(session); len(said.Messages) != 3 || said.Messages[2].ConversationCommunity != "" {
+		t.Errorf("in one it does not know, it says %s", jsonOf(t, said.Messages))
+	}
+	if n := f.count("communities.getJoinedCommunities"); n != 1 {
+		t.Errorf("a name nobody says was asked for %d times", n)
+	}
+}
+
 // updateChannel says only that something moved: what did is told from a whole read
 // of the chat, against the one before. Catches a description changed in silence,
 // and every fact of a chat said as news the first time it is read.

@@ -135,6 +135,19 @@ func (r *run) service(ctx context.Context, msg *tg.MessageService) error {
 		line.Moved = &roomMove{From: groupAddress(action.ChatID)}
 	case *tg.MessageActionHistoryClear:
 		line.View, line.By = &roomView{Cleared: true}, nil
+	case *tg.MessageActionChangeCommunity:
+		next.Community = action.CommunityID
+		if line.Linked, err = r.inCommunity(ctx, action.CommunityID); err != nil {
+			return err
+		}
+		if state.Community != action.CommunityID {
+			if line.Unlinked, err = r.inCommunity(ctx, state.Community); err != nil {
+				return err
+			}
+		}
+		if line.Linked == nil && line.Unlinked == nil { // out of one nothing said it was in
+			line.Unknown = []string{actionName(action)}
+		}
 	default:
 		line.Unknown, line.Service = []string{actionName(action)}, r.serviceData(action)
 		if reply, ok := msg.ReplyTo.(*tg.MessageReplyHeader); ok && reply.ReplyToMsgID != 0 { // the game, the invoice, the checklist
@@ -148,12 +161,22 @@ func (r *run) service(ctx context.Context, msg *tg.MessageService) error {
 		next.Left = next.Left || one.Address == r.session.Address
 	}
 	if !r.history {
-		if next.Title != state.Title || next.Left != state.Left {
+		if next.Title != state.Title || next.Left != state.Left || next.Community != state.Community {
 			r.change(chat, next)
 		}
 		r.newest(chat, msg.ID)
 	}
 	return r.chatLine(ctx, line, at)
+}
+
+// inCommunity is a community as the line of a group that comes into it or leaves it names
+// it, by the word WhatsApp has for one: nothing for none.
+func (r *run) inCommunity(ctx context.Context, id int64) ([]roomLink, error) {
+	if id == 0 {
+		return nil, nil
+	}
+	name, err := r.community(ctx, id)
+	return []roomLink{{Address: channelAddress(id), Name: name, Type: "parent_group"}}, err
 }
 
 // moved keeps a group's upgrade, once it is said live.
