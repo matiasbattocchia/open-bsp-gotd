@@ -10,12 +10,11 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 )
 
 func main() {
-	log := newLogger(os.Getenv("LOG_LEVEL"))
+	log := newLogger(os.Stderr, os.Getenv("LOG_LEVEL"))
 
 	// `bridge unseal` writes the sealed keys back in the clear, before a sealer
 	// is removed, and exits.
@@ -118,14 +117,4 @@ func runUnseal(log *slog.Logger) int {
 		return 1
 	}
 	return 0
-}
-
-// newLogger logs text lines to stderr at LOG_LEVEL: DEBUG, INFO (the default),
-// WARN or ERROR.
-func newLogger(level string) *slog.Logger {
-	var l slog.Level
-	if err := l.UnmarshalText([]byte(strings.ToUpper(level))); err != nil || level == "" {
-		l = slog.LevelInfo
-	}
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: l}))
 }

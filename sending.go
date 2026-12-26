@@ -128,8 +128,11 @@ func dispatchRefused(w http.ResponseWriter, err error) {
 		refused *unsendable
 		lost    *unconfirmed
 	)
-	if kept, ok := w.(*keepingWriter); ok && errors.As(err, &lost) && lost.once {
-		kept.answer.forGood = true
+	if kept, ok := w.(*keepingWriter); ok {
+		kept.answer.forGood = errors.As(err, &lost) && lost.once
+		if said, ok := tgerr.As(err); ok {
+			kept.telegram = said.Type
+		}
 	}
 	switch {
 	case errors.As(err, &refused):

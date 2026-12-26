@@ -104,6 +104,7 @@ func (b *bridge) date() int { return int(b.now().Unix()) }
 
 // wrote is a message from somebody, in a chat.
 func (b *bridge) wrote(id int, chat tg.PeerClass, from int64, text string) *tg.Message {
+	heard.keeps(text)
 	msg := &tg.Message{ID: id, PeerID: chat, Date: b.date(), Message: text}
 	if from == testUser {
 		msg.Out = true

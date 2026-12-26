@@ -147,7 +147,7 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			if rec := recover(); rec == http.ErrAbortHandler {
 				panic(rec) // an answer cut short on purpose
 			} else if rec != nil {
-				s.log.Error("panic", "method", r.Method, "path", r.URL.Path, "panic", rec, "stack", string(debug.Stack()))
+				s.log.Error("panic", "route", r.Pattern, "panic", rec, "stack", string(debug.Stack()))
 				apiError(w, http.StatusInternalServerError, "", fmt.Sprintf("panic: %v", rec), nil)
 			}
 		}()

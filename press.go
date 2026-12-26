@@ -52,8 +52,8 @@ func (o *sending) press(ctx context.Context) (done sent, pressed bool, err error
 		}
 	}
 	if picked == nil {
-		return done, false, invalid("%q is none of that message's options: answer with one of %s, or write without replying to it",
-			said, strings.Join(titles, ", "))
+		return done, false, invalid("the text is none of that message's options: answer with one of %s, or write without replying to it",
+			strings.Join(titles, ", "))
 	}
 	if choices.Form != "inline_keyboard" {
 		done, err = o.text(ctx, MessageContent{Text: picked.Title, Entities: []TextEntity{}})

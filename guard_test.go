@@ -36,6 +36,10 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "FAIL: a test dialled %s\n", strings.Join(strays, ", "))
 		code = 1
 	}
+	if said := heard.said(); len(said) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: %d lines of the log say what it may not, the first of them:\n%s", len(said), strings.Join(said[:min(len(said), 20)], ""))
+		code = 1
+	}
 	os.Exit(code)
 }
 

@@ -180,11 +180,22 @@ func (s *Store) answeredWith(ctx context.Context, session, id, key string) (bool
 	return n > 0, err
 }
 
-// keepingWriter keeps what a send answers, as it passes it on.
+// keepingWriter keeps what a send answers, as it passes it on, and Telegram's own word for
+// a refusal of its own.
 type keepingWriter struct {
 	http.ResponseWriter
-	answer keptAnswer
-	body   strings.Builder
+	answer   keptAnswer
+	body     strings.Builder
+	telegram string
+}
+
+// code is the code of a refusal it kept.
+func (w *keepingWriter) code() string {
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal([]byte(w.body.String()), &refusal)
+	return refusal.Code
 }
 
 func (w *keepingWriter) WriteHeader(status int) {
@@ -242,13 +253,13 @@ func (s *Server) handleDispatch(rw http.ResponseWriter, r *http.Request) {
 		badBody(rw, err, unsent)
 		return
 	}
-	// The consumer keeps the answer beside its message; the log keeps it beside the
-	// session's traffic, and also when the caller hung up before it came.
+	// The log says which record was refused, and why in the contract's word and in
+	// Telegram's: the answer itself may quote what the dispatch says and whom it is for.
 	w := &keepingWriter{ResponseWriter: rw}
 	defer func() {
 		if w.answer.status >= http.StatusBadRequest {
-			s.log.Warn("a dispatch is refused", "session", session.key(), "type", req.Type, "record", req.Record.ID,
-				"chat", req.Record.ConversationAddress, "status", w.answer.status, "answer", strings.TrimSpace(w.body.String()))
+			s.log.Warn("a dispatch is refused", "session", session.key(), "record", req.Record.ID,
+				"status", w.answer.status, "code", w.code(), "telegram", w.telegram)
 		}
 	}()
 	if from := req.Record.OrganizationAddress; from != "" && from != session.Address {

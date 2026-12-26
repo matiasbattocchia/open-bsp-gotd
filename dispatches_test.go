@@ -47,6 +47,9 @@ func (b *bridge) dispatch(session *Session, key, body string) dispatched {
 	if key != "" {
 		headers = []string{"Idempotency-Key", key}
 	}
+	var said dispatchRequest
+	_ = json.Unmarshal([]byte(body), &said)
+	heard.keeps(said.Record.Content.Text)
 	resp, data := b.request("POST", "/sessions/"+session.key().String()+"/dispatch", body, headers...)
 	answer := dispatched{code: resp.StatusCode, header: resp.Header, raw: string(data)}
 	decode(b.t, data, &answer)

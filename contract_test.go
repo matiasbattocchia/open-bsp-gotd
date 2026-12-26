@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,8 +11,6 @@ import (
 	"strings"
 	"testing"
 )
-
-var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 // testServer serves the bridge's routes with the bearer "t", holding an
 // in-memory store unless standby.

@@ -3,13 +3,10 @@ package main
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"strings"
 	"sync/atomic"
 	"time"
 
-	"github.com/gotd/log"
-	"github.com/gotd/log/logslog"
 	"github.com/gotd/td/bin"
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
@@ -124,38 +121,6 @@ func readTimeout(input bin.Encoder) time.Duration {
 		return READ_TIMEOUT
 	}
 	return 0
-}
-
-// gotdLog is gotd's log in the bridge's. What gotd calls information is the
-// bridge's debugging; and it now and then logs a whole update beside a warning,
-// which may be of a chat the session's rule refuses, so objects are left out.
-type gotdLog struct {
-	next log.Logger
-}
-
-func newGotdLog(l *slog.Logger) log.Logger {
-	return gotdLog{next: logslog.New(l)}
-}
-
-func (g gotdLog) level(level log.Level) log.Level {
-	if level == log.LevelInfo {
-		return log.LevelDebug
-	}
-	return level
-}
-
-func (g gotdLog) Enabled(ctx context.Context, level log.Level) bool {
-	return g.next.Enabled(ctx, g.level(level))
-}
-
-func (g gotdLog) Log(ctx context.Context, level log.Level, msg string, attrs ...log.Attr) {
-	kept := make([]log.Attr, 0, len(attrs))
-	for _, attr := range attrs {
-		if attr.Value.Kind() != log.KindAny {
-			kept = append(kept, attr)
-		}
-	}
-	g.next.Log(ctx, g.level(level), msg, kept...)
 }
 
 // ownName is the account's own name, "" while the session has not read it.
