@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -41,6 +42,58 @@ func TestAConnectionThatDropsAsksForWhatItMissed(t *testing.T) {
 	f.drop(session.Device)
 	eventually(t, "it asks what it missed", func() bool { return f.count("updates.getDifference") > before })
 	eventually(t, "the session is back", func() bool { return session.state() == stateConnected })
+}
+
+// The first thing a connection that came back is asked fails, and it is asked again: the
+// session is connected with the line it has, and Telegram is asked for what it missed.
+// Catches a session left connecting, that sends nothing until its line next drops.
+func TestAConnectionThatDoesNotAnswerAtFirstIsAskedAgain(t *testing.T) {
+	b, f := newWiredBridge(t)
+	b.servers = func(opts *telegram.Options) {
+		f.dial(opts)
+		opts.PingInterval = 3 * time.Second // the fake hangs up on a line that says nothing, which would end this by itself
+	}
+	session := b.signIn(f, "acme")
+	eventually(t, "the start's catch-up", func() bool { return f.count("updates.getDifference") >= 1 })
+	missed := f.count("updates.getDifference")
+	var asked, lines sync.Map
+	whenBy(f, func(_ *tg.UsersGetUsersRequest, _ string) (bin.Encoder, error) {
+		f.mu.Lock()
+		lines.Store(f.live[session.Device].ID, true)
+		f.mu.Unlock()
+		if _, again := asked.LoadOrStore("once", true); !again {
+			return nil, tgerr.New(500, "RPC_CALL_FAIL")
+		}
+		return &tg.UserClassVector{Elems: []tg.UserClass{f.account}}, nil
+	})
+	f.drop(session.Device)
+	eventually(t, "it is asked, and fails", func() bool { _, failed := asked.Load("once"); return failed })
+	for deadline := time.Now().Add(15 * time.Second); session.state() != stateConnected; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("after 15 seconds the session is %s", session.state())
+		}
+	}
+	eventually(t, "it asks what it missed", func() bool { return f.count("updates.getDifference") > missed })
+	n := 0
+	lines.Range(func(any, any) bool { n++; return true })
+	if n != 1 {
+		t.Errorf("it took %d lines", n)
+	}
+}
+
+// A client told at once to wait an hour is made again after the hour, not after a second.
+// Catches a flood asked about over and over, which makes it longer.
+func TestAFloodAsItConnectsIsWaitedOut(t *testing.T) {
+	b, f := newWiredBridge(t)
+	b.signIn(f, "acme")
+	when(f, func(*tg.UsersGetUsersRequest) (bin.Encoder, error) { return nil, tgerr.New(420, "FLOOD_WAIT_3600") })
+	before := f.count("users.getUsers")
+	b.restart()
+	eventually(t, "it is told to wait", func() bool { return f.count("users.getUsers") > before })
+	time.Sleep(5 * time.Second)
+	if n := f.count("users.getUsers") - before; n > 2 { // by gotd as the line comes up, and by the bridge
+		t.Errorf("it is asked %d times in 5 seconds", n)
+	}
 }
 
 // A bridge that stops says disconnected once its clients are closed, and the next

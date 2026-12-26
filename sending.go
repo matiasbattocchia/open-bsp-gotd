@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gotd/td/rpc"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 )
@@ -82,17 +81,24 @@ func (e *unconfirmed) Error() string {
 func (e *unconfirmed) Unwrap() error { return e.cause }
 
 // changing makes a call that changes something at Telegram, under the account's limits
-// (limitedIn), for SEND_TIMEOUT at most. One that ends with no answer is unconfirmed.
+// (limitedIn), for SEND_TIMEOUT at most, on one line (crossing). One that left and that
+// Telegram neither did nor refused is unconfirmed: no answer came, or one that says that
+// Telegram failed halfway, or was too busy to say.
 func (m *Manager) changing(ctx context.Context, session *Session, family callFamily, chat string, call func(context.Context) error) error {
 	return m.limitedIn(ctx, session, family, chat, func(ctx context.Context) error {
 		ctx, cancel := context.WithTimeout(ctx, SEND_TIMEOUT)
 		defer cancel()
-		err := call(ctx)
-		if err != nil && strings.Contains(err.Error(), "wait for reconnect") {
-			// gotd had no line to send it on, and sends it on the next one: it never left
+		way := &crossing{}
+		err := call(context.WithValue(ctx, crossingKey{}, way))
+		said, answered := tgerr.As(err)
+		switch {
+		case err == nil:
+			return nil
+		case answered && said.Code >= 0 && said.Code < 500:
+			return err
+		case way.stayed(): // it had no line to go out on
 			return fmt.Errorf("%w: %w", errNotConnected, err)
-		}
-		if errors.Is(err, rpc.ErrResultLost) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		case answered, way.left(), transient(err):
 			return &unconfirmed{cause: err}
 		}
 		return err

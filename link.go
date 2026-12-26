@@ -73,6 +73,8 @@ type link struct {
 	up      bool
 	opened  bool // it was up since takeOpened was last asked
 	dialing bool
+	// Which line its clients are on: it moves at every one they open or lose.
+	lines atomic.Int64
 	// The last word of its own the session's stream holds.
 	said    string
 	changed chan struct{}
@@ -308,6 +310,9 @@ func (m *Manager) live(ctx context.Context, session *Session) {
 		}
 		failed++
 		wait := min(time.Second<<min(failed, 10), REDIAL_MAX)
+		if held, flood := floodWait(err); flood { // what a client asks first is held back too
+			wait = max(wait, held)
+		}
 		m.log.Error("a session's client stopped, and is made again", "session", session.key(), "in", wait, "error", err)
 		if sleep(ctx, wait) != nil {
 			return
@@ -405,27 +410,28 @@ func (m *Manager) runClient(ctx context.Context, session *Session) error {
 		Logger:                          newGotdLog(m.log.With("part", "updates", "session", session.key())),
 	})
 	var client *telegram.Client
+	answers := func(self *tg.User) {
+		session.learnSelf(self)
+		if l.open() { // it was down: whatever Telegram had to say meanwhile is asked for
+			go func() { _ = gaps.Handle(ctx, &tg.UpdatesTooLong{}) }()
+		}
+	}
 	client = m.newClient(session.keys, func(opts *telegram.Options) {
 		opts.UpdateHandler = gaps
+		opts.Middlewares = append(opts.Middlewares, overOneLine(&l.lines))
 		opts.OnConnectionState = func(state telegram.ConnectionState) {
 			switch state {
 			case telegram.ConnectionStateConnecting:
+				l.lines.Add(1)
 				l.dial()
 			case telegram.ConnectionStateDisconnected:
+				l.lines.Add(1) // before gotd has a line to make a call again on
 				l.down()
 			}
 		}
-		opts.OnSelfSuccess = func(self *tg.User) {
-			session.learnSelf(self)
-			if l.open() { // it was down: whatever Telegram had to say meanwhile is asked for
-				go func() { _ = gaps.Handle(ctx, &tg.UpdatesTooLong{}) }()
-			}
-		}
-		opts.OnSelfError = func(_ context.Context, err error) error {
-			if telegram.IsAuthLost(err) {
-				return err
-			}
-			return nil
+		opts.OnSelfSuccess = answers
+		opts.OnSelfError = func(ctx context.Context, err error) error {
+			return m.selfAgain(ctx, session, client, err, answers)
 		}
 		opts.OnAuthLost = func(_ context.Context, err error) error { return err }
 		opts.OnFrozen = func(_ context.Context, state telegram.FreezeState) { m.froze(session, state) }
@@ -461,6 +467,36 @@ func (m *Manager) runClient(ctx context.Context, session *Session) error {
 			},
 		})
 	})
+}
+
+// SELF_RETRY_MAX is the longest wait before a connection is asked again whose account it
+// is, unless Telegram says a longer one.
+const SELF_RETRY_MAX = time.Minute
+
+// selfAgain asks a connection again whose account it is, for as long as the connection
+// lasts. gotd asks once as each comes up, and it is the answer that has the link open, and
+// Telegram send the connection its updates: failed, the session would be connecting until
+// the line dropped. ctx is the connection's, err what the last try failed with. It answers
+// the error of an account that is lost, which ends the client.
+func (m *Manager) selfAgain(ctx context.Context, session *Session, client *telegram.Client, err error, answers func(*tg.User)) error {
+	for tries := 0; ; tries++ {
+		if telegram.IsAuthLost(err) {
+			return err
+		}
+		wait := min(time.Second<<min(tries, 10), SELF_RETRY_MAX)
+		if held, flood := floodWait(err); flood {
+			wait = max(wait, held)
+		}
+		m.log.Warn("a connection did not say whose account it is: asked again", "session", session.key(), "in", wait, "error", err)
+		if sleep(ctx, wait) != nil {
+			return nil
+		}
+		var self *tg.User
+		if self, err = client.Self(ctx); err == nil {
+			answers(self)
+			return nil
+		}
+	}
 }
 
 // nameUser keeps whose account it is, for a session imported without its user id:

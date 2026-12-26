@@ -194,7 +194,7 @@ sent nothing, and on no other. `capability` comes with `501`.
 | 503 | `filter_unavailable` | The session's rule is kept but cannot be read, so a send or a history request cannot be judged; nothing was done ([How a rule judges](#how-a-rule-judges)) |
 | 503 | `standby` | Another process holds the store ([One process per store](#one-process-per-store)) |
 | 503 | `unavailable` | Something else is out of reach: the bridge's store, room for a file. On a dispatch, nothing was sent |
-| 504 | `unconfirmed` | The platform took a send, or a change to a room, and its answer was lost: it may have happened ([Idempotency](#idempotency)) |
+| 504 | `unconfirmed` | A send, or a change to a room, left for the platform, which neither did it nor refused it as far as the bridge knows: its answer was lost, or says that the platform failed. It may have happened ([Idempotency](#idempotency)) |
 
 A refusal with no code of its own carries its status's: `forbidden` (403),
 `not_found` (404), `refused` (406), `conflict` (409), `internal` (500),
@@ -267,6 +267,13 @@ one owner holds the number, and answer `409 ambiguous_session` once two do.
 `GET /sessions/pending/{pairing}` answers the current state. A pairing that has
 not finished in 10 minutes is `error`, `reason: "timeout"`.
 
+Where the platform sends a code (`pairing.steps` has `code`), a number has one pairing
+open at a time, since a number that is sent many codes is soon sent none. A `POST
+/sessions` made again by its owner, after a timeout for one, asks for no other code: it
+answers the pairing that is open, which from there on is the one this call describes
+(its delivery, window, filter and `agent_id`). A code is sent again by the `resend` step.
+Another owner's `POST` for the number meanwhile is `error`, `reason: "flood"`.
+
 ### Pairing steps
 
 `POST /sessions/pending/{pairing}`, where `pairing.steps` has them:
@@ -299,9 +306,9 @@ logged.
 | `email_setup_required` | Telegram | Telegram asks this account to set a login email first; the bridge does not do that |
 | `payment_required` | Telegram | Telegram would only send the code by paid SMS |
 | `code_type_unsupported` | Telegram | A delivery a server cannot receive (Firebase SMS) |
-| `flood` | Telegram | `retry_after` says when a code can be asked again |
+| `flood` | Telegram | `retry_after` says when a code can be asked again. Until then every pairing of the number answers the same, and the platform is not asked |
 | `banned` | both | |
-| `rejected` | both | Anything else the platform refused, its words in `error`; also a pairing the bridge could not save, its store or its sealer out of reach, which it unlinks: a session the number had goes on |
+| `rejected` | both | Anything else the platform refused, its words in `error`; also a pairing the bridge could not finish, or could not save, its store or its sealer out of reach, which it unlinks: a session the number had goes on |
 
 ### Pairing a number again
 

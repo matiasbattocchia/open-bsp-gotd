@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gotd/log"
@@ -17,8 +19,66 @@ import (
 
 // READ_TIMEOUT is how long Telegram may leave a read unanswered before its
 // connection is taken for dead: gotd makes another and asks once more. A call that
-// changes something is never asked twice behind its caller's back.
+// changes something is not asked twice behind its caller's back (crossing).
 const READ_TIMEOUT = time.Minute
+
+// crossing is one call that changes something, on its way to Telegram (changing).
+//
+// gotd makes a call again by itself when its line drops before Telegram acknowledged it,
+// on the line that follows. Telegram may have taken it all the same, and only what it
+// knows by an id of the call's own, a message's random_id, is then one call: a button
+// would be pressed twice, a group made twice. So a call with no such id goes over the line
+// it left on and no other. On that one gotd may well send it again: Telegram knows it
+// there by its number, or refused the first.
+type crossing struct {
+	lines *atomic.Int64 // which line the client is on, nil for a call no client took yet
+	line  atomic.Int64  // the one it left on, 0 before it did
+}
+
+// errOtherLine is a call kept from being made again on another line.
+var errOtherLine = errors.New("the line dropped before Telegram said it had it")
+
+type crossingKey struct{}
+
+// stayed answers whether the call is known not to have left.
+func (c *crossing) stayed() bool { return c.lines != nil && c.line.Load() == 0 }
+
+func (c *crossing) left() bool { return c.line.Load() != 0 }
+
+// overOneLine keeps a client's calls that change something to one line each. lines moves
+// at every line the client opens or loses.
+func overOneLine(lines *atomic.Int64) telegram.Middleware {
+	return telegram.MiddlewareFunc(func(next tg.Invoker) telegram.InvokeFunc {
+		return func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
+			call, named := input.(bin.Object)
+			way, changes := ctx.Value(crossingKey{}).(*crossing)
+			if named && changes {
+				way.lines = lines
+				input = crossingCall{Object: call, way: way}
+			}
+			return next.Invoke(ctx, input, output)
+		}
+	})
+}
+
+// crossingCall is a call as gotd writes it on a line: once, and again when it sends it
+// again.
+type crossingCall struct {
+	bin.Object
+	way *crossing
+}
+
+func (c crossingCall) Encode(b *bin.Buffer) error {
+	line := c.way.lines.Load()
+	if !c.way.line.CompareAndSwap(0, line) && c.way.line.Load() != line {
+		switch c.Object.(type) {
+		case interface{ GetRandomID() int64 }, interface{ GetRandomID() []int64 }:
+		default:
+			return errOtherLine
+		}
+	}
+	return c.Object.Encode(b)
+}
 
 // telegramServers is how every client of this process finds Telegram's servers: nil, by
 // gotd's own list of them. A variable for the tests, whose default is to find none.

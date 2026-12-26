@@ -53,6 +53,10 @@ type fakeTelegram struct {
 // drops before the answer.
 type lineDrops struct{ bin.Encoder }
 
+// lineCut is one that never comes either, and Telegram did not get to say that it took
+// the call.
+type lineCut struct{ bin.Encoder }
+
 var telegramTypes = tg.TypesConstructorMap()
 
 func typeOf(req any) string {
@@ -216,9 +220,13 @@ func (f *fakeTelegram) serve(more ...int) {
 		if err != nil {
 			return err
 		}
-		if _, drops := answer.(lineDrops); drops {
+		switch answer.(type) {
+		case lineDrops:
 			_ = server.SendAck(context.Background(), req.Session, req.MsgID)
 			time.Sleep(50 * time.Millisecond) // the acknowledgement goes first
+			server.ForceDisconnect(req.Session)
+			return nil
+		case lineCut:
 			server.ForceDisconnect(req.Session)
 			return nil
 		}

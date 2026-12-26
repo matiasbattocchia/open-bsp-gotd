@@ -408,7 +408,7 @@ answers `needs_password`.
 | `sentCodeTypeFirebaseSms`, with no other way offered | `error`, `reason: "code_type_unsupported"` |
 | `PHONE_NUMBER_INVALID` | `error`, `reason: "phone_invalid"` |
 | `PHONE_CODE_EXPIRED` | `error`, `reason: "code_expired"` |
-| `FLOOD_WAIT_X` on asking for a code | `error`, `reason: "flood"`, `retry_after` |
+| `FLOOD_WAIT_X` on asking for a code | `error`, `reason: "flood"`, `retry_after`. The wait is the number's, and is remembered: no code is asked for until it ends, nor while a wait on the codes or passwords brought lasts |
 | `PHONE_NUMBER_BANNED` | `error`, `reason: "banned"` |
 | `auth.authorizationSignUpRequired` (no account behind the number) | `error`, `reason: "rejected"`: the bridge signs no one up |
 | `PHONE_CODE_INVALID`, `PASSWORD_HASH_INVALID` | `422 code_invalid`, `password_invalid`; the pairing waits for another |
@@ -566,7 +566,13 @@ a cell says what is Telegram's own.
   `random_id` comes from the session, the key and its first try, so a key used
   again after its 24 hours is a new message.
 - **A press** has no `random_id`: one that may have been made is `504 unconfirmed`,
-  its key goes on answering so, and gotd is kept from making it again by itself.
+  and its key goes on answering so.
+- **A line that drops before Telegram acknowledged a call** has gotd make the call
+  again on the next line, whether or not Telegram had taken it. A message is let
+  through, its `random_id` being the same. Every other call that changes something (a
+  press, a reaction, a group made, somebody added) is kept to the line it left on, and
+  is `504 unconfirmed`. So is any of them that Telegram answers with an error of its own
+  making (a `500`, a timeout), which says nothing of whether it was done.
 - **Files on their way out** are held whole, for what Telegram shows them by is read
   out of them: 256 MB of them at once over every session, those under 8 MB apart
   from the rest, and one large file per session. One that finds no room in 30

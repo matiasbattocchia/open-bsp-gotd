@@ -55,8 +55,7 @@ func TestAnAnswerThatIsLostIsNotARefusal(t *testing.T) {
 }
 
 // Whatever changes something says so when its answer is lost, or never comes: a
-// reaction, an edit, a contact, a group's making. What never left the bridge is said to
-// have never left it. Catches a group made twice.
+// reaction, an edit, a contact, a group's making. Catches a group made twice.
 func TestEveryChangeCanBeUnconfirmed(t *testing.T) {
 	b := newBridge(t)
 	SEND_TIMEOUT = 50 * time.Millisecond
@@ -82,12 +81,6 @@ func TestEveryChangeCanBeUnconfirmed(t *testing.T) {
 		if answer := b.dispatch(session, "", body); answer.code != 504 || answer.Code != "unconfirmed" {
 			t.Errorf("%s answers %d %s", what, answer.code, answer.raw)
 		}
-	}
-	when(f, func(*tg.MessagesSendMessageRequest) (bin.Encoder, error) { // as gotd says it had no line to send it on
-		return nil, fmt.Errorf("wait for reconnect: %w", context.DeadlineExceeded)
-	})
-	if answer := b.dispatch(session, "", saying(beaChat, text("hi"))); answer.code != 503 || answer.Code != "not_connected" {
-		t.Errorf("what never left answers %d %s", answer.code, answer.raw)
 	}
 	if code, body := b.writes("POST", "/chats", `{"name":"Plan","members":["5001"]}`); code != 504 || !strings.Contains(body, "unconfirmed") {
 		t.Errorf("a group answers %d %s", code, body)
@@ -194,6 +187,95 @@ func TestAPressIsMadeOnce(t *testing.T) {
 	}
 	if wait := readTimeout(&tg.MessagesGetBotCallbackAnswerRequest{}); wait != 0 {
 		t.Errorf("gotd presses again after %s", wait)
+	}
+}
+
+// The line drops before Telegram so much as says it took a call: gotd would make it again
+// on the next line, and a press and a group are made once all the same, their answer 504.
+// A message is made again, under the id Telegram knows it by. Catches an order placed
+// twice, and a second group, each behind a 200.
+func TestACallTheLineDropsUnderIsNotMadeTwice(t *testing.T) {
+	b, f := newWiredBridge(t)
+	session := b.signIn(f, "acme")
+	b.met(session)
+	b.hears(session, message(b.buttons(5, inline(&tg.InlineButtonTypeCallback{Data: []byte("pay")}))))
+	cut := func(then bin.Encoder) (bin.Encoder, error) {
+		if then == nil {
+			return lineCut{}, nil
+		}
+		return then, nil
+	}
+	pressed, made := bin.Encoder(nil), bin.Encoder(nil)
+	when(f, func(*tg.MessagesGetBotCallbackAnswerRequest) (bin.Encoder, error) {
+		then := pressed
+		pressed = &tg.MessagesBotCallbackAnswer{Message: "Paid twice"}
+		return cut(then)
+	})
+	when(f, func(*tg.MessagesCreateChatRequest) (bin.Encoder, error) {
+		then := made
+		made = &tg.MessagesInvitedUsers{Updates: &tg.Updates{Chats: []tg.ChatClass{&tg.Chat{ID: 77, Title: "Plan", Photo: &tg.ChatPhotoEmpty{}}}}}
+		return cut(then)
+	})
+	back := func() {
+		t.Helper()
+		eventually(t, "the line is up again", func() bool { return session.state() == stateConnected })
+	}
+	press := saying("5003", fmt.Sprintf(`{"type":"text","text":"Option 1","re_message_id":%q}`, external("5003", 5)))
+	if answer := b.dispatch(session, "k1", press); answer.code != 504 || answer.Code != "unconfirmed" || answer.Sent != nil {
+		t.Errorf("a press answers %d %s", answer.code, answer.raw)
+	}
+	back()
+	if code, body := b.writes("POST", "/chats", `{"name":"Plan","members":["5001"]}`); code != 504 || !strings.Contains(body, "unconfirmed") {
+		t.Errorf("a group answers %d %s", code, body)
+	}
+	back()
+	if presses, groups := f.count("messages.getBotCallbackAnswer"), f.count("messages.createChat"); presses != 1 || groups != 1 {
+		t.Errorf("the button is pressed %d times and %d groups are made", presses, groups)
+	}
+
+	var ids []int64
+	when(f, func(req *tg.MessagesSendMessageRequest) (bin.Encoder, error) {
+		if ids = append(ids, req.RandomID); len(ids) == 1 {
+			return lineCut{}, nil
+		}
+		return &tg.UpdateShortSentMessage{Out: true, ID: 72, Date: b.date()}, nil
+	})
+	if answer := b.dispatch(session, "", saying(beaChat, text("hi"))); answer.code != 200 || answer.ID != external(beaChat, 72) ||
+		len(ids) != 2 || ids[0] != ids[1] {
+		t.Errorf("a message, sent as %v, answers %d %s", ids, answer.code, answer.raw)
+	}
+}
+
+// What Telegram was too busy to say it did, it may have done: its 500s and its timeouts
+// leave a send unconfirmed, and a reading alone is tried again as if it never was. A call
+// that is known not to have left says so. Catches a consumer with no key told that nothing
+// went out, who sends it twice.
+func TestATelegramThatFailsMayHaveSentIt(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	for _, failed := range []error{tgerr.New(500, "RPC_CALL_FAIL"), tgerr.New(-503, "Timeout")} {
+		when(f, func(*tg.MessagesSendMessageRequest) (bin.Encoder, error) { return nil, failed })
+		if answer := b.dispatch(session, "", saying(beaChat, text("hi"))); answer.code != 504 || answer.Code != "unconfirmed" || answer.Sent != nil {
+			t.Errorf("%v answers %d %s", failed, answer.code, answer.raw)
+		}
+		when(f, func(*tg.MessagesGetHistoryRequest) (bin.Encoder, error) { return nil, failed })
+		if code, body := b.writes("GET", "/chats/"+beaChat+"/messages", ""); code != 503 {
+			t.Errorf("a reading that meets %v answers %d %s", failed, code, body)
+		}
+	}
+	for left, want := range map[bool]error{false: errNotConnected, true: &unconfirmed{}} {
+		err := b.changing(b.ctx, session, familySend, beaChat, func(ctx context.Context) error {
+			way := ctx.Value(crossingKey{}).(*crossing)
+			if way.lines = new(atomic.Int64); left {
+				way.line.Store(1)
+			}
+			return fmt.Errorf("wait for reconnect: %w", context.DeadlineExceeded)
+		})
+		var lost *unconfirmed
+		if errors.As(err, &lost) != left || errors.Is(err, errNotConnected) == left {
+			t.Errorf("a call that left (%v) and met no line answers %v, not %T", left, err, want)
+		}
 	}
 }
 
