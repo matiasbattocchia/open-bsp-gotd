@@ -812,8 +812,8 @@ In order, the first that applies decides:
 6. Mode `all`: admitted, unless `watch_only` refuses it. A group whose member
    count the bridge does not know is read once to learn it, and admitted if
    the platform refuses that read; while it asks to wait, or is out of reach,
-   the group's items wait too. Membership lines (`joined`, `left`) skip this step: they
-   are judged by mode and lists alone.
+   the group's items wait too, in their order, and the other chats' go on. Membership
+   lines (`joined`, `left`) skip this step: they are judged by mode and lists alone.
 
 The account's own chat (Telegram's Saved Messages, WhatsApp's chat with itself)
 is judged as any other: under mode `none` it passes only when watched.
@@ -1289,7 +1289,7 @@ silence.
 | What holds it until it is written | whatsmeow's decrypted-event buffer: the plaintext waits in the store, for seconds, until the bridge's handler reports it written. A failed write leaves it there, and the platform's redelivery replays it: the session reconnects once the store takes writes again, so it comes then. | The update state (pts, qts, seq, a channel's pts), stored only after the handler. The handler retries its write until it lands, and never fails. |
 | Acknowledged on receipt | Receipts, a group's notifications, calls, app state, the blocklist: retried, then an `intake` gap | Nothing |
 | Held in memory only | Nothing: a reconnect's offline queue is held in the store | Nothing |
-| Plaintext at rest | Seconds, in the buffer, on the bridge's disk | None outside the stream |
+| Plaintext at rest | Seconds, in the buffer, on the bridge's disk | None outside the stream, but for what waits until its chat can be judged ([How a rule judges](#how-a-rule-judges)) |
 
 One event that can never be written (its conversion fails every time) is
 dropped after five tries, with an `intake` gap naming its chat, so it never
