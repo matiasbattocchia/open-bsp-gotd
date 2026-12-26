@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -101,8 +103,7 @@ func TestPairingByPhoneTakesACodeThenAPassword(t *testing.T) {
 
 // A code that cannot be brought ends the pairing with a reason of its own: one sent
 // to a login email, an account that must first set one up, a paid SMS, a number
-// that is not one, a flood with its wait. Catches a pairing that waits ten minutes
-// for a code nobody will see.
+// that is not one. Catches a pairing that waits ten minutes for a code nobody will see.
 func TestACodeTheBridgeCannotTakeFailsThePairingWithItsReason(t *testing.T) {
 	b, f := newWiredBridge(t)
 	for reason, answer := range map[string]func(*tg.AuthSendCodeRequest) (bin.Encoder, error){
@@ -121,11 +122,10 @@ func TestACodeTheBridgeCannotTakeFailsThePairingWithItsReason(t *testing.T) {
 		"phone_invalid": func(*tg.AuthSendCodeRequest) (bin.Encoder, error) {
 			return nil, tgerr.New(400, "PHONE_NUMBER_INVALID")
 		},
-		"flood": func(*tg.AuthSendCodeRequest) (bin.Encoder, error) { return nil, tgerr.New(420, "FLOOD_WAIT_3600") },
 	} {
 		when(f, answer)
 		_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491155550100"}`)
-		if state.Status != pairError || state.Reason != reason || state.Error == "" || (reason == "flood") != (state.RetryAfter == 3600) {
+		if state.Status != pairError || state.Reason != reason || state.Error == "" || state.RetryAfter != 0 {
 			t.Errorf("%s: answered %+v", reason, state)
 		}
 	}
@@ -135,6 +135,158 @@ func TestACodeTheBridgeCannotTakeFailsThePairingWithItsReason(t *testing.T) {
 	if len(b.Sessions("")) != 0 {
 		t.Error("a pairing that failed left a session")
 	}
+}
+
+// A consumer that did not wait for its answer asks again, and is answered the pairing it
+// opened, which takes what it asks for now: Telegram sends one code. Another owner's
+// pairing of the number is told to wait, with none sent either; and once the pairing is
+// over the next one asks for its own. Catches a number locked out of codes for a day by a
+// consumer with a short timeout.
+func TestAPairingAskedForAgainIsTheOneThatIsOpen(t *testing.T) {
+	b, f := newWiredBridge(t)
+	f.takesCode("12345", false)
+	slow := make(chan struct{})
+	when(f, func(*tg.AuthSendCodeRequest) (bin.Encoder, error) {
+		<-slow
+		return &tg.AuthSentCode{Type: &tg.AuthSentCodeTypeApp{Length: 5}, PhoneCodeHash: "hash"}, nil
+	})
+	gone, hangUp := context.WithCancel(b.ctx)
+	req, _ := http.NewRequestWithContext(gone, "POST", b.server.URL+"/sessions",
+		strings.NewReader(`{"delivery":"pull","owner":"acme","phone_number":"5491155550100"}`))
+	req.Header.Set("Authorization", "Bearer t")
+	left := make(chan struct{})
+	go func() {
+		defer close(left)
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	eventually(t, "a code is asked for", func() bool { return f.count("auth.sendCode") == 1 })
+	hangUp()
+	<-left
+
+	if _, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"other","phone_number":"5491155550100"}`); state.Status != pairError ||
+		state.Reason != "flood" || state.RetryAfter <= 0 || state.RetryAfter > 600 {
+		t.Errorf("another owner's pairing answers %+v", state)
+	}
+	again := make(chan PairingState, 1)
+	go func() {
+		_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"+54 9 11 5555-0100","window_hours":48}`)
+		again <- state
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(slow)
+	state := <-again
+	if _, third, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491155550100","window_hours":48}`); state.Status != pairNeedsCode ||
+		third.Pairing != state.Pairing || third.Status != pairNeedsCode {
+		t.Fatalf("asked for again it answers %+v, then %+v", state, third)
+	}
+	if n := f.count("auth.sendCode"); n != 1 {
+		t.Errorf("Telegram is asked for %d codes", n)
+	}
+	if _, state, _ := b.step("POST", "/sessions/pending/"+state.Pairing, `{"code":"12345"}`); state.Status != pairPaired {
+		t.Fatalf("the code answers %+v", state)
+	}
+	if window := b.Get(testKey).windowHours.Load(); window != 48 {
+		t.Errorf("the session's window is %d hours", window)
+	}
+	if _, next, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491155550100"}`); next.Status != pairNeedsCode ||
+		next.Pairing == state.Pairing || f.count("auth.sendCode") != 2 {
+		t.Errorf("a pairing after it answers %+v, with %d codes asked for", next, f.count("auth.sendCode"))
+	}
+}
+
+// The wait Telegram asks for before it sends a number another code is remembered: until
+// it ends every pairing of the number is told what is left of it, and Telegram is not
+// asked. One it asks for on the codes brought holds back both. Catches a flood made
+// longer by whoever is told of it.
+func TestAFloodOnCodesIsRemembered(t *testing.T) {
+	b, f := newWiredBridge(t)
+	var past atomic.Int64
+	b.limits.now = func() time.Time { return time.Now().Add(time.Duration(past.Load())) }
+	pair := func(owner string) PairingState {
+		_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"`+owner+`","phone_number":"5491155550100"}`)
+		return state
+	}
+	when(f, func(*tg.AuthSendCodeRequest) (bin.Encoder, error) { return nil, tgerr.New(420, "FLOOD_WAIT_3600") })
+	if state := pair("acme"); state.Reason != "flood" || state.RetryAfter != 3600 {
+		t.Fatalf("a flood answers %+v", state)
+	}
+	past.Store(int64(20 * time.Minute))
+	for _, owner := range []string{"acme", "other", "acme"} {
+		if state := pair(owner); state.Status != pairError || state.Reason != "flood" || state.RetryAfter > 2400 || state.RetryAfter < 2300 {
+			t.Errorf("while it lasts, %s's pairing answers %+v", owner, state)
+		}
+	}
+	if n := f.count("auth.sendCode"); n != 1 {
+		t.Errorf("Telegram is asked %d times", n)
+	}
+
+	past.Store(int64(61 * time.Minute))
+	f.takesCode("12345", false)
+	state := pair("acme")
+	if state.Status != pairNeedsCode {
+		t.Fatalf("once it ended a pairing answers %+v", state)
+	}
+	when(f, func(*tg.AuthResendCodeRequest) (bin.Encoder, error) { return nil, tgerr.New(420, "FLOOD_WAIT_60") })
+	when(f, func(*tg.AuthSignInRequest) (bin.Encoder, error) { return nil, tgerr.New(420, "FLOOD_WAIT_7200") })
+	path := "/sessions/pending/" + state.Pairing
+	for _, step := range []string{`{"resend":true}`, `{"resend":true}`, `{"code":"12345"}`, `{"code":"12345"}`} {
+		if status, _, body := b.step("POST", path, step); status != http.StatusTooManyRequests || body["code"] != "rate_limited" {
+			t.Errorf("%s answers %d %v", step, status, body)
+		}
+	}
+	if resent, brought := f.count("auth.resendCode"), f.count("auth.signIn"); resent != 1 || brought != 1 {
+		t.Errorf("Telegram is asked for %d resends and brought %d codes", resent, brought)
+	}
+}
+
+// An account that signed in, and that the bridge then cannot tell whose it is, is signed
+// out again; one the sign-in's own answer names is paired by it. Catches a device in the
+// account's list that nobody holds, and a code spent for nothing.
+func TestASignInThatIsNotFinishedIsSignedOut(t *testing.T) {
+	b, f := newWiredBridge(t)
+	f.takesCode("12345", false)
+	named := false
+	whenBy(f, func(_ *tg.AuthSignInRequest, key string) (bin.Encoder, error) {
+		f.admit(key)
+		if named {
+			return &tg.AuthAuthorization{User: f.account}, nil
+		}
+		return &tg.AuthAuthorization{User: &tg.UserEmpty{ID: testUser}}, nil
+	})
+	signedOut := make(chan string, 1)
+	whenBy(f, func(_ *tg.AuthLogOutRequest, key string) (bin.Encoder, error) {
+		f.end(key)
+		signedOut <- key
+		return &tg.AuthLoggedOut{}, nil
+	})
+	var fails atomic.Bool
+	whenBy(f, func(_ *tg.UsersGetUsersRequest, key string) (bin.Encoder, error) {
+		if fails.Load() {
+			return nil, tgerr.New(500, "RPC_CALL_FAIL")
+		}
+		return &tg.UserClassVector{Elems: []tg.UserClass{f.account}}, nil
+	})
+	fails.Store(true)
+	bring := func() PairingState {
+		_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491155550100"}`)
+		_, state, _ = b.step("POST", "/sessions/pending/"+state.Pairing, `{"code":"12345"}`)
+		return state
+	}
+	if state := bring(); state.Status != pairError {
+		t.Fatalf("a sign-in that names nobody answers %+v", state)
+	}
+	select {
+	case <-signedOut:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the account stays signed in")
+	}
+	named = true
+	if state := bring(); state.Status != pairPaired || state.Address != testAddress {
+		t.Errorf("a sign-in that names its account answers %+v", state)
+	}
+	fails.Store(false)
 }
 
 // A code only an official app could receive is asked for again, once, as the kind

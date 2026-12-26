@@ -43,6 +43,9 @@ const (
 	familySend callFamily = "send"
 	// Telegram's own catch-up
 	familySync callFamily = "sync"
+	// a number's sign-in: the codes it is sent, and the codes and passwords it brings
+	familyCodes   callFamily = "codes"
+	familySignIns callFamily = "sign_ins"
 )
 
 // limits is every account's record, by family. The zero value is ready; now and
@@ -143,6 +146,15 @@ func (e *rateLimited) Error() string {
 }
 
 func (e *rateLimited) Unwrap() error { return e.cause }
+
+// heldBack is floodWait, for a call the bridge itself may have held back.
+func heldBack(err error) (time.Duration, bool) {
+	var limited *rateLimited
+	if errors.As(err, &limited) {
+		return limited.wait, true
+	}
+	return floodWait(err)
+}
 
 // retryAfter is a wait in the whole seconds Retry-After says, never less than one.
 func retryAfter(wait time.Duration) int {
