@@ -570,7 +570,7 @@ fields of its content:
 
 | Field | |
 |---|---|
-| `re_message_id` | The message it answers, or acts on |
+| `re_message_id` | The message it answers, or acts on; in a dispatch with `forwarded`, the message it forwards ([Dispatch](#dispatch)) |
 | `quote: {text, entities, offset}` | The part of that message it quotes, where the platform has quotes (Telegram) |
 | `forwarded`, `forwarded_from: {address, name, date}` | It was forwarded; where from, when the platform says (Telegram) |
 | `via_bot` | The bot it came through (Telegram) |
@@ -1161,11 +1161,21 @@ Idempotency-Key: 7f3a9c2e-6b1d-4e8a-9c0f-2d5b8e1a4c60
   forwarded there), `text`, `file` or `data` (the message named was forwarded in their
   place). Absent, all of it went.
 - **To forward a message on either platform,** send its content with `forwarded: true`
-  and its `re_message_id`. WhatsApp sends the content, marked as forwarded. Telegram
-  marks only what it forwards itself, so the message `re_message_id` names is
-  forwarded, from whatever chat it is in, and the content is put aside, named in
-  `left_out`. There a forward needs no content; and one that names no message goes out
-  as its content, `left_out: ["forwarded"]`.
+  and `re_message_id` set to the forwarded message's own `external_id`, in place of any
+  its content came with: that one names the message it answered, and Telegram would
+  forward that instead. To send on the message `tgd.5491155550100.777000222.41`, which
+  answered `….40`:
+
+  ```json
+  {"type": "text", "text": "See you at nine", "forwarded": true,
+   "re_message_id": "tgd.5491155550100.777000222.41"}
+  ```
+
+  WhatsApp sends the content, marked as forwarded. Telegram marks only what it forwards
+  itself, so the message `re_message_id` names is forwarded, from whatever chat it is
+  in, and the content is put aside, named in `left_out`. There a forward needs no
+  content; and one that names no message goes out as its content,
+  `left_out: ["forwarded"]`.
 - `POST /dispatch` (contract 1) takes the same body, finding the session by
   `record.organization_address`.
 
