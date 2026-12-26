@@ -601,11 +601,18 @@ func (c MessageContent) brings() (fields []string) {
 }
 
 // forward has Telegram forward the message re_message_id names, from whatever chat it
-// is in, under the name of who wrote it.
+// is in, under the name of who wrote it. Out of a chat the rule ignores it is refused as a
+// send into one is (watchedFirst), since it would carry the chat's words to another.
 func (o *sending) forward(ctx context.Context) (sent, error) {
 	at, err := o.session.parseMessageID(o.content.ReMessageID)
 	if err != nil {
 		return sent{}, invalid("a forward of no message: %q", o.content.ReMessageID)
+	}
+	if ignored, err := o.m.ignores(ctx, o.session, at.chat); err != nil {
+		return sent{}, &unsendable{http.StatusServiceUnavailable, "filter_unavailable", "the session's rule cannot be read: " + err.Error()}
+	} else if ignored {
+		return sent{}, &unsendable{http.StatusConflict, "outside_filter",
+			fmt.Sprintf("%s is ignored by session %s's filter: nothing is forwarded out of it", at.chat, o.session.key())}
 	}
 	from, err := o.session.peers.input(ctx, at.chat)
 	if err != nil {

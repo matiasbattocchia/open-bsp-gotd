@@ -317,6 +317,20 @@ func (m *Manager) judgeByRule(ctx context.Context, session *Session, s sighting)
 	return verdict, item.members, nil
 }
 
+// ignores answers whether the session's rule names a chat to ignore, asking Telegram
+// nothing: no other step of a rule matters to it.
+func (m *Manager) ignores(ctx context.Context, session *Session, chat string) (bool, error) {
+	rule, err := m.store.Filter(ctx, session.key().String())
+	if err != nil || rule == nil {
+		return false, err
+	}
+	known, err := m.knownChat(ctx, session, chat)
+	if err != nil {
+		return false, err
+	}
+	return rule.admit(filterItem{chat: chat, was: known.movedFrom, number: session.numberOf(chat)}) == refuseIgnored, nil
+}
+
 // filterCache holds each session's rule as the store has it, read once: the judge
 // runs on every update, and a rule changes only when its consumer writes it. A key
 // is present once read, nil for a session with no rule.

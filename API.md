@@ -187,7 +187,7 @@ sent nothing, and on no other. `capability` comes with `501`.
 | 409 | `push_session` | A pull read of a session that pushes |
 | 409 | `ambiguous_session` | A contract 1 route named an address that two owners hold |
 | 409 | `in_flight` | The same idempotency key, or a history request on the same chat, is running |
-| 409 | `outside_filter` | A send or a history request into a chat the rule refuses; watching the chat lets it through. The platform may refuse a send still: in a channel the account only follows, admins alone write |
+| 409 | `outside_filter` | A send or a history request into a chat the rule refuses; watching the chat lets it through. A forward out of a chat on `ignore` ([Watch it first](#watch-it-first)). The platform may refuse a send still: in a channel the account only follows, admins alone write |
 | 409 | `revision_conflict`, `session_exists`, `not_awaiting`, `no_anchor` | See their sections |
 | 413 | `too_large` | A medium over the `max_bytes` asked for; a request whose body is over 4 MB |
 | 422 | `invalid` | The bridge will not do this, and never will (an empty text, an unknown kind, a window past `max_hours`) |
@@ -1173,9 +1173,9 @@ Idempotency-Key: 7f3a9c2e-6b1d-4e8a-9c0f-2d5b8e1a4c60
 
   WhatsApp sends the content, marked as forwarded. Telegram marks only what it forwards
   itself, so the message `re_message_id` names is forwarded, from whatever chat it is
-  in, and the content is put aside, named in `left_out`. There a forward needs no
-  content; and one that names no message goes out as its content,
-  `left_out: ["forwarded"]`.
+  in but one on `ignore` ([Watch it first](#watch-it-first)), and the content is put
+  aside, named in `left_out`. There a forward needs no content; and one that names no
+  message goes out as its content, `left_out: ["forwarded"]`.
 - `POST /dispatch` (contract 1) takes the same body, finding the session by
   `record.organization_address`.
 
@@ -1201,6 +1201,11 @@ account only follows).
 The rule judges the chat as written, or as the platform resolves it (a
 respelled number, an `@handle`); either admitted is enough, unless the chat it
 resolves to is on `ignore`.
+
+Ignoring a chat keeps its words in: where the platform does the forwarding (Telegram), a
+message of a chat on `ignore` is not forwarded into another, and the dispatch answers
+the same `409 outside_filter`, with nothing sent. One of a chat that is only not watched
+is forwarded.
 
 ### Idempotency
 
@@ -1545,6 +1550,7 @@ and answers none:
 | `entities` on a text, a caption, an edit and a dispatch ([Formatting](#formatting)) | WhatsApp's are in the text |
 | `up_to` on a status ([Items](#items)) | WhatsApp says each message |
 | `quote`, `forwarded_from`, `via_bot`, and `file` on an edit ([Items](#items)) | |
+| A dispatch that forwards the message itself, and is refused out of a chat on `ignore` ([Dispatch](#dispatch), [Watch it first](#watch-it-first)) | WhatsApp sends the content it is given, marked as forwarded |
 | `rich` ([Documents](#documents)) | |
 | `row` on a button, the forms `inline_keyboard` and `reply_keyboard`, a press's `answer` ([A bot's buttons](#a-bots-buttons)) | |
 | `poll_tally`, and `public` and `closed` on a poll ([Items](#items)) | WhatsApp's votes each name their voter |

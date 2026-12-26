@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -269,6 +270,38 @@ func TestWhatIsNotSentAndWhatIsSentAgain(t *testing.T) {
 	session.link.mu.Unlock()
 	if down := b.dispatch(session, "k5", saying(beaChat, text("hi"))); down.code != 503 || down.Code != "not_connected" {
 		t.Errorf("with no link it answered %d %s", down.code, down.raw)
+	}
+}
+
+// Nothing is forwarded out of a chat the rule ignores, the account's own among them, and
+// Telegram is asked nothing; the same dispatch goes once it is ignored no more, and one out
+// of a chat that is only not watched goes. Catches an ignored chat's words carried into
+// another.
+func TestNothingIsForwardedOutOfAnIgnoredChat(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	f.takes(b, 70)
+	forward := func(from string) string {
+		return saying(teamChat, fmt.Sprintf(`{"type":"text","text":"as it was","forwarded":true,"re_message_id":%q}`, external(from, 33)))
+	}
+	own := session.ownChat()
+	f.calls = nil
+	b.rule(session, `{"revision":"r1","mode":"none","watch":["-4001"],"ignore":["5001","5491155550100"]}`)
+	for _, from := range []string{beaChat, own} {
+		refused := b.dispatch(session, "k-"+from, forward(from))
+		if refused.code != 409 || refused.Code != "outside_filter" || refused.Sent == nil || *refused.Sent || len(f.calls) != 0 {
+			t.Errorf("a forward out of %s, which is ignored, answered %d %s, by %d calls", from, refused.code, refused.raw, len(f.calls))
+		}
+	}
+	b.rule(session, `{"revision":"r2","mode":"none","watch":["-4001"]}`)
+	for _, from := range []string{beaChat, own} {
+		if sent := b.dispatch(session, "k-"+from, forward(from)); sent.code != 200 || !slices.Equal(sent.LeftOut, []string{"text"}) {
+			t.Errorf("a forward out of %s, which is only not watched, answered %d %s", from, sent.code, sent.raw)
+		}
+	}
+	if n := f.count("messages.forwardMessages"); n != 2 {
+		t.Errorf("Telegram forwarded %d messages", n)
 	}
 }
 
