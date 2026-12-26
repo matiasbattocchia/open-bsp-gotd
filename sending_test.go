@@ -449,11 +449,37 @@ func TestAMessageIsEditedRevokedAndForwarded(t *testing.T) {
 	if copied := b.dispatch(session, "", saying(teamChat, `{"type":"text","text":"as it is","forwarded":true}`)); copied.code != 200 || f.count("messages.sendMessage") != 1 || !slices.Equal(copied.LeftOut, []string{"forwarded"}) {
 		t.Errorf("a forward of no message answered %d %s", copied.code, copied.raw)
 	}
-	// what it carries is what goes, as on WhatsApp, and it answers nothing: with no mark
-	// of a forward, which the answer says
-	copied := b.dispatch(session, "", saying(teamChat, `{"type":"text","text":"in other words","forwarded":true,"re_message_id":"tgd.5491155550100.5001.33"}`))
-	if req := last[*tg.MessagesSendMessageRequest](f); copied.code != 200 || req.Message != "in other words" || req.ReplyTo != nil || f.count("messages.forwardMessages") != 1 || !slices.Equal(copied.LeftOut, []string{"forwarded"}) {
-		t.Errorf("a forward that brings its words answered %d %s, and went out as %+v", copied.code, copied.raw, req)
+}
+
+// A forward that names a message is that message, whatever the body carries for a
+// platform that marks what it is given, and the answer names what was put aside; one that
+// names no message of this account's goes out as what it carries. Catches a body that
+// forwards on one platform and is a bare copy on the other.
+func TestOneBodyForwardsOnBothPlatforms(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	f.takes(b, 70)
+	const named = `"forwarded":true,"re_message_id":"tgd.5491155550100.5001.33"}`
+	for content, aside := range map[string][]string{
+		`{"type":"text","text":"as it was",` + named:                                                                {"text"},
+		`{"type":"file","kind":"image","text":"a caption","file":{"mime_type":"image/png","name":"a.png"},` + named: {"text", "file"},
+		`{"type":"data","kind":"location","data":{"latitude":1,"longitude":2},` + named:                             {"data"},
+	} {
+		f.calls = nil
+		sent := b.dispatch(session, "", saying(teamChat, content))
+		if sent.code != 200 || f.count("messages.forwardMessages") != 1 || len(f.calls) != 1 || !slices.Equal(sent.LeftOut, aside) {
+			t.Errorf("%s answered %d %s, by %d calls", content, sent.code, sent.raw, len(f.calls))
+			continue
+		}
+		if req := last[*tg.MessagesForwardMessagesRequest](f); !slices.Equal(req.ID, []int{33}) || req.FromPeer.(*tg.InputPeerUser).UserID != bea.ID {
+			t.Errorf("%s went out as %+v", content, req)
+		}
+	}
+	f.calls = nil
+	copied := b.dispatch(session, "", saying(teamChat, `{"type":"text","text":"as it was","forwarded":true,"re_message_id":"wmw.5491155550100.1.A"}`))
+	if req := last[*tg.MessagesSendMessageRequest](f); copied.code != 200 || req.Message != "as it was" || req.ReplyTo != nil || len(f.calls) != 1 || !slices.Equal(copied.LeftOut, []string{"re_message_id", "forwarded"}) {
+		t.Errorf("a forward of another platform's message answered %d %s, and went out as %+v", copied.code, copied.raw, req)
 	}
 }
 

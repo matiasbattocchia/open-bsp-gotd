@@ -308,6 +308,44 @@ func (b *bridge) writes(method, path, body string) (int, string) {
 	return resp.StatusCode, strings.TrimSpace(string(data))
 }
 
+// Whoever is not seated, or not taken out, is named as the consumer wrote them, whatever
+// says so: Telegram by an id, a refusal, a flood halfway or who is in the chat. Catches a
+// consumer that asks for @bea and is told of 5001.
+func TestWhoeverIsNotSeatedIsNamedAsAskedFor(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	f.goesBy()
+	without := &tg.MessagesInvitedUsers{
+		Updates: &tg.Updates{Chats: []tg.ChatClass{team}}, MissingInvitees: []tg.MissingInvitee{{UserID: bea.ID}},
+	}
+	when(f, func(*tg.MessagesCreateChatRequest) (bin.Encoder, error) { return without, nil })
+	when(f, func(*tg.ChannelsInviteToChannelRequest) (bin.Encoder, error) { return without, nil })
+	when(f, func(*tg.MessagesAddChatUserRequest) (bin.Encoder, error) {
+		return nil, tgerr.New(403, "USER_PRIVACY_RESTRICTED")
+	})
+	when(f, func(*tg.ChannelsGetParticipantRequest) (bin.Encoder, error) {
+		return nil, tgerr.New(400, "USER_NOT_PARTICIPANT")
+	})
+	named := func(how, method, path, body string) {
+		t.Helper()
+		if code, answer := b.writes(method, path, body); !strings.Contains(answer, `"`+how+`":[{"address":"@bea","message":`) || strings.Contains(answer, `"5001"`) {
+			t.Errorf("%s %s answered %d %s", method, path, code, answer)
+		}
+	}
+	const members = `{"name":"Plans","members":["@bea"]}`
+	named("not_added", "POST", "/chats", members)
+	named("not_added", "POST", "/chats/"+teamChat+"/members", members)
+	named("not_added", "POST", "/chats/"+forumChat+"/members", members)
+	named("not_removed", "DELETE", "/chats/"+forumChat+"/members", members)
+	when(f, func(*tg.ChannelsInviteToChannelRequest) (bin.Encoder, error) {
+		return nil, tgerr.New(400, "USER_KICKED")
+	})
+	named("not_added", "POST", "/chats/"+forumChat+"/members", members)
+	when(f, func(*tg.MessagesAddChatUserRequest) (bin.Encoder, error) { return nil, tgerr.New(420, "FLOOD_WAIT_60") })
+	named("not_added", "POST", "/chats/"+teamChat+"/members", members)
+}
+
 // A group is made with whoever Telegram seats, naming whom it did not; a chat is
 // joined by link or handle, whether or not the account was in it, and one that asks
 // its admins first says so. Catches a group made without the person it was made for

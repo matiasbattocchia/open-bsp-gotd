@@ -388,9 +388,10 @@ func (o *sending) without(field string) {
 	}
 }
 
-// send sends it, by what its content is. A forward goes out as what it carries, as on
-// WhatsApp, with no mark, which its answer says: Telegram marks only what it forwards
-// itself. That is what one asks for that names a message and carries nothing.
+// send sends it, by what its content is. A forward that names a message is that message,
+// forwarded by Telegram, which marks no other: what it carries beside is for a platform
+// that marks what it is given, as WhatsApp does, and its answer says it was put aside. One
+// that names none goes out as what it carries, with no mark, which the answer says.
 func (o *sending) send(ctx context.Context) (done sent, err error) {
 	if o.api, err = o.session.api(); err != nil {
 		return done, err
@@ -400,11 +401,15 @@ func (o *sending) send(ctx context.Context) (done sent, err error) {
 	}
 	content := o.content
 	acts := content.Type == "data" && (content.Kind == "reaction" || content.Kind == "edit" || content.Kind == "revoke")
-	empty := strings.TrimSpace(content.Text) == "" && content.File == nil && len(content.Data) == 0
-	if content.Forwarded && content.ReMessageID != "" && empty && !acts {
-		return o.forward(ctx)
-	}
 	if content.Forwarded && !acts {
+		brings := content.brings()
+		if content.ReMessageID != "" {
+			if _, err := o.session.parseMessageID(content.ReMessageID); err == nil || len(brings) == 0 {
+				o.leftOut = brings
+				return o.forward(ctx)
+			}
+			o.without("re_message_id")
+		}
 		o.without("forwarded")
 	}
 	switch content.Type {
@@ -579,6 +584,20 @@ func (o *sending) media(ctx context.Context, media tg.InputMediaClass) (sent, er
 		req.RandomID = randomID
 		return o.api.MessagesSendMedia(ctx, req)
 	})
+}
+
+// brings names what a content carries of its own.
+func (c MessageContent) brings() (fields []string) {
+	if strings.TrimSpace(c.Text) != "" {
+		fields = append(fields, "text")
+	}
+	if c.File != nil {
+		fields = append(fields, "file")
+	}
+	if len(c.Data) > 0 {
+		fields = append(fields, "data")
+	}
+	return fields
 }
 
 // forward has Telegram forward the message re_message_id names, from whatever chat it

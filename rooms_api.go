@@ -292,11 +292,14 @@ func readRoomRequest(w http.ResponseWriter, r *http.Request) (roomRequest, bool)
 	return req, true
 }
 
-// seat is a person a write names, by their address and as a call names them.
+// seat is a person a write names: as the consumer wrote them, by their address, and as a
+// call names them.
 type seat struct {
-	address string
-	input   tg.InputUserClass
+	written, address string
+	input            tg.InputUserClass
 }
+
+func (s seat) refused(why string) seatRefusal { return seatRefusal{Address: s.written, Message: why} }
 
 // seatsOf reads the people a write names, and whom of them the account cannot address,
 // which costs them their seat and nobody else's. It writes the refusal of a write that
@@ -313,7 +316,7 @@ func (s *Server) seatsOf(w http.ResponseWriter, r *http.Request, session *Sessio
 				input, err = session.peers.person(r.Context(), address)
 			}
 			if err == nil {
-				seats = append(seats, seat{address: address, input: input})
+				seats = append(seats, seat{written: raw, address: address, input: input})
 				continue
 			}
 		}
@@ -346,7 +349,7 @@ func notDone(w http.ResponseWriter, how, what string, refused []seatRefusal, of 
 // first.
 func cutShort(w http.ResponseWriter, chat string, err error, how string, refused []seatRefusal, left []seat) {
 	for _, one := range left {
-		refused = append(refused, seatRefusal{Address: one.address, Message: err.Error()})
+		refused = append(refused, one.refused(err.Error()))
 	}
 	refuseIn(w, chat, err, map[string]any{how: refused})
 }
@@ -485,13 +488,19 @@ func (s *Server) handleChatCreate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, struct {
 		chatAnswer
 		NotAdded []seatRefusal `json:"not_added"`
-	}{answerChat(chat, class), append(append([]seatRefusal{}, refused...), missing(made)...)})
+	}{answerChat(chat, class), append(append([]seatRefusal{}, refused...), missing(made, seats)...)})
 }
 
-func missing(invited *tg.MessagesInvitedUsers) []seatRefusal {
+// missing are those of the seats Telegram says it did not fill, which it names by their
+// ids.
+func missing(invited *tg.MessagesInvitedUsers, seats []seat) []seatRefusal {
 	refused := make([]seatRefusal, len(invited.MissingInvitees))
 	for i, one := range invited.MissingInvitees {
-		refused[i] = seatRefusal{Address: userAddress(one.UserID), Message: whyMissing(one)}
+		who := seat{written: userAddress(one.UserID)}
+		if at := slices.IndexFunc(seats, func(asked seat) bool { return asked.address == who.written }); at >= 0 {
+			who = seats[at]
+		}
+		refused[i] = who.refused(whyMissing(one))
 	}
 	return refused
 }
@@ -749,7 +758,7 @@ func (s *Server) handleChatAdd(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return nil, err
 			}
-			refused = append(refused, missing(invited)...)
+			refused = append(refused, missing(invited, seats)...)
 			return invited.Updates, nil
 		})
 		return err
@@ -766,7 +775,7 @@ func (s *Server) handleChatAdd(w http.ResponseWriter, r *http.Request) {
 			return
 		} else if err != nil {
 			for _, one := range seats {
-				refused = append(refused, seatRefusal{Address: one.address, Message: seatError(err)})
+				refused = append(refused, one.refused(seatError(err)))
 			}
 		}
 	} else {
@@ -778,7 +787,7 @@ func (s *Server) handleChatAdd(w http.ResponseWriter, r *http.Request) {
 				cutShort(w, chat, err, "not_added", refused, seats[i:])
 				return
 			} else if err != nil {
-				refused = append(refused, seatRefusal{Address: one.address, Message: seatError(err)})
+				refused = append(refused, one.refused(seatError(err)))
 			}
 		}
 	}
@@ -825,7 +834,7 @@ func (m *Manager) notIn(ctx context.Context, session *Session, chat string, kind
 		}
 		for _, one := range seats {
 			if !seated[one.address] {
-				missing = append(missing, seatRefusal{Address: one.address, Message: "not in the chat"})
+				missing = append(missing, one.refused("not in the chat"))
 			}
 		}
 		return missing, nil
@@ -862,7 +871,7 @@ func (m *Manager) notIn(ctx context.Context, session *Session, chat string, kind
 				continue
 			}
 		}
-		missing = append(missing, seatRefusal{Address: one.address, Message: "not in the chat"})
+		missing = append(missing, one.refused("not in the chat"))
 	}
 	return missing, nil
 }
@@ -913,7 +922,7 @@ func (s *Server) handleChatRemove(w http.ResponseWriter, r *http.Request) {
 			cutShort(w, chat, err, "not_removed", refused, seats[i:])
 			return
 		} else if err != nil {
-			refused = append(refused, seatRefusal{Address: one.address, Message: seatError(err)})
+			refused = append(refused, one.refused(seatError(err)))
 		}
 	}
 	if len(refused) > 0 {

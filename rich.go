@@ -561,11 +561,11 @@ func (d *richText) rich(class tg.RichTextClass) {
 	case *tg.TextMath:
 		d.marked(TextEntity{Type: "code"}, func() { d.put(text.Source) })
 	case *tg.TextSubscript:
-		d.rich(text.Text)
+		under(TextEntity{Type: "subscript"}, text.Text)
 	case *tg.TextSuperscript:
-		d.rich(text.Text)
+		under(TextEntity{Type: "superscript"}, text.Text)
 	case *tg.TextMarked:
-		d.rich(text.Text)
+		under(TextEntity{Type: "marked"}, text.Text)
 	case *tg.TextAnchor:
 		d.rich(text.Text)
 	case *tg.TextDiff:

@@ -116,6 +116,25 @@ func TestADocumentIsWhole(t *testing.T) {
 	})
 }
 
+// A mark that only a document's text can have is an entity by its own name. Catches a 10²
+// that reads 102.
+func TestAMarkOnlyDocumentsHaveIsNamed(t *testing.T) {
+	b := newBridge(t)
+	session, _ := b.talking("acme")
+	b.met(session)
+	plain := func(text string) tg.RichTextClass { return &tg.TextPlain{Text: text} }
+	msg := b.wrote(5, inTeam(), bot.ID, "")
+	msg.SetRichMessage(tg.RichMessage{Blocks: []tg.PageBlockClass{&tg.PageBlockParagraph{Text: &tg.TextConcat{Texts: []tg.RichTextClass{
+		plain("10"), &tg.TextSuperscript{Text: plain("2")}, plain(" H"), &tg.TextSubscript{Text: plain("2")}, plain("O "), &tg.TextMarked{Text: plain("now")},
+	}}}}})
+	b.hears(session, message(msg))
+	said := b.says(session).Messages
+	if len(said) != 1 || said[0].Content.Text != "102 H2O now" || jsonOf(t, said[0].Content.Entities) !=
+		`[{"type":"superscript","offset":2,"length":1},{"type":"subscript","offset":5,"length":1},{"type":"marked","offset":8,"length":3}]` {
+		t.Errorf("it reads %s", jsonOf(t, said))
+	}
+}
+
 // A document Telegram sends in part is read whole before it is told, and one it does not
 // hand over says it is cut. Catches a report that ends in the middle with no sign of it.
 func TestADocumentSentInPartIsReadWhole(t *testing.T) {
