@@ -519,12 +519,14 @@ func (s *Store) createTables(ctx context.Context) error {
 			primary key (session, chat)
 		)`,
 		// What came of a chat that cannot be judged yet, as Telegram sent it (held.go):
-		// each row a run of its updates, with whom they name.
+		// each row a run of its updates, with whom they name. It is what people wrote, in
+		// the clear, and goes past the session's window as the stream's items do.
 		`create table if not exists bridge_held (
 			id      ` + identity + `,
 			session text not null,
 			chat    text not null,
-			updates ` + bytes + ` not null
+			updates ` + bytes + ` not null,
+			held_at bigint not null
 		)`,
 		`create index if not exists bridge_held_session on bridge_held (session, chat, id)`,
 		// Whom and what each session has met (peers.go): what a call must know to

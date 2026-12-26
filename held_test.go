@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -164,6 +165,100 @@ func TestAGroupThatWaitsHoldsUpNothingHoweverItIsNamed(t *testing.T) {
 	said := b.says(session)
 	if len(said.Rooms) != 5 || len(said.Messages) != 1 {
 		t.Errorf("once it is judged, it says %s", jsonOf(t, said))
+	}
+}
+
+// What waits for its chat to be judged waits for the session's window and no longer, with a
+// line or without: past it, it is dropped and a gap says how much, since when and of whom;
+// and what comes after waits, and is said, as ever. Catches words of a group nobody judges
+// kept in the store for good, and lost in silence.
+func TestWhatWaitsPastTheWindowIsAGap(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.limits.now = b.now
+	f.unsizes()
+	b.rule(session, `{"revision":"r1","mode":"all","watch_only":{"min_members":500}}`)
+	says := func(id int, words string) tg.UpdateClass { return message(b.wrote(id, inTeam(), bea.ID, words)) }
+	expects := func(when string, left int) []SessionEvent {
+		t.Helper()
+		if err := b.expireHeld(b.ctx, session); err != nil {
+			t.Fatal(err)
+		}
+		var rows int
+		if err := b.store.DB.QueryRowContext(b.ctx, `select count(*) from bridge_held`).Scan(&rows); err != nil || rows != left {
+			t.Errorf("%s, %d rows are held, not %d (%v)", when, rows, left, err)
+		}
+		return b.words(session)
+	}
+
+	from := stamp(b.now())
+	b.hearsUnsized(session, says(1, "one"), says(2, "two"))
+	b.pass(time.Hour)
+	to := stamp(b.now())
+	b.hearsUnsized(session, &tg.UpdateDeleteMessages{Messages: []int{2}})
+	b.pass(time.Hour)
+	b.hearsUnsized(session, says(3, "three"))
+	b.restart() // and it has no line
+	session = b.Get(testKey)
+	b.drain(session) // of what the stop said of its line
+	if words := expects("inside the window", 3); len(words) != 0 {
+		t.Errorf("inside the window it says %+v", words)
+	}
+	b.pass(11*time.Hour + time.Minute)
+	words := expects("past the window of the first", 1)
+	want := map[string]any{"cause": "window", "from": from, "to": to, "count": float64(3), "chats": []any{teamChat}}
+	if len(words) != 1 || words[0].Event != "gap" || !reflect.DeepEqual(words[0].Extra, want) {
+		t.Errorf("past the window it says %+v, want a gap of %v", words, want)
+	}
+	b.pass(time.Hour)
+	if _, err := b.store.DB.Exec(`update bridge_sessions set stopped = true`); err != nil { // so that it dials nobody
+		t.Fatal(err)
+	}
+	if err := b.Start(b.ctx); err != nil {
+		t.Fatal(err)
+	}
+	session = b.Get(testKey)
+	eventually(t, "the bridge looks for it by itself", func() bool { return len(b.words(session)) == 2 })
+	if words := expects("past the window of the last", 0); len(words) != 2 || words[1].Extra["count"] != float64(1) {
+		t.Errorf("past the window of the last it says %+v", words)
+	}
+	b.drain(session)
+
+	session.stopped.Store(false) // and its line comes up
+	f = b.answering(session)
+	f.unsizes()
+	b.limits.now = b.now
+	b.hearsUnsized(session, says(4, "four"))
+	if len(session.unjudged) != 1 {
+		t.Error("nobody is told that something waits again")
+	}
+	f.sizes()
+	if err := b.takeAllHeld(b.ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	if got := textsOf(b.says(session).Messages); got != "four" {
+		t.Errorf("once the group is judged it says %q", got)
+	}
+
+	// judged at last, by a session whose line was down for longer than its window
+	b.rule(session, `{"revision":"r2","mode":"all","watch_only":{"min_members":500}}`)
+	other := *team
+	other.ID, other.ParticipantsCount = 4002, 0
+	f.unsizes()
+	another := func(id int, words string) {
+		b.names(session, []tg.UserClass{bea}, []tg.ChatClass{&other}, message(b.wrote(id, &tg.PeerChat{ChatID: other.ID}, bea.ID, words)))
+	}
+	another(5, "five")
+	b.pass(12*time.Hour + time.Minute)
+	f.sizes()
+	if err := b.takeAllHeld(b.ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	if words, said := b.words(session), b.says(session).Messages; len(words) != 1 || len(said) != 0 {
+		t.Errorf("judged past the window, it says %q and %+v", textsOf(said), words)
+	}
+	if another(6, "six"); textsOf(b.says(session).Messages) != "six" {
+		t.Error("what comes after waits behind what was dropped")
 	}
 }
 

@@ -17,7 +17,8 @@ import (
 // can be judged, and everything of the others can. So what comes of it is held as
 // Telegram sent it, in the store, since Telegram tells it once; and is taken in when the
 // chat can be judged, in the order it came, as if it came then. What comes of a chat that
-// has something held is held behind it.
+// has something held is held behind it. It is held for the session's window at most, as an
+// item nobody reads is.
 
 // HELD_RETRY_MAX is the longest wait before Telegram is asked again of a chat that has
 // something held, unless Telegram says a longer one.
@@ -204,7 +205,8 @@ func (r *run) writeHeld(ctx context.Context, tx *sql.Tx) error {
 			return fmt.Errorf("hold what came of %s: %w", chat, err)
 		}
 		if _, err := tx.ExecContext(ctx, `
-			insert into bridge_held (session, chat, updates) values ($1, $2, $3)`, r.session.key().String(), chat, raw.Buf); err != nil {
+			insert into bridge_held (session, chat, updates, held_at) values ($1, $2, $3, $4)`,
+			r.session.key().String(), chat, raw.Buf, r.m.now().UnixMilli()); err != nil {
 			return fmt.Errorf("hold what came of %s: %w", chat, err)
 		}
 	}
@@ -326,9 +328,89 @@ func (m *Manager) takeHeldIn(ctx context.Context, session *Session) {
 	}
 }
 
-// takeAllHeld takes in what is held of every chat that can be judged: an error is that
-// some cannot yet.
+// sweepHeld lets go of what was held past its session's window, at once and every
+// STREAM_SWEEP, until ctx ends: of every session, whether or not it has a line, since one
+// that has none takes nothing in. A session that is long busy holds up no other.
+func (m *Manager) sweepHeld(ctx context.Context) {
+	for {
+		for _, session := range m.Sessions("") {
+			if !session.sweeping.CompareAndSwap(false, true) {
+				continue
+			}
+			go func() {
+				defer session.sweeping.Store(false)
+				if err := m.expireHeld(ctx, session); err != nil && ctx.Err() == nil {
+					m.log.Error("dropping what was held past the window", "session", session.key(), "error", err)
+				}
+			}()
+		}
+		if sleep(ctx, STREAM_SWEEP) != nil {
+			return
+		}
+	}
+}
+
+// expireHeld drops what a session holds since before its window, and says so in the same
+// write, with a gap that names the chats.
+func (m *Manager) expireHeld(ctx context.Context, session *Session) error {
+	session.taking.Lock()
+	defer session.taking.Unlock()
+	key := session.key().String()
+	terms, err := m.stream.terms(ctx, key)
+	if err != nil {
+		return err
+	}
+	cutoff := m.now().Add(-terms.window).UnixMilli()
+	lost, err := m.store.heldBefore(ctx, key, cutoff)
+	if err != nil || lost.count == 0 {
+		return err
+	}
+	if err := m.outbox.Say(ctx, session, session.word("gap", lost.extra(gapWindow)), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `delete from bridge_held where session = $1 and held_at < $2`, key, cutoff)
+		return err
+	}); err != nil {
+		return err
+	}
+	session.held = nil // read again as the store has it now
+	m.log.Error("updates waited past the window for their chat to be judged: dropped, and said with a gap",
+		"session", session.key(), "updates", lost.count, "since", stamp(lost.from))
+	return nil
+}
+
+// heldBefore is what is lost with the rows a session holds since before cutoff.
+func (s *Store) heldBefore(ctx context.Context, session string, cutoff int64) (lost loss, err error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		select chat, updates, held_at from bridge_held where session = $1 and held_at < $2 order by id`, session, cutoff)
+	if err != nil {
+		return lost, fmt.Errorf("read what is held past the window: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			chat   string
+			raw    []byte
+			heldAt int64
+		)
+		if err := rows.Scan(&chat, &raw, &heldAt); err != nil {
+			return lost, err
+		}
+		updates := 1
+		if batch, err := readUpdates(raw); err == nil {
+			updates = len(batch.Updates)
+		}
+		lost.count += updates
+		lost.span(time.UnixMilli(heldAt), time.UnixMilli(heldAt))
+		lost.chat(chat)
+	}
+	return lost, rows.Err()
+}
+
+// takeAllHeld takes in what is held of every chat that can be judged, but for what is past
+// the window: an error is that some cannot yet.
 func (m *Manager) takeAllHeld(ctx context.Context, session *Session) error {
+	if err := m.expireHeld(ctx, session); err != nil {
+		return err
+	}
 	chats, err := m.store.heldChats(ctx, session.key().String())
 	if err != nil {
 		return err

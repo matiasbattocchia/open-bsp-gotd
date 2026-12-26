@@ -409,7 +409,11 @@ not: it is `locked` until they do.
 
 A session's `window_hours` is how long an item stays owed: unread in a pull
 session's stream, or undelivered in a push session's outbox. Past it, the item
-is dropped and a `gap` word says so ([Gaps](#gaps)).
+is dropped and a `gap` word says so ([Gaps](#gaps)). It is also how long what a chat
+says waits for the chat to be judged, where it has to wait
+([How a rule judges](#how-a-rule-judges)): past it, that is dropped with a `gap` too,
+whether or not the session is connected. Judged in time, it becomes an item, with a
+window of its own.
 
 The default is the bridge's (`default_hours`, 12 unless its operator sets
 another). A session may ask up to `max_hours` (168, a week, unless its operator
@@ -745,13 +749,13 @@ loss is found:
 
 | `cause` | Platform | What was lost |
 |---|---|---|
-| `window` | both | Items unread (or undelivered) past the session's window |
+| `window` | both | Items unread (or undelivered) past the session's window, or what waited as long for its chat to be judged ([How a rule judges](#how-a-rule-judges)) |
 | `refused` | both | An item a push session's receiver refused for what it says ([Push](#push)); `status` is its answer |
 | `intake` | both | Traffic the bridge received and could not write, after its retries |
 | `too_long` | Telegram | The server's catch-up after an outage was cut short |
 
-- `from` and `to` bound the loss: when the lost items were queued (`window`,
-  `refused`), or when the lost traffic happened (`intake`). `count` is how many
+- `from` and `to` bound the loss: when the lost items were queued, or began to wait
+  (`window`, `refused`), or when the lost traffic happened (`intake`). `count` is how many
   items (`window`, `refused`) or lines (`intake`) were lost, absent when the bridge cannot tell.
   `chats` names the chats it was in, when the bridge knows; absent means any
   chat. At most 100 chats, with `chats_truncated: true` past that.
@@ -815,7 +819,8 @@ In order, the first that applies decides:
    the platform refuses that read; while it asks to wait, or is out of reach,
    the group's items wait too, in their order, and the other chats' go on. A message
    edited or deleted while it waits arrives first, and its edit or its revoke after
-   it. Membership
+   it. Items wait for the session's window at most, and what is dropped then is
+   named by a `gap` of cause `window`. Membership
    lines (`joined`, `left`) skip this step: they are judged by mode and lists alone.
 
 The account's own chat (Telegram's Saved Messages, WhatsApp's chat with itself)
@@ -1307,7 +1312,7 @@ silence.
 | What holds it until it is written | whatsmeow's decrypted-event buffer: the plaintext waits in the store, for seconds, until the bridge's handler reports it written. A failed write leaves it there, and the platform's redelivery replays it: the session reconnects once the store takes writes again, so it comes then. | The update state (pts, qts, seq, a channel's pts), stored only after the handler. The handler retries its write until it lands, and never fails. |
 | Acknowledged on receipt | Receipts, a group's notifications, calls, app state, the blocklist: retried, then an `intake` gap | Nothing |
 | Held in memory only | Nothing: a reconnect's offline queue is held in the store | Nothing |
-| Plaintext at rest | Seconds, in the buffer, on the bridge's disk | None outside the stream, but for what waits until its chat can be judged ([How a rule judges](#how-a-rule-judges)) |
+| Plaintext at rest | Seconds, in the buffer, on the bridge's disk | None outside the stream, but for what waits until its chat can be judged ([How a rule judges](#how-a-rule-judges)), for the session's window at most |
 
 One event that can never be written (its conversion fails every time) is
 dropped after five tries, with an `intake` gap naming its chat, so it never
@@ -1535,7 +1540,7 @@ declares 2.1:
 | `+<E.164>` for a person, in a dispatch and among a group's members ([Principles](#principles)) | At 2.0 in paths alone; `422` elsewhere |
 | `address` as it was asked for, in `not_added` and `not_removed` ([Seats](#seats)) | At 2.0 the number as WhatsApp files it |
 | `422 invalid` for a rule that names what nothing can match ([The rule](#the-rule)) | What is neither a number nor a JID |
-| A group whose size cannot be read yet waits, where the rule asks for it ([How a rule judges](#how-a-rule-judges)) | At 2.0 it passes, whatever its size |
+| A group whose size cannot be read yet waits, where the rule asks for it, for the session's window at most ([How a rule judges](#how-a-rule-judges)) | At 2.0 it passes, whatever its size |
 | A send into a chat written another way than the platform files it, on `ignore` there, is refused ([Watch it first](#watch-it-first)) | At 2.0 the first spelling admitted is enough |
 | `max_bytes` on a media `GET` ([Media](#media)) | At 2.0 on a bridge that downloads on demand |
 | `webhook_url` is `http` or `https` ([Pairing](#pairing)) | At 2.0 any absolute URL is taken, and nothing is ever delivered to another |

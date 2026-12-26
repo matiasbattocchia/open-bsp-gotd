@@ -65,8 +65,10 @@ type Session struct {
 	taking sync.Mutex
 	// The chats with something held until they can be judged, and what, nil until it is
 	// read; signalled when there is one more or the rule changes (held.go). held is taking's.
+	// sweeping is set while what was held too long is let go.
 	held     map[string]waiting
 	unjudged chan struct{}
+	sweeping atomic.Bool
 	// The groups whose name was said since the bridge started (messages.go).
 	namedMu sync.Mutex
 	named   map[string]bool
@@ -259,6 +261,7 @@ func (m *Manager) Start(ctx context.Context) error {
 	}
 	go m.writeChatsBehind(ctx)
 	go m.sweepIndex(ctx)
+	go m.sweepHeld(ctx)
 	return nil
 }
 
