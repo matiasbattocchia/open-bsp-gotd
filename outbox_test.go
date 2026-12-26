@@ -515,6 +515,30 @@ func TestSlowFailuresLeaveTheRestTheirTurn(t *testing.T) {
 	})
 }
 
+// A receiver that takes nothing is asked for one row at a time, however many it is owed,
+// and is posted all of them once it is back. Catches an outage met with every row owed,
+// each on a backoff of its own.
+func TestAReceiverThatIsAwayIsAskedOnceAtATime(t *testing.T) {
+	b := newBridge(t)
+	r := newReceiver(t, down)
+	session, _ := b.pushing(r)
+	last := DELIVERY_BACKOFF[len(DELIVERY_BACKOFF)-1]
+	begun := time.Now()
+	for i := range 60 {
+		b.deliver(session, messageBatch(beaChat, fmt.Sprint(i)))
+	}
+	eventually(t, "it is asked, and asked again", func() bool { _, asked := r.seen(); return len(asked) > RECEIVER_TRIES+20 })
+	_, asked := r.seen()
+	if most := RECEIVER_TRIES + len(DELIVERY_BACKOFF) + int(time.Since(begun)/last); len(asked) > most {
+		t.Errorf("it is asked %d times in %s, not %d at most", len(asked), time.Since(begun), most)
+	}
+	r.answers(takesAll)
+	b.owesNothing()
+	if took, _ := r.seen(); len(took) != 60 {
+		t.Errorf("it took %d", len(took))
+	}
+}
+
 // A receiver hears of an account before anything of it. Catches a new account's first
 // messages refused by a receiver that does not know it yet.
 func TestAPairingsConnectedComesFirst(t *testing.T) {
@@ -690,6 +714,29 @@ func TestAMessageGoesWithoutAFileItCannotHave(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Each file of a document has the tries of its own. Catches a file given up for the
+// failures of the one before it.
+func TestEachFileOfADocumentHasItsTries(t *testing.T) {
+	b := newBridge(t)
+	r := newReceiver(t, takesAll)
+	session, _ := b.pushing(r)
+	tries := 0
+	b.outbox.open = func(_ context.Context, _ string, medium StreamMedium, _ int64) (io.Reader, error) {
+		if medium.Name == "slow.jpg" {
+			if tries++; tries > len(FILE_RETRY) {
+				return strings.NewReader("slow"), nil
+			}
+		}
+		return nil, tgerr.New(500, "INTERNAL")
+	}
+	b.deliver(session, messageBatch(beaChat, "a"),
+		StreamMedium{ID: "0000000000000001", MimeType: "image/jpeg", Name: "bad.jpg", Size: 4},
+		StreamMedium{ID: "0000000000000002", MimeType: "image/jpeg", Name: "slow.jpg", Size: 4})
+	b.owesNothing()
+	took, _ := r.seen()
+	expectPosts(t, "the receiver took", took, "media:slow", "a")
 }
 
 // A file out of reach is waited for as long as its message is owed, the other messages

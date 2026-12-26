@@ -272,7 +272,7 @@ func TestAFileIsKeptAPartAtATime(t *testing.T) {
 		return hands(req, key)
 	}
 	b.hears(session, message(b.withFile(5, inTeam(), len(data), "new")))
-	eventually(t, "it is read, and read again until the flood", func() bool { return len(f.offsets()) == 6 })
+	eventually(t, "it is read, and read again until the flood", func() bool { return b.limits.flooded(session.Address, familyMedia) > 0 })
 	b.pass(2 * time.Minute)
 	eventually(t, "the rest is read", func() bool { return len(f.offsets()) == 7 })
 	r.answers(takesAll)

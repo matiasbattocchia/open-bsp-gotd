@@ -29,7 +29,8 @@ import (
 //
 // A lane posts its oldest row that is due, a row tried before taking turns with one that
 // never was (due). A batch that failed waits out its own backoff while the rows behind it
-// go on, so one the receiver cannot take yet holds up nothing. Arrival order is not a
+// go on, so one the receiver cannot take yet holds up nothing; a receiver that takes none
+// is left alone as a whole (answers). Arrival order is not a
 // batch's to keep: each carries its own timestamps, and a receiver keeps a change that
 // comes before its message. It files by external_id, so a batch posted twice, after a
 // timeout the receiver went on to finish, is one batch.
@@ -53,7 +54,8 @@ type Outbox struct {
 
 	mu     sync.Mutex
 	lanes  map[string]chan struct{} // by session key: a lane's wake
-	busy   map[string]time.Time     // by receiver: until when it asked to be left alone
+	busy   map[string]time.Time     // by receiver: until when it is left alone
+	missed map[string]int           // by receiver: how many posts in a row said it takes nothing
 	closed bool
 
 	// Closed by Close: every lane returns once nothing is due. life ends a post under
@@ -88,6 +90,9 @@ var (
 	// behind it. One nobody could read, the receiver away or broken, holds it as long as
 	// it waits: what is behind would fare no better.
 	WORD_PATIENCE = 5 * time.Minute
+	// RECEIVER_TRIES is how many posts in a row a receiver may fail to take before it is
+	// taken for away, whatever they said, and left alone on DELIVERY_BACKOFF (answers).
+	RECEIVER_TRIES = 5
 	// LAST_POSTS is how long a bridge that stops goes on posting what is due, the word
 	// that says so among it.
 	LAST_POSTS = 5 * time.Second
@@ -97,7 +102,8 @@ func NewOutbox(stream *Stream, openbsp *OpenBSP, log *slog.Logger) *Outbox {
 	life, cut := context.WithCancel(context.Background())
 	return &Outbox{
 		stream: stream, openbsp: openbsp, db: stream.db, log: log, now: stream.now,
-		lanes: make(map[string]chan struct{}), busy: make(map[string]time.Time), closing: make(chan struct{}), life: life, cut: cut,
+		lanes: make(map[string]chan struct{}), busy: make(map[string]time.Time), missed: make(map[string]int),
+		closing: make(chan struct{}), life: life, cut: cut,
 	}
 }
 
@@ -272,8 +278,10 @@ func (r *outboxRow) path() string {
 type retry struct {
 	failed int
 	next   time.Time
-	// How many times Telegram failed to hand over its file.
+	// How many times Telegram failed to hand over a file of its own, and which: a row may
+	// have several, handed over in turn.
 	faults int
+	file   string
 	// Since when, for a word, its receiver has refused it, and every other it was sent.
 	refusedSince time.Time
 }
@@ -307,16 +315,37 @@ func (l *lane) heard(row *outboxRow, r *retry, cause error) {
 	}
 }
 
-// leave notes that the receiver asked to be left alone, by every lane that posts to it.
-func (o *Outbox) leave(receiver string, wait time.Duration) {
+// answers notes what came of a post to a receiver: how long it asks to be left alone, or
+// that it is away. Each row waits out its own backoff, so a receiver that is down would be
+// asked once for each of the thousands it is owed; past RECEIVER_TRIES in a row that it
+// took none of, it is posted one at a time, however many it is owed and by whichever lane,
+// until it takes one. A few rows it fails at alone never leave the rest waiting.
+func (o *Outbox) answers(receiver string, cause error) {
+	var (
+		lost   *mediumError
+		answer *ResponseError
+		wait   time.Duration
+	)
+	if errors.As(cause, &answer) {
+		wait = answer.RetryAfter
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if until := time.Now().Add(wait); until.After(o.busy[receiver]) {
+	switch verdict := deliveryVerdict(cause); {
+	case errors.As(cause, &lost) && lost.unread: // Telegram's fault, and the receiver was asked nothing
+	case verdict != unreachable:
+		delete(o.missed, receiver)
+	default:
+		if o.missed[receiver]++; o.missed[receiver] >= RECEIVER_TRIES {
+			wait = max(wait, deliveryWait(o.missed[receiver]-RECEIVER_TRIES))
+		}
+	}
+	if until := time.Now().Add(wait); wait > 0 && until.After(o.busy[receiver]) {
 		o.busy[receiver] = until
 	}
 }
 
-// left answers the receivers that asked to be left alone, and until when.
+// left answers the receivers to leave alone, and until when.
 func (o *Outbox) left(now time.Time) map[string]time.Time {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -476,6 +505,9 @@ func (o *Outbox) drain(session string, woken <-chan struct{}) {
 		}
 		log := o.log.With("session", session, "kind", row.kind, "row", row.id)
 		err = o.post(session, row)
+		if o.life.Err() == nil {
+			o.answers(o.openbsp.at(row.webhookURL).Base(), err)
+		}
 		l.heard(row, r, err)
 		if err == nil {
 			if err = o.remove(row.id); err == nil {
@@ -490,10 +522,6 @@ func (o *Outbox) drain(session string, woken <-chan struct{}) {
 			continue
 		} else if goneErr != nil {
 			err = errors.Join(err, goneErr)
-		}
-		var answer *ResponseError
-		if errors.As(err, &answer) && answer.RetryAfter > 0 {
-			o.leave(o.openbsp.at(row.webhookURL).Base(), answer.RetryAfter)
 		}
 		again := deliveryWait(r.failed)
 		if deliveryVerdict(err) == faulted {
@@ -514,6 +542,9 @@ func (o *Outbox) letGo(session string, row *outboxRow, r *retry, cause error) (b
 	medium := errors.As(cause, &lost)
 	why := deliveryVerdict(cause)
 	if why == faulted {
+		if medium && r.file != lost.medium.ID {
+			r.file, r.faults = lost.medium.ID, 0
+		}
 		if r.faults++; r.faults > len(FILE_RETRY) {
 			why = refused
 		}
