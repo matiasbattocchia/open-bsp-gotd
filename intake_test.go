@@ -762,7 +762,7 @@ func TestARunThatLandedIsNotSaidToBeLost(t *testing.T) {
 	said := message(b.withFile(5, inTeam(), 4, "new"))
 	users, chats := everybody()
 	r := b.newRun(session, users, chats)
-	if err := errors.Join(b.meetAll(b.ctx, session, users, chats), b.readHeld(b.ctx, session), b.takeIn(b.ctx, r, said)); err != nil {
+	if err := errors.Join(b.meetAll(b.ctx, session, users, chats), b.takeOrHold(b.ctx, r, said)); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.write(b.ctx, nil); err != nil {

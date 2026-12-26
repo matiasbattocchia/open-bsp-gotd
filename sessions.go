@@ -63,9 +63,9 @@ type Session struct {
 	// Held while something of the session is converted and written, so that no two
 	// runs move what is known of one chat at once.
 	taking sync.Mutex
-	// The chats with something held until they can be judged, nil until it is read, and
-	// signalled when there is one more or the rule changes (held.go). held is taking's.
-	held     map[string]bool
+	// The chats with something held until they can be judged, and what, nil until it is
+	// read; signalled when there is one more or the rule changes (held.go). held is taking's.
+	held     map[string]waiting
 	unjudged chan struct{}
 	// The groups whose name was said since the bridge started (messages.go).
 	namedMu sync.Mutex

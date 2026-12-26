@@ -74,8 +74,10 @@ type run struct {
 
 	// The updates whose chat cannot be judged yet, and the row the run's own were held in,
 	// 0 when they come from Telegram (held.go).
-	held   []heldUpdate
+	held   []chatUpdate
 	heldIn int64
+	// The chat of the update being taken, for one that says numbers and no chat (apart).
+	of string
 }
 
 // outItem is one line of a batch, or a word.
@@ -273,10 +275,11 @@ func (r *run) write(ctx context.Context, mark func(*WebhookBatch)) error {
 		r.session.people.meet(who, person)
 	}
 	for _, one := range r.held {
-		if !r.session.held[one.chat] {
-			r.session.held[one.chat] = true
+		if r.session.held[one.chat] == nil {
+			r.session.held[one.chat] = waiting{}
 			r.session.judges()
 		}
+		r.session.held[one.chat].add(one)
 	}
 	for _, do := range r.then {
 		do()
@@ -315,28 +318,24 @@ func (m *Manager) intake(ctx context.Context, session *Session, u tg.UpdatesClas
 	if err := m.meetAll(ctx, session, batch.Users, batch.Chats); err != nil {
 		return err
 	}
-	if err := m.readHeld(ctx, session); err != nil {
-		return err
-	}
 	for _, update := range batch.Updates {
-		if chat, _ := updateChat(update); chat != "" && r.holds(chat) {
-			r.hold(chat, update)
-			continue
-		}
-		if err := m.takeIn(ctx, r, update); err != nil {
+		if err := m.takeOrHold(ctx, r, update); err != nil {
 			return err
 		}
 	}
 	return m.landRun(ctx, r)
 }
 
-// takeIn converts one update into the run, trying again what fails: for as long
-// as the rule does not read or the store does not answer, INTAKE_TRIES times for
-// anything else. One whose own chat cannot be judged yet is held (held.go).
-func (m *Manager) takeIn(ctx context.Context, r *run, update tg.UpdateClass) error {
+// takeIn converts an update into the run, or what of one is of one chat, trying again
+// what fails: for as long as the rule does not read or the store does not answer,
+// INTAKE_TRIES times for anything else. One whose own chat cannot be judged yet is held
+// (held.go).
+func (m *Manager) takeIn(ctx context.Context, r *run, part chatUpdate) error {
+	chat, update := part.chat, part.update
 	wait := PERSIST_RETRY
 	for tries := 0; ; {
 		one := r.fork()
+		one.of = chat
 		err := one.safely(func() error { return one.take(ctx, update) })
 		if err == nil {
 			r.join(one)
@@ -346,9 +345,9 @@ func (m *Manager) takeIn(ctx context.Context, r *run, update tg.UpdateClass) err
 			return ctx.Err()
 		}
 		var of *unread
-		if chat, _ := updateChat(update); errors.As(err, &of) && of.chat == chat {
+		if errors.As(err, &of) && of.chat == chat {
 			m.log.Warn("an update waits until its chat can be judged", "session", r.session.key(), "update", update.TypeName(), "error", err)
-			r.hold(chat, update)
+			r.hold(part)
 			return nil
 		}
 		if errors.Is(err, errUnjudged) {
@@ -356,7 +355,7 @@ func (m *Manager) takeIn(ctx context.Context, r *run, update tg.UpdateClass) err
 		} else if down := m.takesWrites(ctx, r.session); down != nil {
 			m.log.Error("an update waits for the store", "session", r.session.key(), "update", update.TypeName(), "error", errors.Join(err, down))
 		} else if tries++; tries >= INTAKE_TRIES {
-			chat, at := updateChat(update)
+			_, at := updateChat(update)
 			if at.IsZero() {
 				at = m.now()
 			}

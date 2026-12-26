@@ -127,8 +127,11 @@ func scanIndexed(row *sql.Row) (*indexed, error) {
 
 // chatOf is the chat of a message Telegram names by its id alone: one numbered
 // with the account's own, in a direct chat or a basic group. "" when the bridge
-// remembers no such one.
+// remembers no such one, nor holds it.
 func (r *run) chatOf(ctx context.Context, id int) (string, error) {
+	if chat := r.heldOf(id); chat != "" {
+		return chat, nil
+	}
 	for up := r; up != nil; up = up.parent {
 		for at := range up.index {
 			if at.id == id && !strings.HasPrefix(at.chat, "-100") {

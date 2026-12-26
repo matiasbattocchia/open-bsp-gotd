@@ -28,7 +28,7 @@ func (r *run) take(ctx context.Context, class tg.UpdateClass) error {
 	case *tg.UpdateEditChannelMessage:
 		return r.edited(ctx, update, update.Message)
 	case *tg.UpdateDeleteMessages:
-		return r.deleted(ctx, "", update.Messages)
+		return r.deleted(ctx, r.of, update.Messages)
 	case *tg.UpdateDeleteChannelMessages:
 		return r.deleted(ctx, channelAddress(update.ChannelID), update.Messages)
 	case *tg.UpdateMessageReactions:
@@ -44,7 +44,7 @@ func (r *run) take(ctx context.Context, class tg.UpdateClass) error {
 	case *tg.UpdateReadChannelInbox:
 		return r.readUpTo(ctx, channelAddress(update.ChannelID), update.MaxID, true)
 	case *tg.UpdateReadMessagesContents:
-		return r.played(ctx, "", update.Messages, unix(update.Date))
+		return r.played(ctx, r.of, update.Messages, unix(update.Date))
 	case *tg.UpdateChannelReadMessagesContents:
 		return r.played(ctx, channelAddress(update.ChannelID), update.Messages, time.Time{})
 
@@ -140,8 +140,8 @@ func (r *run) take(ctx context.Context, class tg.UpdateClass) error {
 	return r.drop(class, "no content")
 }
 
-// updateChat is the chat an update that cannot be read was in, and when, for the
-// gap that says it was let go.
+// updateChat is the chat an update names, "" for one that names none, and when it was, for
+// the gap that says it was let go.
 func updateChat(class tg.UpdateClass) (chat string, at time.Time) {
 	message := func(class tg.MessageClass) (string, time.Time) {
 		switch msg := class.(type) {
@@ -161,6 +161,20 @@ func updateChat(class tg.UpdateClass) (chat string, at time.Time) {
 		return message(update.Message)
 	case *tg.UpdateEditChannelMessage:
 		return message(update.Message)
+	case *tg.UpdateNewEphemeralMessage:
+		return peerAddress(update.Message.PeerID), unix(update.Message.Date)
+	case *tg.UpdateMessagePoll:
+		return peerAddress(update.Peer), at
+	case *tg.UpdateDialogPinned:
+		return dialogPeer(update.Peer), at
+	case *tg.UpdateDialogUnreadMark:
+		return dialogPeer(update.Peer), at
+	case *tg.UpdatePeerBlocked:
+		return peerAddress(update.PeerID), at
+	case *tg.UpdateNotifySettings:
+		if one, ok := update.Peer.(*tg.NotifyPeer); ok {
+			return peerAddress(one.Peer), at
+		}
 	case interface{ GetPeer() tg.PeerClass }:
 		return peerAddress(update.GetPeer()), at
 	case interface{ GetChannelID() int64 }:
@@ -265,27 +279,18 @@ func editID(original string, at time.Time, content MessageContent) string {
 	return fmt.Sprintf("%s/edit/%d/%s", original, at.Unix(), hashOf(encoded(content.withoutURIs())))
 }
 
-// deleted is messages taken away. Telegram names one of a direct chat or a basic
-// group by its id alone, and chat is ""; the index says where it was.
+// deleted is messages taken away, chat "" when nobody can tell where from (apart).
 func (r *run) deleted(ctx context.Context, chat string, ids []int) error {
 	at := r.m.now()
 	for _, id := range ids {
-		in := chat
-		if in == "" {
-			found, err := r.chatOf(ctx, id)
-			if err != nil {
-				return err
-			}
-			in = found
-		}
-		line := WebhookRevoke{OriginalMessageID: r.session.messageID(in, id), Timestamp: stamp(at)}
-		if in != "" { // else a delete that names no chat, which always passes
-			if ok, err := r.admits(ctx, lineTraffic, in, at, 0); err != nil {
+		line := WebhookRevoke{OriginalMessageID: r.session.messageID(chat, id), Timestamp: stamp(at)}
+		if chat != "" { // else a delete that names no chat, which always passes
+			if ok, err := r.admits(ctx, lineTraffic, chat, at, 0); err != nil {
 				return err
 			} else if !ok {
 				continue
 			}
-			line.ConversationAddress = &in
+			line.ConversationAddress = &chat
 		}
 		line.ExternalID = line.OriginalMessageID + "/deleted"
 		r.revoke(line)
@@ -338,32 +343,25 @@ func (r *run) played(ctx context.Context, chat string, ids []int, at time.Time) 
 	if at.IsZero() {
 		at = r.m.now()
 	}
+	if chat == "" {
+		return nil // messages the bridge remembers nothing of (apart)
+	}
 	for _, id := range ids {
-		in := chat
-		if in == "" {
-			found, err := r.chatOf(ctx, id)
-			if err != nil {
-				return err
-			}
-			if in = found; in == "" {
-				continue
-			}
-		}
-		message, err := r.indexed(ctx, messageKey{in, id})
+		message, err := r.indexed(ctx, messageKey{chat, id})
 		if err != nil {
 			return err
 		}
 		if message == nil || !message.played {
 			continue
 		}
-		if ok, err := r.admits(ctx, lineTraffic, in, at, 0); err != nil {
+		if ok, err := r.admits(ctx, lineTraffic, chat, at, 0); err != nil {
 			return err
 		} else if !ok {
 			continue
 		}
 		r.status(WebhookStatus{
-			ExternalID: r.session.messageID(in, id), ConversationAddress: in,
-			Status: map[string]any{"played": r.doneBy(in, !message.own, at)}, By: r.reader(in, !message.own),
+			ExternalID: r.session.messageID(chat, id), ConversationAddress: chat,
+			Status: map[string]any{"played": r.doneBy(chat, !message.own, at)}, By: r.reader(chat, !message.own),
 		})
 	}
 	return nil

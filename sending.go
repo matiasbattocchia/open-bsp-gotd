@@ -909,7 +909,7 @@ func (m *Manager) reactionMade(ctx context.Context, session *Session, at message
 			if !ok || (messageKey{peerAddress(update.Peer), update.MsgID}) != at {
 				continue
 			}
-			if err := m.takeIn(ctx, r, update); err != nil {
+			if err := m.takeOrHold(ctx, r, update); err != nil {
 				return err
 			}
 		}

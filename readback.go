@@ -200,12 +200,12 @@ func (m *Manager) landReadBack(
 		if have != nil && have.said { // an edit alone may have come of one that did not
 			continue
 		}
-		if err := m.takeIn(ctx, r, &tg.UpdateNewChannelMessage{Message: msg}); err != nil {
+		if err := m.takeOrHold(ctx, r, &tg.UpdateNewChannelMessage{Message: msg}); err != nil {
 			return err
 		}
 		if msg, ok := msg.(*tg.Message); ok {
 			if set, reacted := msg.GetReactions(); reacted {
-				if err := m.takeIn(ctx, r, &tg.UpdateMessageReactions{Peer: msg.PeerID, MsgID: msg.ID, Reactions: set}); err != nil {
+				if err := m.takeOrHold(ctx, r, &tg.UpdateMessageReactions{Peer: msg.PeerID, MsgID: msg.ID, Reactions: set}); err != nil {
 					return err
 				}
 			}

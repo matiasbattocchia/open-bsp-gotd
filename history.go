@@ -85,7 +85,7 @@ func (m *Manager) past(ctx context.Context, session *Session, chat, request stri
 		r.seen = seen
 	}
 	for _, msg := range slices.Backward(read.messages) {
-		if err := m.takeIn(ctx, r, &tg.UpdateNewChannelMessage{Message: msg}); err != nil {
+		if err := m.takeIn(ctx, r, chatUpdate{chat, &tg.UpdateNewChannelMessage{Message: msg}}); err != nil {
 			return nil, err
 		}
 	}

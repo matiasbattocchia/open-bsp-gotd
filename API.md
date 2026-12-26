@@ -808,11 +808,14 @@ In order, the first that applies decides:
 3. A chat on `watch` is admitted.
 4. Mode `none`: refused.
 5. A channel the account follows and does not run, where
-   `filter.followed_channels` is `watched`: refused, with no rule too.
+   `filter.followed_channels` is `watched`: refused, with no rule too. While the bridge
+   cannot learn whether the account runs it, its items wait, as a group's do below.
 6. Mode `all`: admitted, unless `watch_only` refuses it. A group whose member
    count the bridge does not know is read once to learn it, and admitted if
    the platform refuses that read; while it asks to wait, or is out of reach,
-   the group's items wait too, in their order, and the other chats' go on. Membership
+   the group's items wait too, in their order, and the other chats' go on. A message
+   edited or deleted while it waits arrives first, and its edit or its revoke after
+   it. Membership
    lines (`joined`, `left`) skip this step: they are judged by mode and lists alone.
 
 The account's own chat (Telegram's Saved Messages, WhatsApp's chat with itself)

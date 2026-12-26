@@ -35,25 +35,144 @@ func (e *unread) Error() string {
 
 func (e *unread) Unwrap() error { return e.cause }
 
-// heldUpdate is an update that waits for its chat to be judged.
-type heldUpdate struct {
+// chatUpdate is an update, or what of one is of a single chat (apart), "" when nobody can
+// tell which.
+type chatUpdate struct {
 	chat   string
 	update tg.UpdateClass
 }
 
+// message is the number of the message it says or edits, in a chat whose messages are
+// numbered with the account's own; 0 for anything else.
+func (u chatUpdate) message() int {
+	switch update := u.update.(type) {
+	case *tg.UpdateNewMessage:
+		return update.Message.GetID()
+	case *tg.UpdateEditMessage:
+		return update.Message.GetID()
+	}
+	return 0
+}
+
+// waiting is what a session knows of the updates held of a chat: which messages they say
+// or edit (chatUpdate.message).
+type waiting map[int]bool
+
+func (w waiting) add(one chatUpdate) {
+	if id := one.message(); id != 0 {
+		w[id] = true
+	}
+}
+
+// takeOrHold takes an update in, or what of it is of each chat, or holds it behind what is
+// held of its chat. Whoever calls it holds session.taking.
+func (m *Manager) takeOrHold(ctx context.Context, r *run, update tg.UpdateClass) error {
+	if err := m.readHeld(ctx, r.session); err != nil {
+		return err
+	}
+	var parts []chatUpdate
+	if err := m.persist(ctx, "read of the chats an update is of", func(ctx context.Context) (err error) {
+		parts, err = r.apart(ctx, update)
+		return err
+	}); err != nil {
+		return err
+	}
+	for _, one := range parts {
+		if one.chat != "" && r.holds(one.chat) {
+			r.hold(one)
+			continue
+		}
+		if err := m.takeIn(ctx, r, one); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// apart is an update by the chats it is of. Most are of the one they name. Messages deleted
+// and voice notes heard in a direct chat or a basic group are numbers and no chat: each is
+// of the chat that has the message, held or admitted, so that what is done to a message
+// that waits comes after it.
+func (r *run) apart(ctx context.Context, class tg.UpdateClass) ([]chatUpdate, error) {
+	switch update := class.(type) {
+	case *tg.UpdateDeleteMessages:
+		return r.byChat(ctx, update.Messages, func(ids []int) tg.UpdateClass { return &tg.UpdateDeleteMessages{Messages: ids} })
+	case *tg.UpdateReadMessagesContents:
+		return r.byChat(ctx, update.Messages, func(ids []int) tg.UpdateClass {
+			heard := &tg.UpdateReadMessagesContents{Messages: ids}
+			if at, dated := update.GetDate(); dated {
+				heard.SetDate(at)
+			}
+			return heard
+		})
+	case *tg.UpdateFolderPeers:
+		var parts []chatUpdate
+		for _, moved := range update.FolderPeers {
+			parts = append(parts, chatUpdate{peerAddress(moved.Peer), &tg.UpdateFolderPeers{FolderPeers: []tg.FolderPeer{moved}}})
+		}
+		return parts, nil
+	case *tg.UpdateMessagePoll:
+		if _, named := update.GetPeer(); !named {
+			at, _, err := r.holding(ctx, pollMedium(update.PollID))
+			return []chatUpdate{{at.chat, update}}, err
+		}
+	}
+	chat, _ := updateChat(class)
+	return []chatUpdate{{chat, class}}, nil
+}
+
+// byChat gives the messages of each chat an update of their own, in the order they come.
+func (r *run) byChat(ctx context.Context, ids []int, update func(ids []int) tg.UpdateClass) ([]chatUpdate, error) {
+	var (
+		chats []string
+		of    = map[string][]int{}
+	)
+	for _, id := range ids {
+		chat, err := r.chatOf(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if of[chat] == nil {
+			chats = append(chats, chat)
+		}
+		of[chat] = append(of[chat], id)
+	}
+	parts := make([]chatUpdate, len(chats))
+	for i, chat := range chats {
+		parts[i] = chatUpdate{chat, update(of[chat])}
+	}
+	return parts, nil
+}
+
 // holds answers whether something of a chat is held, by an earlier run or this one.
 func (r *run) holds(chat string) bool {
-	return r.session.held[chat] || slices.ContainsFunc(r.held, func(one heldUpdate) bool { return one.chat == chat })
+	return r.session.held[chat] != nil || slices.ContainsFunc(r.held, func(one chatUpdate) bool { return one.chat == chat })
+}
+
+// heldOf is the chat a message numbered with the account's own is held of, "" when it is
+// not.
+func (r *run) heldOf(id int) string {
+	for _, one := range r.held {
+		if one.message() == id {
+			return one.chat
+		}
+	}
+	for chat, messages := range r.session.held {
+		if messages[id] {
+			return chat
+		}
+	}
+	return ""
 }
 
 // hold has the run keep an update for when its chat is judged. That somebody types is
 // nothing to say later.
-func (r *run) hold(chat string, update tg.UpdateClass) {
-	switch update.(type) {
+func (r *run) hold(one chatUpdate) {
+	switch one.update.(type) {
 	case *tg.UpdateChatUserTyping, *tg.UpdateChannelUserTyping:
 		return
 	}
-	r.held = append(r.held, heldUpdate{chat, update})
+	r.held = append(r.held, one)
 }
 
 // writeHeld writes what the run holds, a row for each chat, with whom the run's updates
@@ -101,23 +220,55 @@ func (r *run) unhold(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-// readHeld reads which chats have something held, once a process. Whoever calls it holds
+// readHeld reads what is held of which chats, once a process. Whoever calls it holds
 // session.taking.
 func (m *Manager) readHeld(ctx context.Context, session *Session) error {
 	if session.held != nil {
 		return nil
 	}
 	return m.persist(ctx, "read of the chats with something held", func(ctx context.Context) error {
-		chats, err := m.store.heldChats(ctx, session.key().String())
+		rows, err := m.store.DB.QueryContext(ctx, `select chat, updates from bridge_held where session = $1`, session.key().String())
 		if err != nil {
 			return err
 		}
-		session.held = make(map[string]bool, len(chats))
-		for _, chat := range chats {
-			session.held[chat] = true
+		defer rows.Close()
+		held := map[string]waiting{}
+		for rows.Next() {
+			var (
+				chat string
+				raw  []byte
+			)
+			if err := rows.Scan(&chat, &raw); err != nil {
+				return err
+			}
+			if held[chat] == nil {
+				held[chat] = waiting{}
+			}
+			if batch, err := readUpdates(raw); err == nil { // else takeOneHeld says so
+				for _, update := range batch.Updates {
+					held[chat].add(chatUpdate{chat, update})
+				}
+			}
 		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		session.held = held
 		return nil
 	})
+}
+
+// readUpdates reads the updates of a row.
+func readUpdates(raw []byte) (*tg.Updates, error) {
+	class, err := tg.DecodeUpdates(&bin.Buffer{Buf: raw})
+	if err != nil {
+		return nil, err
+	}
+	batch, ok := class.(*tg.Updates)
+	if !ok {
+		return nil, fmt.Errorf("a %s is no batch of updates", class.TypeName())
+	}
+	return batch, nil
 }
 
 // heldChats are the chats a session has something held of, the one that waits longest first.
@@ -233,9 +384,8 @@ func (m *Manager) takeOneHeld(ctx context.Context, session *Session, chat string
 	if err != nil {
 		return false, fmt.Errorf("read what is held of %s: %w", chat, err)
 	}
-	class, err := tg.DecodeUpdates(&bin.Buffer{Buf: raw})
-	batch, ok := class.(*tg.Updates)
-	if err != nil || !ok { // held by a version that knew another Telegram
+	batch, err := readUpdates(raw)
+	if err != nil { // held by a version that knew another Telegram
 		m.log.Error("what was held of a chat does not read: let go with a gap", "session", session.key(), "chat", chat, "error", err)
 		r := m.newRun(session, nil, nil)
 		r.heldIn = id
@@ -246,7 +396,7 @@ func (m *Manager) takeOneHeld(ctx context.Context, session *Session, chat string
 	r := m.newRun(session, batch.Users, batch.Chats)
 	r.heldIn = id
 	for _, update := range batch.Updates {
-		if err := m.takeIn(ctx, r, update); err != nil {
+		if err := m.takeIn(ctx, r, chatUpdate{chat, update}); err != nil {
 			return false, err
 		}
 		if len(r.held) > 0 {
