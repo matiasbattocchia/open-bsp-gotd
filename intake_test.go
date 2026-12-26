@@ -754,6 +754,28 @@ func TestARunTheStoreRefusesIsAGap(t *testing.T) {
 	}
 }
 
+// A run whose write landed, and was answered by a line that died, is written: it is in the
+// store once, and no gap says it is lost. Catches a gap for a message that is there.
+func TestARunThatLandedIsNotSaidToBeLost(t *testing.T) {
+	b := newBridge(t)
+	session, _ := b.talking("acme")
+	said := message(b.withFile(5, inTeam(), 4, "new"))
+	users, chats := everybody()
+	r := b.newRun(session, users, chats)
+	if err := errors.Join(b.meetAll(b.ctx, session, users, chats), b.readHeld(b.ctx, session), b.takeIn(b.ctx, r, said)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.write(b.ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.landRun(b.ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if words, lines := b.words(session), b.says(session).Messages; len(words) != 0 || len(lines) != 1 {
+		t.Errorf("it says %+v, and the message %d times", words, len(lines))
+	}
+}
+
 // A bridge that stops between hearing a message and writing it hears it again when
 // it starts, since the session's place in Telegram's updates had not moved. Catches
 // a message lost to a crash, end to end.

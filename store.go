@@ -349,7 +349,7 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 
 // sessionTables are the tables whose rows end with their session, beside its row,
 // its keys and its rule, which ends by a call of its own.
-var sessionTables = []string{"bridge_chats", "bridge_sync", "bridge_sync_chats", "bridge_readbacks", "bridge_peers",
+var sessionTables = []string{"bridge_chats", "bridge_sync", "bridge_sync_chats", "bridge_readbacks", "bridge_held", "bridge_peers",
 	"bridge_chat_state", "bridge_messages", "bridge_reactions", "bridge_poll_votes", "bridge_profiles", "bridge_history_requests",
 	"bridge_dispatches"}
 
@@ -498,6 +498,15 @@ func (s *Store) createTables(ctx context.Context) error {
 			tries integer not null default 0,
 			primary key (session, chat)
 		)`,
+		// What came of a chat that cannot be judged yet, as Telegram sent it (held.go):
+		// each row a run of its updates, with whom they name.
+		`create table if not exists bridge_held (
+			id      ` + identity + `,
+			session text not null,
+			chat    text not null,
+			updates ` + bytes + ` not null
+		)`,
+		`create index if not exists bridge_held_session on bridge_held (session, chat, id)`,
 		// Whom and what each session has met (peers.go): what a call must know to
 		// name them.
 		`create table if not exists bridge_peers (

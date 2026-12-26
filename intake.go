@@ -28,7 +28,8 @@ import (
 // INTAKE_TRIES, with a gap of cause "intake" that names its chat, so it never holds
 // up those behind it. One that cannot be judged because the rule does not read, or
 // that meets a store that does not answer, is no failure of its own: it waits,
-// uncounted.
+// uncounted. One whose chat Telegram has yet to say something of waits by itself, and
+// what comes of the other chats goes on (held.go).
 
 // INTAKE_TRIES is how many times one update is tried before it is let go.
 const INTAKE_TRIES = 5
@@ -70,6 +71,11 @@ type run struct {
 	request string
 	seen    int
 	under   calls
+
+	// The updates whose chat cannot be judged yet, and the row the run's own were held in,
+	// 0 when they come from Telegram (held.go).
+	held   []heldUpdate
+	heldIn int64
 }
 
 // outItem is one line of a batch, or a word.
@@ -237,12 +243,13 @@ func (r *run) remember(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 	}
-	return nil
+	return r.writeHeld(ctx, tx)
 }
 
 // empty answers whether the run has nothing to write.
 func (r *run) empty() bool {
-	return len(r.items) == 0 && len(r.writes) == 0 && len(r.index) == 0 && len(r.reactions) == 0 && len(r.votes) == 0 && len(r.states) == 0
+	return len(r.items) == 0 && len(r.writes) == 0 && len(r.index) == 0 && len(r.reactions) == 0 && len(r.votes) == 0 && len(r.states) == 0 &&
+		len(r.held) == 0 && r.heldIn == 0
 }
 
 // write writes the run, all of it at once, and then lets the session know what it
@@ -253,7 +260,7 @@ func (r *run) write(ctx context.Context, mark func(*WebhookBatch)) error {
 		if err != nil {
 			return err
 		}
-		if err := r.m.outbox.Append(ctx, r.session, entries, r.remember); err != nil {
+		if err := r.m.outbox.Append(ctx, r.session, entries, r.remember); err != nil && !r.landed(ctx) {
 			return err
 		}
 	}
@@ -263,10 +270,33 @@ func (r *run) write(ctx context.Context, mark func(*WebhookBatch)) error {
 	for who, person := range r.met {
 		r.session.people.meet(who, person)
 	}
+	for _, one := range r.held {
+		if !r.session.held[one.chat] {
+			r.session.held[one.chat] = true
+			r.session.judges()
+		}
+	}
 	for _, do := range r.then {
 		do()
 	}
 	return nil
+}
+
+// landed answers whether the run is in the store though its write failed: a store that goes
+// away as it commits has it, and says nothing. A medium's id is of one run, whose every
+// further try would meet it there. A run with none is written again, and what it says is
+// read twice, as one thing.
+func (r *run) landed(ctx context.Context) bool {
+	for _, item := range r.items {
+		for _, medium := range item.media {
+			var there int
+			err := r.m.store.DB.QueryRowContext(ctx, `
+				select (select count(*) from bridge_stream_media where id = $1) + (select count(*) from bridge_outbox_media where id = $1)`,
+				medium.ID).Scan(&there)
+			return err == nil && there > 0
+		}
+	}
+	return false
 }
 
 // intake takes in what Telegram sent. It answers an error only when the session
@@ -283,7 +313,14 @@ func (m *Manager) intake(ctx context.Context, session *Session, u tg.UpdatesClas
 	if err := m.meetAll(ctx, session, batch.Users, batch.Chats); err != nil {
 		return err
 	}
+	if err := m.readHeld(ctx, session); err != nil {
+		return err
+	}
 	for _, update := range batch.Updates {
+		if chat, _ := updateChat(update); chat != "" && r.holds(chat) {
+			r.hold(chat, update)
+			continue
+		}
 		if err := m.takeIn(ctx, r, update); err != nil {
 			return err
 		}
@@ -293,7 +330,7 @@ func (m *Manager) intake(ctx context.Context, session *Session, u tg.UpdatesClas
 
 // takeIn converts one update into the run, trying again what fails: for as long
 // as the rule does not read or the store does not answer, INTAKE_TRIES times for
-// anything else.
+// anything else. One whose own chat cannot be judged yet is held (held.go).
 func (m *Manager) takeIn(ctx context.Context, r *run, update tg.UpdateClass) error {
 	wait := PERSIST_RETRY
 	for tries := 0; ; {
@@ -305,6 +342,12 @@ func (m *Manager) takeIn(ctx context.Context, r *run, update tg.UpdateClass) err
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		var of *unread
+		if chat, _ := updateChat(update); errors.As(err, &of) && of.chat == chat {
+			m.log.Warn("an update waits until its chat can be judged", "session", r.session.key(), "update", update.TypeName(), "error", err)
+			r.hold(chat, update)
+			return nil
 		}
 		if errors.Is(err, errUnjudged) {
 			m.log.Error("an update waits until its rule reads", "session", r.session.key(), "update", update.TypeName(), "error", err)
@@ -360,7 +403,7 @@ func (m *Manager) landRun(ctx context.Context, r *run) error {
 				return nil
 			}
 			m.log.Error("the store refuses what an update says: let go with a gap", "session", r.session.key(), "error", err)
-			return m.sayGap(ctx, r.session, gapIntake, r.loss())
+			return m.sayGap(ctx, r.session, gapIntake, r.loss(), r.unhold)
 		}
 		if err := sleep(ctx, wait); err != nil {
 			return err
@@ -384,7 +427,10 @@ func (m *Manager) takesWrites(ctx context.Context, session *Session) error {
 // loss is what letting the run go loses.
 func (r *run) loss() loss {
 	now := r.m.now()
-	lost := loss{from: now, to: now, count: len(r.items)}
+	lost := loss{from: now, to: now, count: len(r.items) + len(r.held)}
+	for _, one := range r.held {
+		lost.chat(one.chat)
+	}
 	entries, err := r.entries(nil)
 	if err != nil {
 		lost.anyChat = true

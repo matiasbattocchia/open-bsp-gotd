@@ -1,0 +1,257 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/tg"
+)
+
+// A rule may ask what only Telegram can say: how many are in a group, whether the account
+// runs a channel. While Telegram asks to wait, or is out of reach, nothing of that chat
+// can be judged, and everything of the others can. So what comes of it is held as
+// Telegram sent it, in the store, since Telegram tells it once; and is taken in when the
+// chat can be judged, in the order it came, as if it came then. What comes of a chat that
+// has something held is held behind it.
+
+// HELD_RETRY_MAX is the longest wait before Telegram is asked again of a chat that has
+// something held, unless Telegram says a longer one.
+const HELD_RETRY_MAX = time.Minute
+
+// unread is a chat Telegram has yet to say something of that the session's rule asks for.
+type unread struct {
+	chat  string
+	cause error
+}
+
+func (e *unread) Error() string {
+	return fmt.Sprintf("what the rule asks of %s is not read: %v", e.chat, e.cause)
+}
+
+func (e *unread) Unwrap() error { return e.cause }
+
+// heldUpdate is an update that waits for its chat to be judged.
+type heldUpdate struct {
+	chat   string
+	update tg.UpdateClass
+}
+
+// holds answers whether something of a chat is held, by an earlier run or this one.
+func (r *run) holds(chat string) bool {
+	return r.session.held[chat] || slices.ContainsFunc(r.held, func(one heldUpdate) bool { return one.chat == chat })
+}
+
+// hold has the run keep an update for when its chat is judged. That somebody types is
+// nothing to say later.
+func (r *run) hold(chat string, update tg.UpdateClass) {
+	switch update.(type) {
+	case *tg.UpdateChatUserTyping, *tg.UpdateChannelUserTyping:
+		return
+	}
+	r.held = append(r.held, heldUpdate{chat, update})
+}
+
+// writeHeld writes what the run holds, a row for each chat, with whom the run's updates
+// name, and drops the row the run itself was held in.
+func (r *run) writeHeld(ctx context.Context, tx *sql.Tx) error {
+	if err := r.unhold(ctx, tx); err != nil {
+		return err
+	}
+	var (
+		chats []string
+		batch = map[string]*tg.Updates{}
+	)
+	for _, one := range r.held {
+		if batch[one.chat] == nil {
+			batch[one.chat] = &tg.Updates{}
+			for _, user := range r.users {
+				batch[one.chat].Users = append(batch[one.chat].Users, user)
+			}
+			for _, chat := range r.chats {
+				batch[one.chat].Chats = append(batch[one.chat].Chats, chat)
+			}
+			chats = append(chats, one.chat)
+		}
+		batch[one.chat].Updates = append(batch[one.chat].Updates, one.update)
+	}
+	for _, chat := range chats {
+		var raw bin.Buffer
+		if err := batch[chat].Encode(&raw); err != nil {
+			return fmt.Errorf("hold what came of %s: %w", chat, err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			insert into bridge_held (session, chat, updates) values ($1, $2, $3)`, r.session.key().String(), chat, raw.Buf); err != nil {
+			return fmt.Errorf("hold what came of %s: %w", chat, err)
+		}
+	}
+	return nil
+}
+
+// unhold drops the row the run was held in, if it was.
+func (r *run) unhold(ctx context.Context, tx *sql.Tx) error {
+	if r.heldIn == 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `delete from bridge_held where id = $1`, r.heldIn)
+	return err
+}
+
+// readHeld reads which chats have something held, once a process. Whoever calls it holds
+// session.taking.
+func (m *Manager) readHeld(ctx context.Context, session *Session) error {
+	if session.held != nil {
+		return nil
+	}
+	return m.persist(ctx, "read of the chats with something held", func(ctx context.Context) error {
+		chats, err := m.store.heldChats(ctx, session.key().String())
+		if err != nil {
+			return err
+		}
+		session.held = make(map[string]bool, len(chats))
+		for _, chat := range chats {
+			session.held[chat] = true
+		}
+		return nil
+	})
+}
+
+// heldChats are the chats a session has something held of, the one that waits longest first.
+func (s *Store) heldChats(ctx context.Context, session string) ([]string, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		select chat from bridge_held where session = $1 group by chat order by min(id)`, session)
+	if err != nil {
+		return nil, fmt.Errorf("read the chats with something held: %w", err)
+	}
+	defer rows.Close()
+	var chats []string
+	for rows.Next() {
+		var chat string
+		if err := rows.Scan(&chat); err != nil {
+			return nil, err
+		}
+		chats = append(chats, chat)
+	}
+	return chats, rows.Err()
+}
+
+// judges wakes whoever takes in what is held.
+func (s *Session) judges() {
+	select {
+	case s.unjudged <- struct{}{}:
+	default:
+	}
+}
+
+// takeHeldIn takes in what the session holds, now, whenever more is held and whenever its
+// rule changes, until ctx ends.
+func (m *Manager) takeHeldIn(ctx context.Context, session *Session) {
+	for tries := 0; ; {
+		var again <-chan time.Time
+		if err := m.takeAllHeld(ctx, session); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			wait := min(time.Second<<min(tries, 10), HELD_RETRY_MAX)
+			if held, flood := heldBack(err); flood {
+				wait = max(wait, held)
+			}
+			tries++
+			m.log.Warn("a chat is not judged yet, and what comes of it is held", "session", session.key(), "in", wait, "error", err)
+			again = time.After(wait)
+		} else {
+			tries = 0
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-session.unjudged:
+		case <-again:
+		}
+	}
+}
+
+// takeAllHeld takes in what is held of every chat that can be judged: an error is that
+// some cannot yet.
+func (m *Manager) takeAllHeld(ctx context.Context, session *Session) error {
+	chats, err := m.store.heldChats(ctx, session.key().String())
+	if err != nil {
+		return err
+	}
+	var failed []error
+	for _, chat := range chats {
+		if err := m.takeHeld(ctx, session, chat); err != nil {
+			failed = append(failed, err)
+			if ctx.Err() != nil {
+				break
+			}
+		}
+	}
+	return errors.Join(failed...)
+}
+
+// takeHeld takes in what is held of a chat, oldest first. Telegram is asked what the rule
+// wants of it before anything else, and with the session's intake left alone.
+func (m *Manager) takeHeld(ctx context.Context, session *Session, chat string) error {
+	kind, name, members, err := m.newRun(session, nil, nil).chatFacts(ctx, chat)
+	if err != nil {
+		return err
+	}
+	if _, err := m.judgeChat(ctx, session, sighting{chat: chat, kind: kind, line: lineTraffic, name: name, members: members}); err != nil {
+		return err
+	}
+	for more := true; more; {
+		if more, err = m.takeOneHeld(ctx, session, chat); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// takeOneHeld takes in the oldest row held of a chat, as intake would have, and answers
+// whether there was one.
+func (m *Manager) takeOneHeld(ctx context.Context, session *Session, chat string) (bool, error) {
+	session.taking.Lock()
+	defer session.taking.Unlock()
+	if err := m.readHeld(ctx, session); err != nil {
+		return false, err
+	}
+	var (
+		id  int64
+		raw []byte
+	)
+	err := m.store.DB.QueryRowContext(ctx, `
+		select id, updates from bridge_held where session = $1 and chat = $2 order by id limit 1`, session.key().String(), chat).Scan(&id, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		delete(session.held, chat)
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read what is held of %s: %w", chat, err)
+	}
+	class, err := tg.DecodeUpdates(&bin.Buffer{Buf: raw})
+	batch, ok := class.(*tg.Updates)
+	if err != nil || !ok { // held by a version that knew another Telegram
+		m.log.Error("what was held of a chat does not read: let go with a gap", "session", session.key(), "chat", chat, "error", err)
+		r := m.newRun(session, nil, nil)
+		r.heldIn = id
+		lost := loss{from: m.now(), to: m.now(), count: 1}
+		lost.chat(chat)
+		return true, m.sayGap(ctx, session, gapIntake, lost, r.unhold)
+	}
+	r := m.newRun(session, batch.Users, batch.Chats)
+	r.heldIn = id
+	for _, update := range batch.Updates {
+		if err := m.takeIn(ctx, r, update); err != nil {
+			return false, err
+		}
+		if len(r.held) > 0 {
+			return false, &unread{chat: chat, cause: errUnjudged}
+		}
+	}
+	return true, m.landRun(ctx, r)
+}

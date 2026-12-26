@@ -71,6 +71,7 @@ type chatStates struct {
 	known  map[string]*chatState // nil for a chat nothing is known of
 	failed map[string]time.Time  // when a chat's read last failed
 	untold map[string]time.Time  // when Telegram last refused to tell a group's size
+	sized  map[string]int        // the size a group was last read to have, for a rule
 	// When a channel nothing says of was last read, and is one the account only follows.
 	follows map[string]time.Time
 }
@@ -456,10 +457,8 @@ func muteOf(settings tg.PeerNotifySettings) *int {
 	return nil
 }
 
-// groupSize is how the filter's judge learns the size of a group nothing said it
-// of (Manager.readGroupSize): one read of the chat. It answers 0 for a group Telegram
-// will not tell the size of, and an error while it may yet: the group is not judged
-// till then.
+// groupSize is the size of a group nothing said it of: one read of the chat. It answers 0
+// for a group Telegram will not tell the size of, and an error while it may yet.
 func (m *Manager) groupSize(ctx context.Context, session *Session, chat string) (int, error) {
 	r := m.newRun(session, nil, nil)
 	state, err := r.chatState(ctx, chat)
@@ -491,6 +490,30 @@ func (m *Manager) groupSize(ctx context.Context, session *Session, chat string) 
 		return 0, err
 	}
 	return full.members, nil
+}
+
+// sizeForRule is groupSize for the filter's judge (Manager.readGroupSize): a group is not
+// judged till it answers. The size is kept until the chat's own record has it, since what
+// is held of a group is judged after the read, by itself (held.go).
+func (m *Manager) sizeForRule(ctx context.Context, session *Session, chat string) (int, error) {
+	states := &session.states
+	states.mu.Lock()
+	sized := states.sized[chat]
+	states.mu.Unlock()
+	if sized > 0 {
+		return sized, nil
+	}
+	size, err := m.groupSize(ctx, session, chat)
+	if err != nil {
+		return 0, err
+	}
+	states.mu.Lock()
+	defer states.mu.Unlock()
+	if states.sized == nil {
+		states.sized = make(map[string]int)
+	}
+	states.sized[chat] = size
+	return size, nil
 }
 
 // runsChannel is whether the account runs a channel, as its creator or an admin, for a

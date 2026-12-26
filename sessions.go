@@ -63,6 +63,10 @@ type Session struct {
 	// Held while something of the session is converted and written, so that no two
 	// runs move what is known of one chat at once.
 	taking sync.Mutex
+	// The chats with something held until they can be judged, nil until it is read, and
+	// signalled when there is one more or the rule changes (held.go). held is taking's.
+	held     map[string]bool
+	unjudged chan struct{}
 	// The groups whose name was said since the bridge started (messages.go).
 	namedMu sync.Mutex
 	named   map[string]bool
@@ -218,7 +222,7 @@ func NewManager(cfg *Config, store *Store, log *slog.Logger) *Manager {
 	m.stream.ending = life.Done()
 	m.outbox = NewOutbox(m.stream, NewOpenBSP(cfg), log.With("part", "outbox"))
 	m.outbox.open = m.openMedium
-	m.readGroupSize = m.groupSize
+	m.readGroupSize = m.sizeForRule
 	return m
 }
 
@@ -299,8 +303,9 @@ func (m *Manager) newSession(row sessionRow) *Session {
 		Delivery:   row.delivery,
 		WebhookURL: row.webhookURL,
 
-		owed:  make(chan struct{}, 1),
-		asked: make(chan struct{}, 1),
+		owed:     make(chan struct{}, 1),
+		asked:    make(chan struct{}, 1),
+		unjudged: make(chan struct{}, 1),
 
 		largeFile: semaphore.NewWeighted(1),
 	}

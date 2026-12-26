@@ -229,6 +229,90 @@ func TestARuleThatDoesNotReadJudgesNothing(t *testing.T) {
 	}
 }
 
+// While Telegram will not say yet how many are in a group, what comes of it waits, in its
+// order and across a restart, and what comes of the other chats does not. It says what it
+// has to once Telegram answers, or once a rule asks no size of it. Catches a session with
+// one group nobody can size that says nothing of anybody.
+func TestAGroupOfUnknownSizeWaitsAlone(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.rule(session, `{"revision":"r1","mode":"all","watch_only":{"min_members":500}}`)
+	b.limits.now = b.now
+	tells := f.answers["channels.getFullChannel"]
+	busy := func(*tg.ChannelsGetFullChannelRequest) (bin.Encoder, error) {
+		return nil, tgerr.New(420, "FLOOD_WAIT_300")
+	}
+	when(f, busy)
+	says := func(id int, words string) tg.UpdateClass { return message(b.wrote(id, inForum(), bea.ID, words)) }
+	b.hears(session, says(1, "first"), message(b.wrote(2, withBea(), bea.ID, "hello")), says(3, "second"))
+	edited := b.wrote(1, inForum(), bea.ID, "first, amended")
+	edited.SetEditDate(b.date())
+	b.hears(session, &tg.UpdateEditChannelMessage{Message: edited},
+		&tg.UpdateChannelUserTyping{ChannelID: forum.ID, FromID: withBea(), Action: &tg.SendMessageTypingAction{}})
+	if said := b.says(session); len(said.Messages) != 1 || said.Messages[0].ExternalID != external(beaChat, 2) || len(said.Edits)+len(said.Typing) != 0 {
+		t.Errorf("while a group waits, the session says %s", jsonOf(t, said))
+	}
+
+	b.restart()
+	session = b.Get(testKey)
+	b.limits.now = b.now
+	f = b.answering(session)
+	when(f, busy)
+	b.hears(session, says(4, "third"))
+	if said := b.says(session); len(said.Messages) != 0 || f.count("channels.getFullChannel") != 0 {
+		t.Errorf("after a restart, it says %s, asked %d times", jsonOf(t, said), f.count("channels.getFullChannel"))
+	}
+	ctx, cancel := context.WithCancel(b.ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); b.takeHeldIn(ctx, session) }()
+	defer func() { cancel(); <-done }()
+	eventually(t, "it is asked again", func() bool { return b.limits.flooded(session.Address, familyChats) > 0 })
+	f.mu.Lock()
+	f.answers["channels.getFullChannel"] = tells
+	f.mu.Unlock()
+	b.pass(301 * time.Second)
+	b.hears(session, says(5, "fourth"))
+	session.judges()
+	var said WebhookBatch
+	eventually(t, "it says what waited", func() bool {
+		more := b.says(session)
+		said.Messages, said.Edits = append(said.Messages, more.Messages...), append(said.Edits, more.Edits...)
+		return len(said.Messages) == 4
+	})
+	for i, id := range []int{1, 3, 4, 5} {
+		if said.Messages[i].ExternalID != external(forumChat, id) {
+			t.Errorf("the %dth thing it says is %s", i, said.Messages[i].ExternalID)
+		}
+	}
+	if len(said.Edits) != 1 || f.count("channels.getFullChannel") > 3 { // refused, then for its size and for its line
+		t.Errorf("it says %d edits, asked %d times", len(said.Edits), f.count("channels.getFullChannel"))
+	}
+	eventually(t, "nothing is held", func() bool {
+		session.taking.Lock()
+		defer session.taking.Unlock()
+		return len(session.held) == 0
+	})
+	b.hears(session, says(6, "fifth"))
+	if said := b.says(session); len(said.Messages) != 1 {
+		t.Errorf("judged, it says %s", jsonOf(t, said))
+	}
+
+	b.rule(session, `{"revision":"r2","mode":"all","watch_only":{"min_members":500}}`)
+	when(f, func(*tg.MessagesGetFullChatRequest) (bin.Encoder, error) {
+		return nil, tgerr.New(500, "INTERNAL")
+	})
+	unsized := *team
+	unsized.ParticipantsCount = 0
+	b.names(session, []tg.UserClass{bea}, []tg.ChatClass{&unsized}, message(b.wrote(7, inTeam(), bea.ID, "hi")))
+	if said := b.says(session); len(said.Messages) != 0 {
+		t.Errorf("another group of unknown size says %s", jsonOf(t, said))
+	}
+	if resp, body := b.request("PUT", "/sessions/"+testKey.String()+"/filter", `{"revision":"r3","mode":"all"}`); resp.StatusCode != 200 {
+		t.Fatalf("the rule answers %d %s", resp.StatusCode, body)
+	}
+	eventually(t, "a rule that asks no size lets it speak", func() bool { return len(b.says(session).Messages) == 1 })
+}
+
 // A group whose size its rule asks for is read once, and one Telegram is too busy to
 // tell of is not judged until it tells: nothing of it passes meanwhile. One Telegram
 // will not tell of passes, and is not asked about at every message. Catches a refused
@@ -242,23 +326,23 @@ func TestAGroupsSizeIsReadOnce(t *testing.T) {
 	when(f, func(*tg.ChannelsGetFullChannelRequest) (bin.Encoder, error) {
 		return nil, tgerr.New(420, "FLOOD_WAIT_300")
 	})
-	heard := make(chan struct{})
-	go func() {
-		defer close(heard)
-		for i := 1; i <= 5; i++ {
-			b.hears(session, message(b.wrote(i, inForum(), bea.ID, "secret")))
-		}
-	}()
-	eventually(t, "it is asked for", func() bool { return f.count("channels.getFullChannel") == 1 })
-	time.Sleep(3 * PERSIST_RETRY_MAX)
+	for i := 1; i <= 5; i++ {
+		b.hears(session, message(b.wrote(i, inForum(), bea.ID, "secret")))
+	}
+	if n := f.count("channels.getFullChannel"); n != 1 {
+		t.Errorf("it is asked for %d times", n)
+	}
+	if err := b.takeAllHeld(b.ctx, session); err == nil {
+		t.Error("it is judged with no size")
+	}
 	if said := b.items(session); len(said) != 0 {
 		t.Errorf("a group nobody judged says %s", jsonOf(t, said))
 	}
-	f.mu.Lock()
 	f.answers["channels.getFullChannel"] = tells
-	f.mu.Unlock()
 	b.pass(301 * time.Second)
-	<-heard
+	if err := b.takeAllHeld(b.ctx, session); err != nil {
+		t.Error(err)
+	}
 	b.restart()
 	session = b.Get(testKey)
 	f = b.answering(session)

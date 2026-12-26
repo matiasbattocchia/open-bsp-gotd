@@ -230,11 +230,11 @@ func (r *filterRule) admit(item filterItem) filterVerdict {
 	return admitMode
 }
 
-// errUnjudged is an item intake could not judge: the rule did not read, or the size of
-// a group that the rule asks for, which Telegram may tell later. It is
-// held back, never dropped, and no try of its update is counted for it: nothing
-// is wrong with the update, and it is judged once the rule reads (API.md: a rule
-// that cannot be read stops intake until it can be, and nothing is lost for it).
+// errUnjudged is an item intake could not judge: the rule did not read, or something of
+// its chat that the rule asks for and Telegram may tell later (unread). It is held back,
+// never dropped, and no try of its update is counted for it: nothing is wrong with the
+// update, and it is judged once it can be. A rule that cannot be read stops intake until
+// then, and a chat that cannot be judged only its own (held.go).
 var errUnjudged = errors.New("not judged")
 
 // admit judges an item of a chat at intake, before anything that costs, and
@@ -271,7 +271,7 @@ func (m *Manager) judge(ctx context.Context, session *Session, s sighting) (filt
 	}
 	runs, err := m.runsChannel(ctx, session, s)
 	if err != nil {
-		return refuseFollowed, members, fmt.Errorf("whether the account runs %s is not read: %w", s.chat, err)
+		return refuseFollowed, members, &unread{chat: s.chat, cause: err}
 	}
 	if !runs {
 		verdict = refuseFollowed
@@ -310,7 +310,7 @@ func (m *Manager) judgeByRule(ctx context.Context, session *Session, s sighting)
 	if verdict == admitMode && item.kind == chatGroup && item.line != lineMembership && item.members == 0 &&
 		rule.WatchOnly.MinMembers > 0 && m.readGroupSize != nil {
 		if item.members, err = m.readGroupSize(ctx, session, s.chat); err != nil {
-			return refuseMode, 0, fmt.Errorf("the size of %s, which the rule asks for, is not read: %w", s.chat, err)
+			return refuseMode, 0, &unread{chat: s.chat, cause: err}
 		}
 		verdict = rule.admit(item)
 	}
@@ -559,6 +559,7 @@ func (s *Server) handleWriteFilter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	manager := s.manager()
+	defer session.judges() // what is held may be judged by the new rule
 	err = manager.store.SaveFilter(r.Context(), session.key().String(), rule, req.IfRevision)
 	switch {
 	case errors.Is(err, errRevisionConflict):

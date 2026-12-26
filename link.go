@@ -544,6 +544,7 @@ func (m *Manager) beside(ctx context.Context, session *Session) {
 	defer together.Wait()
 	together.Go(func() { m.watchChatList(ctx, session) })
 	together.Go(func() { m.readChatsBack(ctx, session) })
+	together.Go(func() { m.takeHeldIn(ctx, session) })
 	together.Go(func() { m.serveHistory(ctx, session) })
 	together.Go(func() { m.readProfiles(ctx, session) })
 	together.Go(func() { m.watchOwnProfile(ctx, session) })
