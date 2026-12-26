@@ -52,8 +52,9 @@ type Session struct {
 	keys  *sessionStorage
 	sync  *syncStore
 	peers *peerStore
-	// Its Telegram client (link.go).
-	link link
+	// Its Telegram client (link.go), and whether it is being ended (ended.go).
+	link   link
+	ending atomic.Bool
 	// What Telegram last said of the account itself.
 	self atomic.Pointer[tg.User]
 	// Signalled when a chat is owed a read-back (catchup.go).

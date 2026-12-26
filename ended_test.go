@@ -181,6 +181,77 @@ func TestTheOwnerSettlesASessionThatEnded(t *testing.T) {
 	}
 }
 
+// A consumer that hears that a session is over, and starts it again at once, starts the
+// one that ended, though the bridge is still putting it away. Catches a start that answers
+// 200 for a session nobody holds a moment later.
+func TestAStartAsTheSessionEndsStartsItAgain(t *testing.T) {
+	b, f := newWiredBridge(t)
+	session := b.signIn(f, "acme")
+	b.drain(session)
+	session.chats.mu.Lock() // which the bridge puts away last
+	f.end(session.Device)
+	f.drop(session.Device)
+	eventually(t, "it says it is over", func() bool { return b.wordOf(session, "logged_out") != nil })
+	f.admit(session.Device)
+	answered := make(chan int)
+	go func() {
+		resp, _ := b.request("POST", "/sessions/"+testKey.String()+"/start", "")
+		answered <- resp.StatusCode
+	}()
+	select {
+	case code := <-answered:
+		t.Errorf("it answers %d of a session that is being ended", code)
+	case <-time.After(100 * time.Millisecond):
+	}
+	session.chats.mu.Unlock()
+	if code := <-answered; code != http.StatusOK {
+		t.Errorf("the start answered %d", code)
+	}
+	eventually(t, "it is connected again", func() bool {
+		again := b.Get(testKey)
+		return again != nil && again != session && again.state() == stateConnected
+	})
+}
+
+// A session that ended is not dropped while its keys cannot be read, since nobody could
+// log it out after: the delete says so, and is made again. One that lets the session go
+// needs no keys. Catches an account signed in for good on a key the bridge threw away.
+func TestASessionThatEndedIsNotDroppedWithKeysItCannotRead(t *testing.T) {
+	b, f := newWiredBridge(t)
+	b.sealer = &fileSealer{path: writeKey(t, t.TempDir(), "key")}
+	b.restart()
+	sealer := &brittleSealer{Sealer: b.sealer}
+	b.store.sealer = sealer
+	when(f, func(*tg.AuthLogOutRequest) (bin.Encoder, error) { return &tg.AuthLoggedOut{}, nil })
+	path := "/sessions/" + testKey.String()
+	ends := func() *Session {
+		session := b.signIn(f, "acme")
+		f.end(session.Device)
+		f.drop(session.Device)
+		eventually(t, "it ends", func() bool { return b.Get(testKey) == nil })
+		return session
+	}
+
+	session := ends()
+	f.admit(session.Device)
+	sealer.shut.Store(true)
+	if resp, raw := b.request("DELETE", path, ""); resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(raw), `"keys_unavailable"`) {
+		t.Errorf("the delete answered %d %s", resp.StatusCode, raw)
+	}
+	sealer.shut.Store(false)
+	b.keepsKeysOf(session)
+	if resp, raw := b.request("DELETE", path, ""); resp.StatusCode != http.StatusOK {
+		t.Errorf("the delete made again answered %d %s", resp.StatusCode, raw)
+	}
+	eventually(t, "it is logged out", func() bool { return f.count("auth.logOut") == 1 })
+
+	ends()
+	sealer.shut.Store(true)
+	if resp, raw := b.request("DELETE", path+"?logout=false", ""); resp.StatusCode != http.StatusOK {
+		t.Errorf("the release answered %d %s", resp.StatusCode, raw)
+	}
+}
+
 // A session that ended is paired again as one the bridge never held: none of what the
 // old one knew judges or speaks for the new. Catches an old rule that silences a new
 // pairing.
@@ -369,10 +440,17 @@ func TestADeleteDoesNotTakeTheNextPairingWithIt(t *testing.T) {
 // brittleSealer opens, and seals until it is broken.
 type brittleSealer struct {
 	Sealer
-	broken atomic.Bool
+	broken, shut atomic.Bool
 }
 
 var errSealerDown = errors.New("the sealer is out of reach")
+
+func (s *brittleSealer) Open(ctx context.Context, sealed, aad []byte) ([]byte, error) {
+	if s.shut.Load() {
+		return nil, errSealerDown
+	}
+	return s.Sealer.Open(ctx, sealed, aad)
+}
 
 func (s *brittleSealer) Seal(ctx context.Context, plain, aad []byte) ([]byte, error) {
 	if s.broken.Load() {

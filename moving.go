@@ -331,7 +331,8 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 // handleStart is POST /sessions/{session}/start, of an imported session, or of one
 // Telegram ended: it answers the session, and the stream says when it is connected.
 func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
-	if key, _ := parseSessionKey(r.PathValue("session")); s.manager().Get(key) == nil {
+	key, _ := parseSessionKey(r.PathValue("session"))
+	if s.manager().settle(r.Context(), key); s.manager().Get(key) == nil {
 		switch session, err := s.manager().Revive(r.Context(), key); {
 		case err == nil:
 			s.answerSession(w, r, session)

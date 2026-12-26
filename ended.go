@@ -4,8 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"time"
+
+	"github.com/gotd/td/session"
 )
 
 // A session Telegram ended is over for its consumer: it hears so, and every route
@@ -40,6 +44,8 @@ type endedBy struct {
 // is told, and its row says so, in one write, so that neither happens without the other.
 // The session's client is closed by now.
 func (m *Manager) ended(ctx context.Context, session *Session, cause error) {
+	session.ending.Store(true)
+	defer session.ending.Store(false)
 	event, extra := ending(cause)
 	m.log.Warn("a session ended: nothing dials for it, and what the store holds of it is kept", "session", session.key(), "word", event, "extra", extra)
 	by := endedBy{Event: event, At: stamp(m.now())}
@@ -58,6 +64,17 @@ func (m *Manager) ended(ctx context.Context, session *Session, cause error) {
 		m.log.Error("writing the chats a session saw", "session", session.key(), "error", err)
 	}
 	m.letGo(session)
+}
+
+// settle waits while the session under key is being ended. Its consumer may have heard
+// that it is over a moment before the bridge holds it no more, and what its owner says of
+// it then is said of the one that ended.
+func (m *Manager) settle(ctx context.Context, key sessionKey) {
+	for session := m.Get(key); session != nil && session.ending.Load(); session = m.Get(key) {
+		if sleep(ctx, 10*time.Millisecond) != nil {
+			return
+		}
+	}
 }
 
 // letGo has the bridge hold session no more, unless another took its place.
@@ -135,7 +152,8 @@ func (m *Manager) Revive(ctx context.Context, key sessionKey) (*Session, error) 
 
 // Discard forgets a session Telegram ended, keys and all, and logs its authorization out
 // in case Telegram knows it after all. With keep, the keys are another holder's to use,
-// and nothing is logged out.
+// and nothing is logged out. Without, keys that cannot be read are kept, and so is the
+// session: dropped, nobody could log it out.
 func (m *Manager) Discard(ctx context.Context, key sessionKey, keep bool) error {
 	m.pairing.Lock()
 	defer m.pairing.Unlock()
@@ -146,7 +164,10 @@ func (m *Manager) Discard(ctx context.Context, key sessionKey, keep bool) error 
 	if row == nil || m.Get(key) != nil {
 		return errSessionGone
 	}
-	keys, _ := m.store.Session(key.owner, key.address).LoadSession(ctx)
+	keys, err := m.store.Session(key.owner, key.address).LoadSession(ctx)
+	if err != nil && !keep && !errors.Is(err, session.ErrNotFound) {
+		return err
+	}
 	if err := m.forget(ctx, m.newSession(*row)); err != nil {
 		return err
 	}

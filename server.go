@@ -290,10 +290,14 @@ func refusedForGood(err error) bool {
 // it to another holder instead. One Telegram ended is forgotten, its keys with it.
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	keep := r.URL.Query().Get("logout") == "false"
-	if key, _ := parseSessionKey(r.PathValue("session")); s.manager().Get(key) == nil {
+	key, _ := parseSessionKey(r.PathValue("session"))
+	if s.manager().settle(r.Context(), key); s.manager().Get(key) == nil {
 		switch err := s.manager().Discard(context.WithoutCancel(r.Context()), key, keep); {
 		case err == nil:
 			writeJSON(w, map[string]any{})
+			return
+		case errors.Is(err, errKeysUnavailable):
+			callRefused(w, err)
 			return
 		case !errors.Is(err, errSessionGone):
 			apiError(w, http.StatusInternalServerError, "", err.Error(), nil)
