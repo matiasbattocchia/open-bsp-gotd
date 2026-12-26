@@ -23,7 +23,7 @@ import (
 // What fails is tried again at once, and Telegram's faults are soon taken for good.
 func init() {
 	DELIVERY_BACKOFF = []time.Duration{2 * time.Millisecond, 10 * time.Millisecond}
-	FILE_WINDOW = 60 * time.Millisecond
+	FILE_RETRY = []time.Duration{time.Millisecond, 2 * time.Millisecond, 5 * time.Millisecond, 10 * time.Millisecond}
 	LAST_POSTS = 2 * time.Second
 	WORD_PATIENCE = 60 * time.Millisecond
 }
@@ -703,7 +703,7 @@ func TestAFileOutOfReachIsWaitedFor(t *testing.T) {
 	when(f, func(*tg.UploadGetFileRequest) (bin.Encoder, error) { return nil, tgerr.New(420, "FLOOD_WAIT_3000") })
 	b.hears(session, message(b.withFile(5, inTeam(), 4, "new")), message(b.wrote(6, inTeam(), bea.ID, "hi")))
 	eventually(t, "the other message goes by", func() bool { took, _ := r.seen(); return slices.Contains(took, external(teamChat, 6)) })
-	time.Sleep(2 * FILE_WINDOW)
+	time.Sleep(100 * time.Millisecond) // more than a file Telegram fails at is given
 	if rows, media := b.outboxed(); rows != 1 || media != 1 {
 		t.Fatalf("with its account flooded, %d rows and %d media are owed", rows, media)
 	}

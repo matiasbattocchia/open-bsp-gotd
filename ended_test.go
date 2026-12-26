@@ -84,6 +84,52 @@ func TestASessionTelegramEndsKeepsItsKeys(t *testing.T) {
 	}
 }
 
+// A session the store holds no keys for is over: its consumer hears so once, and nothing
+// dials, since a client with no keys makes new ones. One whose store cannot be read is
+// waited for, and connects on its own keys. Catches a session nobody can use that never
+// says so, and an account given up because a store was away.
+func TestASessionWithoutKeysIsOver(t *testing.T) {
+	b, f := newWiredBridge(t)
+	session := b.signIn(f, "acme")
+	do := func(statement string) {
+		if _, err := b.store.DB.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.restart(func() { do(`alter table bridge_auth rename to bridge_auth_away`) })
+	held := b.Get(testKey)
+	eventually(t, "it is locked", func() bool { return held.state() == stateLocked })
+	time.Sleep(100 * time.Millisecond) // a few tries
+	if held.state() != stateLocked || b.wordOf(session, "logged_out") != nil {
+		t.Errorf("a store out of reach ends a session: %v", b.said(session))
+	}
+	do(`alter table bridge_auth_away rename to bridge_auth`)
+	eventually(t, "it connects, and says so", func() bool { return len(b.said(session)) == 4 }) // connected, the stop, the lock
+	b.keepsKeysOf(session)
+
+	b.drain(session)
+	b.restart(func() { do(`delete from bridge_auth`) })
+	eventually(t, "it is over", func() bool { return b.Get(testKey) == nil })
+	calls := func() int {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.calls)
+	}
+	asked := calls()
+	b.restart()
+	word := b.wordOf(session, "logged_out")
+	if said := b.said(session); word == nil || word.Extra["cause"] != "unlinked" || word.Extra["reason"] != nil || !slices.Equal(said, []string{"disconnected", "logged_out"}) {
+		t.Errorf("the stream says %v, %+v", said, word)
+	}
+	resp, raw := b.request("GET", "/sessions/"+testKey.String(), "")
+	if resp.StatusCode != http.StatusNotFound || !strings.Contains(string(raw), `"ended":{"event":"logged_out","cause":"unlinked","at":`) {
+		t.Errorf("it answers %d %s", resp.StatusCode, raw)
+	}
+	if again := calls(); b.Get(testKey) != nil || again != asked {
+		t.Errorf("%d calls are made for it", again-asked)
+	}
+}
+
 // Its owner has the last word on a session Telegram ended: started again it goes on, on
 // its own key, from where it was and with its rule; deleted, nothing of it is left and
 // its authorization is logged out. Catches keys nobody can use again, and ones nobody can

@@ -180,14 +180,14 @@ func withoutLink(err error) error {
 
 // fetch downloads the dispatch's file, within FILE_MAX whatever anybody said of its
 // size, and answers what gives back the room it takes. The room is asked for once the
-// storage answers, never while waiting for it, and the storage has STALL to send some
-// more.
+// storage answers, never while waiting for it, and the storage has STORAGE_STALL to send
+// some more.
 func (o *sending) fetch(ctx context.Context) (data []byte, release func(), err error) {
 	from, err := mediaAddress(o.m.receiverOf(o.session), o.mediaURL)
 	if err != nil {
 		return nil, nil, err
 	}
-	fetching, moved, done := watched(ctx)
+	fetching, moved, done := watched(ctx, STORAGE_STALL)
 	defer done()
 	req, err := http.NewRequestWithContext(fetching, http.MethodGet, from, nil)
 	if err != nil {
@@ -249,7 +249,7 @@ func (o *sending) upload(ctx context.Context, file outgoingFile) (tg.InputMediaC
 	name := file.name()
 	var held tg.InputFileClass
 	if err := o.m.limited(ctx, o.session, familyMedia, func(ctx context.Context) (err error) {
-		ctx, moved, done := watched(ctx)
+		ctx, moved, done := watched(ctx, STALL)
 		defer done()
 		held, err = uploader.NewUploader(o.api).WithProgress(uploaded(moved)).FromBytes(ctx, name, file.data)
 		return whyEnded(ctx, err)

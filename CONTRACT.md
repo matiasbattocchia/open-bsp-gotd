@@ -37,8 +37,14 @@ document holds the bridge's column alone.
   bridge reads each from Telegram as it posts the item that names it. A file is
   never held whole: it crosses a part at a time, kept in the store from its second
   try on, while the receiver does not take it; one over 50 MB is kept nowhere, and
-  is tried once. So this bridge counts no tries at a file across restarts, as
-  open-bsp-whatsmeow does, whose files are decrypted whole in memory.
+  is tried once, and one over 100 MB is not posted, as on open-bsp-whatsmeow. So this
+  bridge counts no tries at a file across restarts, and has no room for a `GET` to
+  wait for, as open-bsp-whatsmeow does, whose files are decrypted whole in memory.
+  What Telegram does is told apart from what the receiver does. A file Telegram fails
+  at, leaves a part of unanswered for a minute, or takes 15 minutes over is asked for
+  again after 5 seconds, 1, 5 and 15 minutes, from the part it was at, and then its
+  message goes without it. A receiver that takes nothing for 30 seconds is waited for
+  as in any outage.
 - Every batch carries `session`, `<address>@<owner>`, and every word `session`,
   `owner`, `organization_id` and `address`.
 
@@ -366,7 +372,7 @@ keeps, or by one read of it.
 |---|---|
 | `connected` | when the session's connection is up and its catch-up started; on a pairing, `extra.device` names the authorization by its key's id, in hex: Telegram tells a session its own `hash` as 0 |
 | `disconnected` | the connection dropped, and gotd redials; `cause: "keys_unavailable"` once, for a session whose keys do not open (API.md, Sealing) |
-| `logged_out` | `cause`: `revoked` (`AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`), `expired` (`SESSION_EXPIRED`), `duplicated` (`AUTH_KEY_DUPLICATED`), `deleted` (`USER_DEACTIVATED`); `reason`, Telegram's own word. Telegram pushes none of these: the bridge says it when its next call is refused. The keys stay in the store, dialled by nobody ([below](#when-telegram-ends-a-session)) |
+| `logged_out` | `cause`: `revoked` (`AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`), `expired` (`SESSION_EXPIRED`), `duplicated` (`AUTH_KEY_DUPLICATED`), `deleted` (`USER_DEACTIVATED`); `reason`, Telegram's own word. Telegram pushes none of these: the bridge says it when its next call is refused. `unlinked`, with no `reason`, is a session the store was found to hold no keys for. Any other's keys stay in the store, dialled by nobody ([below](#when-telegram-ends-a-session)) |
 | `banned` | `USER_DEACTIVATED_BAN` |
 | `restricted` | Telegram froze the account (`FROZEN_METHOD_INVALID`, or the freeze its configuration names on connect): reads work, and a send answers `501` (`dispatch.sends`, false on the session). `connected` says it is over |
 | `profile` | the account's own, in a person's profile's shape: on its first connect in a process, daily since, and when `updateUser` names the account |

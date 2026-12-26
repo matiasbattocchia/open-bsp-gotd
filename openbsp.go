@@ -665,6 +665,32 @@ func (r moving) Read(into []byte) (int, error) {
 	return r.Reader.Read(into)
 }
 
+// offered is a body as a receiver takes it: it is let go once it takes nothing for
+// UPLOAD_STALL, and once it has all of it, given answer to say so. What Telegram takes to
+// hand over the next part is not the receiver's delay.
+type offered struct {
+	io.Reader
+	patience *time.Timer
+	answer   time.Duration
+}
+
+func (r offered) Read(into []byte) (int, error) {
+	r.patience.Stop()
+	n, err := r.Reader.Read(into)
+	if err == io.EOF {
+		r.patience.Reset(r.answer)
+	} else {
+		r.patience.Reset(UPLOAD_STALL)
+	}
+	return n, err
+}
+
+// answerWithin is how long a receiver has to answer for a file of so many bytes it took
+// whole: it may have yet to store it.
+func answerWithin(size int64) time.Duration {
+	return min(30*time.Second+time.Duration(size/1_000_000)*10*time.Second, 5*time.Minute)
+}
+
 // Upload hands a medium to the receiver's /media and answers the uri it is named by
 // from then on, in a file part or a profile. The part carries the medium's own type,
 // so the receiver names the bytes as what they are.
@@ -698,10 +724,13 @@ func (o *OpenBSP) Upload(ctx context.Context, medium Medium) (string, error) {
 		return "", err
 	}
 
-	ctx, moved, done := watched(ctx)
-	defer done()
-	whole := io.MultiReader(bytes.NewReader(body.Bytes()[:before]), moving{medium.Body, moved}, bytes.NewReader(body.Bytes()[before:]))
-	resp, err := o.post(ctx, o.mediaHTTP, mediaPath, form.FormDataContentType(), whole, int64(body.Len())+medium.Size)
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	patience := time.AfterFunc(UPLOAD_STALL, func() { cancel(errStalled) })
+	defer patience.Stop()
+	whole := io.MultiReader(bytes.NewReader(body.Bytes()[:before]), medium.Body, bytes.NewReader(body.Bytes()[before:]))
+	resp, err := o.post(ctx, o.mediaHTTP, mediaPath, form.FormDataContentType(),
+		offered{whole, patience, answerWithin(medium.Size)}, int64(body.Len())+medium.Size)
 	if err != nil {
 		return "", whyEnded(ctx, err)
 	}

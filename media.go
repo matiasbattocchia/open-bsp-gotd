@@ -34,20 +34,28 @@ const (
 	PICTURE_MAX = 10 << 20
 )
 
-// STALL is how long a transfer goes on with nothing moving: a part Telegram does not
-// answer, a storage or a receiver that takes or gives no more bytes. However long a file
-// takes, one that moves is waited for.
-var STALL = time.Minute
+// How long a transfer goes on with nothing moving, by who it waits on, as on
+// open-bsp-whatsmeow. However long a file takes, one that moves is waited for.
+var (
+	// STALL is how long Telegram may leave a part of a file unanswered.
+	STALL = time.Minute
+	// STORAGE_STALL is how long the storage a file is sent from may send nothing of it.
+	STORAGE_STALL = 20 * time.Second
+	// UPLOAD_STALL is how long a receiver may take nothing of a file it is offered.
+	UPLOAD_STALL = 30 * time.Second
+	// READ_STALL is how long a consumer may take nothing of a file it asked for.
+	READ_STALL = 10 * time.Second
+)
 
-// errStalled is a transfer in which nothing moved for STALL.
+// errStalled is a transfer in which nothing moved for as long as it may.
 var errStalled = fmt.Errorf("nothing moved for a while: %w", context.DeadlineExceeded)
 
-// watched is ctx for a transfer: it ends, for errStalled, once STALL passes with no
+// watched is ctx for a transfer: it ends, for errStalled, once after passes with no
 // call of moved.
-func watched(ctx context.Context) (_ context.Context, moved, done func()) {
+func watched(ctx context.Context, after time.Duration) (_ context.Context, moved, done func()) {
 	ctx, cancel := context.WithCancelCause(ctx)
-	timer := time.AfterFunc(STALL, func() { cancel(errStalled) })
-	return ctx, func() { timer.Reset(STALL) }, func() {
+	timer := time.AfterFunc(after, func() { cancel(errStalled) })
+	return ctx, func() { timer.Reset(after) }, func() {
 		timer.Stop()
 		cancel(nil)
 	}
@@ -142,7 +150,7 @@ func (d *download) next(ctx context.Context) ([]byte, error) {
 		}
 		var answer tg.UploadFileClass
 		err = under(ctx, d.session, familyMedia, func(ctx context.Context) (err error) {
-			ctx, _, done := watched(ctx)
+			ctx, _, done := watched(ctx, STALL)
 			defer done()
 			defer func() { err = whyEnded(ctx, err) }()
 			answer, err = api.UploadGetFile(ctx, &tg.UploadGetFileRequest{Location: where, Offset: d.offset, Limit: MEDIA_PART})
@@ -196,11 +204,31 @@ func (d *download) rest(ctx context.Context, part []byte, most int64) ([]byte, e
 	return data, nil
 }
 
-// fileReader reads a download as it comes, for a file too large to hold.
+// DOWNLOAD_LIMIT is how long Telegram may take over a file's parts, all of them, in one
+// try of a lane's: one that crawls moves all the while, and would hold up what is behind
+// it for as long as it crawls.
+var DOWNLOAD_LIMIT = 15 * time.Minute
+
+// errCrawled is a file that did not come within DOWNLOAD_LIMIT.
+var errCrawled = fmt.Errorf("it comes too slowly: %w", context.DeadlineExceeded)
+
+// fileReader reads a download as it comes, for a file too large to hold, within
+// DOWNLOAD_LIMIT of Telegram's time: what whoever takes it takes is not counted.
 type fileReader struct {
-	ctx  context.Context
-	d    *download
-	part []byte
+	ctx   context.Context
+	d     *download
+	part  []byte
+	spent time.Duration
+}
+
+// more reads the next part.
+func (r *fileReader) more() (err error) {
+	ctx, cancel := context.WithTimeoutCause(r.ctx, DOWNLOAD_LIMIT-r.spent, errCrawled)
+	defer cancel()
+	begun := time.Now()
+	r.part, err = r.d.next(ctx)
+	r.spent += time.Since(begun)
+	return err
 }
 
 func (r *fileReader) Read(into []byte) (int, error) {
@@ -208,8 +236,7 @@ func (r *fileReader) Read(into []byte) (int, error) {
 		if r.d.done {
 			return 0, io.EOF
 		}
-		var err error
-		if r.part, err = r.d.next(r.ctx); err != nil {
+		if err := r.more(); err != nil {
 			return 0, err
 		}
 	}
@@ -303,10 +330,32 @@ func (s *Server) handleMedium(w http.ResponseWriter, r *http.Request) {
 // session. Files are not held, so nothing waits for them here.
 var picturesHeld = semaphore.NewWeighted(4)
 
+// READ_PIECE is how much of a file its reader is given READ_STALL to take.
+const READ_PIECE = 64 << 10
+
+// reader is an answer whose reader is let go once it takes nothing for READ_STALL, and
+// may ask again: the file is there until its item is acknowledged.
+type reader struct {
+	http.ResponseWriter
+	takes *http.ResponseController
+}
+
+func (w reader) Write(p []byte) (written int, err error) {
+	for err == nil && written < len(p) {
+		_ = w.takes.SetWriteDeadline(time.Now().Add(READ_STALL))
+		var n int
+		n, err = w.ResponseWriter.Write(p[written:min(written+READ_PIECE, len(p))])
+		written += n
+	}
+	return written, err
+}
+
 // serve passes a medium on: whole when it is one part or its size is not known,
 // else part by part as it comes. One that fails after bytes went out cuts the
 // answer short of its Content-Length, which the consumer sees.
-func (d *download) serve(w http.ResponseWriter, r *http.Request, size, most int64, header func()) {
+func (d *download) serve(answer http.ResponseWriter, r *http.Request, size, most int64, header func()) {
+	w := reader{answer, http.NewResponseController(answer)}
+	defer w.takes.SetWriteDeadline(time.Time{}) // it is the connection's, and there may be more on it
 	part, err := d.next(r.Context())
 	if err == nil && size <= 0 && !d.done { // held whole, to say its size: a few at once
 		if err = picturesHeld.Acquire(r.Context(), 1); err == nil {

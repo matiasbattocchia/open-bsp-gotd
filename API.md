@@ -85,13 +85,13 @@ What the bridge can do, for every session it holds. Bearer as everywhere.
   the key that says so. Never `404`, which keeps its meaning of an unknown
   session, chat or peer.
 
-The two declarations, open-bsp-whatsmeow's as v0.4.0 serves it, at 2.0:
+The two declarations, open-bsp-whatsmeow's as v0.4.1 serves it, at 2.0:
 
 ```json
 {
   "contract": "2.0",
   "platform": "whatsapp",
-  "bridge": "open-bsp-whatsmeow/0.4.0",
+  "bridge": "open-bsp-whatsmeow/0.4.1",
   "delivery": ["push", "pull"],
   "pairing": {"methods": ["qr", "phone"], "steps": []},
   "window": {"default_hours": 12, "max_hours": 168},
@@ -210,9 +210,13 @@ sees the other's traffic or acknowledgements.
 
 ### Naming a session
 
-`{session}` in a path is `<address>@<owner>`, the owner percent-encoded:
-`5491155550100@acme`. A consumer builds it from what it already holds. The
-bridge answers it as `session` on pairing and on every batch and word.
+`{session}` in a path is the session's name. A bridge's is `<address>@<owner>`,
+the owner percent-encoded: `5491155550100@acme`. It is answered as `session` when
+the session is opened, by pairing or by import, and carried by every batch and word.
+
+A server may answer `session` with a name of its own that holds no number, so that
+none is in a path. A consumer uses the name it was answered in every path, and builds
+`<address>@<owner>` only where it was answered none.
 
 Contract 1's routes name a session by `{address}` alone. They keep working while
 one owner holds the number, and answer `409 ambiguous_session` once two do.
@@ -383,6 +387,10 @@ Its owner settles it:
 open-bsp-gotd keeps them. open-bsp-whatsmeow cannot: its library drops a device's
 keys as WhatsApp unlinks it.
 
+A session found at start with no keys in the store is over too, and says
+`logged_out` with `cause: "unlinked"`. One whose keys are there and do not open is
+not: it is `locked` until they do.
+
 ### The delivery window
 
 A session's `window_hours` is how long an item stays owed: unread in a pull
@@ -445,12 +453,15 @@ restart loses none. What the receiver answers decides what becomes of it:
   that the platform cannot hand over, costs its item the file alone, with no
   `gap`: the message arrives as `media_placeholder`, all else it said kept and
   the reason in `status.errors`; an edit's `file` has no `uri`; a profile, no
-  picture. So does one the receiver could not take before the window ended. A
-  medium over `media.max_bytes` is tried once.
+  picture. So does one the receiver could not take before the window ended, one
+  over 100 MB, and one the platform fails to hand over in five tries, the last of
+  them some twenty minutes after the first. A try takes 15 minutes at most, and a
+  medium over `media.max_bytes` has one.
 
 A push session answers a pull with `409 push_session`. A receiver should answer
-fast and do its work after: a post is given 30 seconds, and a medium as long as it
-keeps moving, a minute with no byte taken ending it.
+fast and do its work after. A post is given 30 seconds. A medium is given as long as
+it moves, 30 seconds with no byte taken ending it, and once the receiver has all of
+it, 30 seconds to answer and 10 more for each MB, 5 minutes at most.
 
 ### Pull
 
@@ -662,7 +673,7 @@ Contract 2 adds to every batch and word:
 
 | Field | On | |
 |---|---|---|
-| `session` | every batch and word | `<address>@<owner>` |
+| `session` | every batch and word | The session's name ([Naming a session](#naming-a-session)) |
 | `owner` | every word | `organization_id` carries the same, for contract 1 |
 | `chat_seen` | batches | A refused chat's announcement ([Seen chats](#seen-chats)) |
 | `request` | history batches | The history request they answer ([History](#history)) |
@@ -1207,11 +1218,13 @@ resolves to `GET /sessions/{session}/media/{id}` with the same bearer.
   knows of its content in `artifacts` ([Items](#items)).
 - History media: a bridge that cannot fetch them (WhatsApp's are often gone from
   its CDN) sends `media_placeholder`.
-- A `GET` may wait: for the platform where `media.fetch` is `lazy`, for other reads
-  where the bridge holds a file in memory as it answers it (WhatsApp). One in which
-  nothing moves is cut off, by either end. So give the `GET` of a large file
-  minutes, and ask again for one that failed before acknowledging its item: the
-  file is there until then, and gone after.
+- A `GET` may wait. Where `media.fetch` is `lazy` it waits for the platform. Where
+  the bridge holds a file in memory as it answers it (WhatsApp) it waits for other
+  reads: a file up to 4 MB for others as small, a larger one for the larger ones
+  asked before it. A reader that takes nothing of its file for 10 seconds is cut
+  off, and on WhatsApp so is one that takes 10 minutes over it. So give the `GET` of
+  a large file minutes, and ask again for one that failed before acknowledging its
+  item: the file is there until then, and gone after.
 - A push session's media are posted to its receiver before the item that names
   them, whatever `media.fetch` says, and named by the `uri` it answers
   ([Push](#push)).
@@ -1386,7 +1399,7 @@ carries `id`, its own and the same however often it is delivered, and
 |---|---|---|---|
 | `connected` | `device` on a pairing, none on a reconnect | yes (`device_jid` too, contract 1) | yes |
 | `disconnected` | `cause` when it is not a dropped link: `keys_unavailable` | The socket dropped; whatsmeow redials | The connection dropped; gotd redials |
-| `logged_out` | `cause`; `reason`, the platform's own code | `unlinked` (from the phone), `replaced` (the owner paired the number again, delivered elsewhere) | `revoked` (`AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`), `expired` (`SESSION_EXPIRED`), `duplicated` (`AUTH_KEY_DUPLICATED`), `deleted` (`USER_DEACTIVATED`) |
+| `logged_out` | `cause`; `reason`, the platform's own code, if it said one | `unlinked` (from the phone, or its device is gone from the store), `replaced` (the owner paired the number again, delivered elsewhere) | `revoked` (`AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`), `expired` (`SESSION_EXPIRED`), `duplicated` (`AUTH_KEY_DUPLICATED`), `deleted` (`USER_DEACTIVATED`), `unlinked` (its keys are gone from the store) |
 | `temporary_ban` | `code`, `expire` (seconds) | yes | none |
 | `banned` | | none | `USER_DEACTIVATED_BAN` |
 | `restricted` | | none | `FROZEN_METHOD_INVALID`: reads work, sends do not |
@@ -1451,6 +1464,8 @@ declares 2.1:
 | `conversation_name` on an edit | 2.0 promised it |
 | Push ([Push](#push)) | `id` and `timestamp` on every word, `session` on a medium's form, the `gap` cause `refused`, and what becomes of an item its receiver does not take. At 2.0 any answer but `408`, `429`, `500`, `502`, `503` and `504` drops the item in silence, a `500` after 5 minutes; redirects are followed; and a word or a medium is posted once |
 | A cursor the session was never answered ([Pull](#pull)) | It acknowledges nothing. At 2.0 it deletes all that is below it. In v0.4.1 |
+| Who waits for a file and who is cut off, and what becomes of one over 100 MB or that stops moving ([Media](#media), [Push](#push)) | In v0.4.1 |
+| `logged_out` of a session whose device or keys are gone from the store ([A session that ended](#a-session-that-ended)) | In v0.4.1 |
 | `504 unconfirmed`, with no `sent` ([Idempotency](#idempotency)) | At 2.0 a send whose answer was lost is a `503` with `sent: false`, though it may have gone out |
 | `sent: false` on every refused dispatch ([Errors](#errors)) | At 2.0 on some |
 | Another `media_url` or `engaged_until` under a key is the same send ([Idempotency](#idempotency)) | `media_url` in v0.4.1 |
@@ -1459,7 +1474,9 @@ declares 2.1:
 | `422 invalid` for a rule that names what nothing can match ([The rule](#the-rule)) | What is neither a number nor a JID |
 
 **Served by neither**, for a server that needs them: `artifacts` on a part
-([Items](#items)), and what one that hands over no files sends ([Media](#media)).
+([Items](#items)), what one that hands over no files sends ([Media](#media)), and a
+session name of the server's own ([Naming a session](#naming-a-session)). A consumer
+that builds the name, as 2.0 has it, gets `404 unknown_session` from such a server.
 
 **Served by Telegram alone**, whose platform has them; open-bsp-whatsmeow sends none
 and answers none:

@@ -329,10 +329,14 @@ func (m *Manager) keysEvery() time.Duration {
 	return KEYS_RETRY
 }
 
+// errNoKeys is a session whose store was read and holds no keys for it.
+var errNoKeys = errors.New("the store holds no keys for it")
+
 // unlock waits until the session's keys open, answering whether they did before
 // ctx ended. A session whose keys do not is locked: said once, tried every
 // KEYS_RETRY, and never connected, since a client told it has no keys makes new
-// ones. Keys that are not there at all are held the same way, for the same reason.
+// ones. One the store holds none for will never open: it is over, and its consumer
+// hears so. A store or a sealer that cannot be read says nothing of the sort.
 func (m *Manager) unlock(ctx context.Context, held *Session) bool {
 	for {
 		_, err := held.keys.LoadSession(ctx)
@@ -345,8 +349,9 @@ func (m *Manager) unlock(ctx context.Context, held *Session) bool {
 		if ctx.Err() != nil {
 			return false
 		}
-		if errors.Is(err, session.ErrNotFound) {
-			err = fmt.Errorf("the store holds no keys for it: %w", err)
+		if errors.Is(err, session.ErrNotFound) { // the store was read, and holds none
+			m.ended(ctx, held, errNoKeys)
+			return false
 		}
 		m.log.Error("a session is locked: its keys do not open", "session", held.key(), "again_in", m.keysEvery(), "error", err)
 		if !held.link.locked.Swap(true) {
@@ -532,9 +537,12 @@ func (m *Manager) froze(session *Session, state telegram.FreezeState) {
 	})
 }
 
-// ending is the word for a session Telegram ended, by what it refused the bridge's
-// call with.
+// ending is the word for a session that ended, by what Telegram refused the bridge's
+// call with, or for want of keys.
 func ending(err error) (event string, extra map[string]any) {
+	if errors.Is(err, errNoKeys) {
+		return "logged_out", map[string]any{"cause": "unlinked"}
+	}
 	reason := "AUTH_KEY_UNREGISTERED"
 	if refused, ok := tgerr.As(err); ok {
 		reason = refused.Type

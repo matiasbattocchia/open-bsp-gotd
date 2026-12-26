@@ -32,16 +32,16 @@ type endedSession struct {
 type endedBy struct {
 	Event  string `json:"event"`
 	Cause  string `json:"cause,omitempty"`
-	Reason string `json:"reason"`
+	Reason string `json:"reason,omitempty"`
 	At     string `json:"at"`
 }
 
-// ended is Telegram having ended the session: its consumer is told, and its row says so,
-// in one write, so that neither happens without the other. The session's client is
-// closed by now.
+// ended is the session being over, on Telegram's word or for want of keys: its consumer
+// is told, and its row says so, in one write, so that neither happens without the other.
+// The session's client is closed by now.
 func (m *Manager) ended(ctx context.Context, session *Session, cause error) {
 	event, extra := ending(cause)
-	m.log.Warn("a session ended: its keys are kept, and nothing dials with them", "session", session.key(), "word", event, "extra", extra)
+	m.log.Warn("a session ended: nothing dials for it, and what the store holds of it is kept", "session", session.key(), "word", event, "extra", extra)
 	by := endedBy{Event: event, At: stamp(m.now())}
 	by.Cause, _ = extra["cause"].(string)
 	by.Reason, _ = extra["reason"].(string)

@@ -27,7 +27,11 @@ import (
 // sessions hand over however many files, none waits for room, and none takes the process
 // down. One its receiver read and did not take is kept in the store from its next try on
 // (bridge_outbox_parts), so that an outage does not read the same file from Telegram
-// again at every one. One over MEDIA_MAX is kept nowhere, and is tried that once.
+// again at every one. One over MEDIA_MAX is kept nowhere, and is tried that once; one over
+// POSTED_MAX is not asked for at all, and its message says so in its place.
+
+// POSTED_MAX is the largest file a receiver is posted, open-bsp-whatsmeow's limit.
+const POSTED_MAX = 100 << 20
 
 // owedMedium is a medium a row names and its receiver has yet to be handed. Keep is one
 // whose bytes go through the store.
@@ -102,6 +106,9 @@ func (o *Outbox) handOver(session string, receiver *OpenBSP, medium owedMedium) 
 	ctx, cancel := context.WithCancel(o.life)
 	defer cancel()
 	large := medium.Size > MEDIA_MAX
+	if medium.Size > POSTED_MAX {
+		return "", &mediumError{medium: medium, unread: true, err: tooLarge(medium.Size)}
+	}
 	file, err := o.reading(ctx, session, &medium)
 	if err != nil {
 		return "", &mediumError{medium: medium, unread: true, err: err}
@@ -109,18 +116,19 @@ func (o *Outbox) handOver(session string, receiver *OpenBSP, medium owedMedium) 
 	uri, err := receiver.Upload(ctx, Medium{
 		Session: session, Folder: medium.folder, Name: medium.Name, MimeType: medium.MimeType, Body: file, Size: medium.Size,
 	})
-	unread, _ := file.err.Load().(error)
-	switch {
-	case err == nil:
+	if err == nil {
 		return uri, nil
-	case unread != nil:
-		return "", &mediumError{medium: medium, unread: true, once: large, err: unread}
-	case file.taken.Load() > 0 && !medium.keep && !large && deliveryVerdict(err) != refused:
+	}
+	lost := &mediumError{medium: medium, once: large, err: err}
+	if unread, _ := file.err.Load().(error); unread != nil {
+		lost.unread, lost.err = true, unread
+	}
+	if file.taken.Load() > 0 && !medium.keep && !large && deliveryVerdict(lost) != refused {
 		if keepErr := o.throughStore(medium.ID, medium.Size); keepErr != nil {
-			o.log.Warn("a medium its receiver could not take is read again from Telegram", "session", session, "error", keepErr)
+			o.log.Warn("a medium that did not cross is read from Telegram again whole", "session", session, "error", keepErr)
 		}
 	}
-	return "", &mediumError{medium: medium, once: large, err: err}
+	return "", lost
 }
 
 // measured reads a medium of so many bytes, no more, and remembers what went wrong with
@@ -374,8 +382,8 @@ func withPlaceholder(payload []byte, lost *mediumError) ([]byte, error) {
 
 // downloadVerdict reads why Telegram did not hand a medium over, as a receiver's answer
 // is read (deliveryVerdict): gone for good, or not the size it said; out of reach for now,
-// with the session's link down or its account flooded; or anything else, which is given
-// FILE_WINDOW.
+// with the session's link down or its account flooded; or anything else, a file that
+// stopped coming or comes too slowly among it, which is tried again on FILE_RETRY.
 func downloadVerdict(err error) verdict {
 	var (
 		large   tooLarge
@@ -385,6 +393,8 @@ func downloadVerdict(err error) verdict {
 	switch {
 	case errors.Is(err, errGone), errors.As(err, &large):
 		return refused
+	case errors.Is(err, errStalled), errors.Is(err, errCrawled):
+		return faulted
 	case errors.Is(err, errNotConnected), errors.Is(err, errKeysUnavailable), errors.As(err, &limited),
 		errors.Is(err, context.DeadlineExceeded), errors.As(err, &network):
 		return unreachable
@@ -408,10 +418,6 @@ func (m *Manager) openMedium(ctx context.Context, key string, medium StreamMediu
 		return nil, fmt.Errorf("%w: its session ended", errGone)
 	}
 	// a receiver at the other end of it waits out no rate of Telegram's
-	d := &download{m: m, session: session, source: medium.Source, offset: from, hurried: true}
-	part, err := d.next(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &fileReader{ctx: ctx, d: d, part: part}, nil
+	file := &fileReader{ctx: ctx, d: &download{m: m, session: session, source: medium.Source, offset: from, hurried: true}}
+	return file, file.more()
 }

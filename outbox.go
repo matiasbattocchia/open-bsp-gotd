@@ -79,10 +79,11 @@ var DELIVERY_BACKOFF = []time.Duration{
 }
 
 var (
-	// FILE_WINDOW is how long a message waits on a file Telegram keeps failing to hand
-	// over, link up and no flood: past it, it goes without. A file out of reach, or one
-	// the receiver cannot take yet, is waited for as the message is owed.
-	FILE_WINDOW = 5 * time.Minute
+	// FILE_RETRY is the wait before each further try at a file Telegram fails to hand
+	// over, link up and no flood: past the last, its message goes without it. The last ones
+	// are long, so that a data center's bad half hour costs nobody a file. A file out of
+	// reach, or one the receiver cannot take yet, is waited for as the message is owed.
+	FILE_RETRY = []time.Duration{5 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}
 	// WORD_PATIENCE is how long a word its receiver refuses (disowned) holds back what is
 	// behind it. One nobody could read, the receiver away or broken, holds it as long as
 	// it waits: what is behind would fare no better.
@@ -271,8 +272,8 @@ func (r *outboxRow) path() string {
 type retry struct {
 	failed int
 	next   time.Time
-	// Since when Telegram fails to hand over its file.
-	faultSince time.Time
+	// How many times Telegram failed to hand over its file.
+	faults int
 	// Since when, for a word, its receiver has refused it, and every other it was sent.
 	refusedSince time.Time
 }
@@ -495,6 +496,9 @@ func (o *Outbox) drain(session string, woken <-chan struct{}) {
 			o.leave(o.openbsp.at(row.webhookURL).Base(), answer.RetryAfter)
 		}
 		again := deliveryWait(r.failed)
+		if deliveryVerdict(err) == faulted {
+			again = FILE_RETRY[min(r.faults, len(FILE_RETRY))-1]
+		}
 		r.failed++
 		r.next = time.Now().Add(again)
 		l.retries[row.id] = r
@@ -506,12 +510,11 @@ func (o *Outbox) drain(session string, woken <-chan struct{}) {
 // content refused, or its session's window over. A medium's end is not its row's, which
 // goes on at once without it.
 func (o *Outbox) letGo(session string, row *outboxRow, r *retry, cause error) (bool, error) {
+	var lost *mediumError
+	medium := errors.As(cause, &lost)
 	why := deliveryVerdict(cause)
 	if why == faulted {
-		if r.faultSince.IsZero() {
-			r.faultSince = time.Now()
-		}
-		if time.Since(r.faultSince) >= FILE_WINDOW {
+		if r.faults++; r.faults > len(FILE_RETRY) {
 			why = refused
 		}
 	}
@@ -520,8 +523,6 @@ func (o *Outbox) letGo(session string, row *outboxRow, r *retry, cause error) (b
 		return false, err
 	}
 	log := o.log.With("session", session, "kind", row.kind, "row", row.id, "error", cause)
-	var lost *mediumError
-	medium := errors.As(cause, &lost)
 	switch late := o.now().Sub(row.queuedAt) >= terms.window; {
 	case why != refused && !late && !(medium && lost.once):
 		return false, nil
