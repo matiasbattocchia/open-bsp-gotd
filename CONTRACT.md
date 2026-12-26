@@ -172,7 +172,7 @@ The bridge sends each field when it knows it.
 | `conversation_members` | a basic group's `participants_count`, always on the update; a `-100` chat's when the update carries it, else one read of the chat (`channels.getFullChannel`) at most daily |
 | `conversation_admin` | the account is the chat's creator or one of its admins |
 | `conversation_broadcast` | a broadcast channel |
-| `conversation_community` | not sent, **gap**: Telegram has communities (a group's `linked_community_id`), and the bridge says nothing of them |
+| `conversation_community` | the title of the community a group belongs to (`linked_community_id`), as an update names it; one no update names is read from the account's own (`communities.getJoinedCommunities`), and a community the account is not in stays unnamed |
 | `conversation_username` | a group's or a channel's public `@handle`, without `@`; a direct chat's peer has `sender_username` |
 | `sender_phone` | the author's number, digits, when the update carries it: their own privacy decides |
 | `sender_bot` | the author is a bot |
@@ -243,7 +243,7 @@ for each of its lines (a table's cells parted by ` | `), with its marks as
 | `Collage`, `Slideshow`, `Cover`, `Details` | what they hold, a title `bold` | `blocks` |
 | `Map` | `<latitude>, <longitude>` | `location` |
 | `Embed`, `EmbedPost`, `Channel`, `RelatedArticles` | a link; `[embed]` for a page of its own | `url`; `article` for each |
-| A row of buttons | nothing: they are the message's choices ([Buttons](#buttons)) | `buttonRow` |
+| A row of buttons | their titles, on a line; they are the message's choices too ([Buttons](#buttons)) | `buttonRow` |
 | Any other | its name in brackets, `[inputMap]` | `unread: true` |
 
 A document that comes in part (`part`) is read whole (`messages.getRichMessage`), and
@@ -258,11 +258,12 @@ says `truncated` when Telegram does not hand it over.
 | `messageEntityTextUrl` | `link`, with `url` |
 | `messageEntityBlockquote` | `quote`, `collapsed: true` when folded |
 | `messageEntityMentionName` | `mention`, with `address` |
-| `messageEntityMention` (`@handle` in the text) | `mention`, no `address` |
+| `messageEntityMention` (`@handle` in the text) | `mention`, with `address` when the bridge has met them |
 | `messageEntityUrl`, `Email`, `Phone`, `Hashtag`, `Cashtag`, `BotCommand`, `BankCard` | `url`, `email`, `phone`, `hashtag`, `cashtag`, `bot_command`, `bank_card` |
 | `messageEntityCustomEmoji` | `custom_emoji`, with `id` |
 | `messageEntityFormattedDate` | `date`, with `date` |
 | `messageEntityTonAddress` | `ton_address` |
+| `textSubscript`, `textSuperscript`, `textMarked`, which only a document has | `subscript`, `superscript`, `marked` |
 | `messageEntityUnknown`, the marks of a compared text (`messageEntityDiff…`) | drops: no content, the text says it |
 
 A dispatch takes the same types. A `mention` with `address` goes out as the
@@ -316,6 +317,7 @@ the same.
 | `messageActionPhoneCall`, `messageActionConferenceCall` | `call: {state, kind, seconds}`: `ended`, `missed` or `rejected` (`started` for a conference still on); `audio` or `video` |
 | `messageActionGroupCall`, `messageActionGroupCallScheduled` | `call: {state}`: `started`, `scheduled`, `ended` with `seconds` |
 | `messageActionChatMigrateTo`, on the old id; `messageActionChannelMigrateFrom`, on the new | `moved: {to}`, `moved: {from}`: the group's upgrade. Both always pass the filter, and the new id takes the old one's verdict (API.md) |
+| `messageActionChangeCommunity` | `linked`, `unlinked`, `type: "parent_group"`, WhatsApp's word for a community: the one the group came into, the one it left |
 | `messageActionHistoryClear` | `view.cleared` |
 | `messageActionContactSignUp` | drops: no content, a person joining Telegram changes no chat |
 | `messageActionTopicCreate`, `messageActionTopicEdit` | `unknown`, the action's name: the contract has no topics |
@@ -539,8 +541,8 @@ a cell says what is Telegram's own.
 | A text | a message: its markdown, or the `entities` it brings, never both. `content.mentions` names somebody the text calls `@Name`. Telegram's limit is 4096 characters (1024 under a file): a longer one is `422 refused`, never cut |
 | … answering a message (`re_message_id`), `quote` | a reply, quoting the part given; to a message of another chat too. One gone meanwhile leaves a message that answers none, and a part that is not its words one that quotes none: `left_out` names what was |
 | … naming an option of a bot's message | the option's press ([Buttons](#buttons)) |
-| … `forwarded`, a `re_message_id` and nothing else | that message, forwarded as Telegram marks it, from any chat of the account's |
-| … `forwarded` with content | the content as it is, `left_out: ["forwarded"]`: WhatsApp marks what a sender says is forwarded, and Telegram only what it forwards itself |
+| … `forwarded`, with a `re_message_id` | that message, forwarded as Telegram marks it, from any chat of the account's. Content sent along is put aside, and `left_out` names it (`text`, `file`, `data`): WhatsApp marks what a sender says is forwarded, and Telegram only what it forwards itself, so the one body forwards on both. An original that is gone, or that may not be forwarded, is `422 refused` |
+| … `forwarded`, naming no message of this account's | the content as it is, `left_out: ["forwarded"]`, and `re_message_id` with it when there was one |
 | A file, kind `image` | a photo; as a file above 10 MB, or when Telegram does not take it for one (its shape, its format) |
 | … `audio` | a voice note when it is Opus in an Ogg file, its length read from it, whatever its name says; else a song |
 | … `video` | a video, its shape and length read from an MP4's headers; `round`, `animation` |

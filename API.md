@@ -48,6 +48,13 @@ Chat references are each platform's native spelling:
 
 A reference in a path is percent-encoded as one segment.
 
+**`+<E.164>` is the spelling of a phone number that both bridges take,** wherever a
+call names a person: a dispatch's `conversation_address`, a group's `members`, a path.
+It is how a consumer writes to somebody it has no chat with yet. Digits alone are
+WhatsApp's own reference and name a user's id on Telegram, so a consumer that has a
+number, and no address the bridge gave it, writes the `+`. The answer to a send names
+the chat's own reference, and items never carry the `+`.
+
 ## Versions and capabilities
 
 ### The header
@@ -141,7 +148,7 @@ open-bsp-gotd's, at 2.1:
 | `pairing.steps` | none | `code`, `password` | Telegram's login sends a code back, then an optional password |
 | `chats.list` | `seen`: every group, plus the other chats seen since pairing | `all`: the account's dialogs | WhatsApp keeps no chat list on the server |
 | `chats.join` | none | by invite link or `@handle` | |
-| `filter.followed_channels` | not declared | `watched` | A channel the account follows and does not run is delivered only when the rule's `watch` names it, whatever the mode and with no rule too ([How a rule judges](#how-a-rule-judges)). On WhatsApp it is no chat, and nothing of it is ever delivered |
+| `filter.followed_channels` | not declared | `watched` | A channel the account follows and does not run is delivered only when the rule's `watch` names it, whatever the mode and with no rule too ([How a rule judges](#how-a-rule-judges)). On WhatsApp the bridge drops what comes of it, and nothing of it is ever delivered |
 | `history.read` | none | `page`: synchronous pages | WhatsApp history lives on the phone |
 | `history.request` | `before_message`: through the phone, best effort | `since`: from the server, complete | |
 | `history.at_pairing` | yes | no | WhatsApp's pairing carries a history sync |
@@ -149,7 +156,7 @@ open-bsp-gotd's, at 2.1:
 | `people.kinds` | phone, LID | id, `@username`, phone | |
 | `people.picture_visibility` | no | yes | Telegram flags a picture as public or contacts-only |
 | `media.fetch` | `eager` | `lazy` | WhatsApp's media must be fetched and decrypted before its link expires |
-| `formatting` | not declared at 2.0; `inline` | `entities` | WhatsApp marks formatting inside the text (`*bold*`); Telegram keeps it beside the text ([Formatting](#formatting)) |
+| `formatting` | not declared at 2.0; `inline` | `entities` | WhatsApp marks formatting inside the text, which the bridge writes as Markdown (`**bold**`); Telegram keeps it beside the text ([Formatting](#formatting)) |
 | `revokes.chatless` | no | yes | Telegram names some deletes by message id alone |
 | `feeds` | not declared at 2.0; all eight | all eight | The lists a batch may carry ([Items](#items)), by the names they have there. A server that leaves one out never sends it, and one that declares no `feeds` sends them all |
 | `sessions.import`, `release` | no | yes, `import` while the operator enables it | Moving a live Telegram session between holders ([below](#moving-a-session-import-start-release)) |
@@ -180,7 +187,7 @@ sent nothing, and on no other. `capability` comes with `501`.
 | 409 | `push_session` | A pull read of a session that pushes |
 | 409 | `ambiguous_session` | A contract 1 route named an address that two owners hold |
 | 409 | `in_flight` | The same idempotency key, or a history request on the same chat, is running |
-| 409 | `outside_filter` | A send or a history request into a chat the rule refuses; watching the chat makes it succeed |
+| 409 | `outside_filter` | A send or a history request into a chat the rule refuses; watching the chat lets it through. The platform may refuse a send still: in a channel the account only follows, admins alone write |
 | 409 | `revision_conflict`, `session_exists`, `not_awaiting`, `no_anchor` | See their sections |
 | 413 | `too_large` | A medium over the `max_bytes` asked for; a request whose body is over 4 MB |
 | 422 | `invalid` | The bridge will not do this, and never will (an empty text, an unknown kind, a window past `max_hours`) |
@@ -460,10 +467,13 @@ restart loses none. What the receiver answers decides what becomes of it:
   that the platform cannot hand over, costs its item the file alone, with no
   `gap`: the message arrives as `media_placeholder`, all else it said kept and
   the reason in `status.errors`; an edit's `file` has no `uri`; a profile, no
-  picture. So does one the receiver could not take before the window ended, one
-  over 100 MB, and one the platform fails to hand over in five tries, the last of
-  them some twenty minutes after the first. A try takes 15 minutes at most, and a
-  medium over `media.max_bytes` has one.
+  picture. So does one the receiver could not take before the window ended, and one
+  over 100 MB.
+- **A medium the platform fails to hand over** costs the same. A bridge that
+  downloads on demand (`media.fetch: "lazy"`, Telegram) asks for it in five tries, the
+  last of them some twenty minutes after the first. A try takes 15 minutes at most,
+  and a medium over `media.max_bytes` has one. One that downloads at intake (`eager`,
+  WhatsApp) tries a few times in a row as the message arrives, and no more.
 
 A push session answers a pull with `409 push_session`. A receiver should answer
 fast and do its work after. A post is given 30 seconds. A medium is given as long as
@@ -538,8 +548,9 @@ data parts (`reaction`, `location`, `contacts`, `poll`, `poll_vote`,
 **A status** (`statuses`) says a message was sent, delivered, read or played. In a
 direct chat each is a time (`{"read": "…"}`); in a group, the time of each reader by
 address (`{"read": {"5491166660200": "…"}}`), or the time alone where the platform
-does not say whose it was. `by` is who read or played it: the account itself, on
-another of its devices, or the other side of a direct chat.
+does not say whose it was. `by`, on both platforms, is who read or played it: the
+account itself, on another of its devices, or the other side of a direct chat. A
+consumer reads it there, and never in the message's id.
 
 With `up_to: true` it speaks for every earlier message of its kind in its chat as
 well, on a platform that says how far a chat is read rather than which message
@@ -627,12 +638,15 @@ their text plain, and its formatting beside it:
 - The text is never rewritten into marks of any markup: the same message reads
   the same with or without its entities.
 - A dispatch carries `entities` the same way. One that carries none is read as
-  markdown (`**bold**`, `*italic*`, `~~strike~~`, `` `code` ``, `[text](url)`), as
-  on WhatsApp, and `entities: []` says the text is plain. A bridge whose
-  `formatting` is not `entities` ignores them.
+  Markdown (`**bold**`, `*italic*`, `~~strike~~`, `` `code` ``), as on WhatsApp, and
+  `entities: []` says the text is plain. `[text](url)` is a link on Telegram; WhatsApp
+  has none under a text, and sends it as it is written. A bridge whose `formatting` is
+  not `entities` ignores them.
 
-Where `formatting` is `inline` (WhatsApp), the marks are in the text itself
-(`*bold*`, `_italic_`, `~strike~`, `` `code` ``), and no `entities` come.
+Where `formatting` is `inline` (WhatsApp), the marks are in the text itself, and no
+`entities` come. They are Markdown's, the same a dispatch takes, and not the
+platform's own: `**bold**`, `_italic_`, `~~strike~~`, `` `code` ``. So one body says the
+same on both, and a text read back may be sent as it came.
 
 #### Documents
 
@@ -693,7 +707,7 @@ The facts each line carries, so a consumer can judge a line without a read:
 | `conversation_members` | the same | from the group's info | from the chat; a channel's count when Telegram gives it |
 | `conversation_admin` | the same | yes | yes |
 | `conversation_broadcast` | the same | a channel | a channel |
-| `conversation_community` | the same | the community a group belongs to | none |
+| `conversation_community` (`community` on a room line) | the same | the name of the community a group belongs to | the same |
 | `conversation_username` (`username` on a room line) | the same | none | a group's or a channel's public handle, by which anybody opens it |
 | `sender_username` | messages | none | yes |
 | `sender_phone` | messages | none: `sender_address` is it | when Telegram shows it to the account, digits |
@@ -776,7 +790,7 @@ throw away.
 |---|---|
 | `revision` | Required, the writer's own string, at most 128 bytes. The bridge stores it and echoes it verbatim. |
 | `mode` | Required: `none` (only what is watched) or `all` (everything not refused). |
-| `watch`, `ignore` | Chat references, spelled as items and `GET /chats` spell them. The account's own number, with `+` or without, is its own chat. A rule is matched by address and asks the platform nothing, so where a chat has no other name than its id (Telegram), an `@handle` or somebody's number would never match, and is `422 invalid`, here and at pairing. |
+| `watch`, `ignore` | Chat references, spelled as items and `GET /chats` spell them. The account's own number, with `+` or without, is its own chat. A rule is matched by address and asks the platform nothing, so where a chat has no other name than its id (Telegram), an `@handle` or somebody's number written `+<E.164>` would never match, and is `422 invalid`, here and at pairing. What the bridge cannot tell apart it keeps, and it matches nobody: digits alone, which are an id there, and a number with `+` in a pairing by QR, whose own number is learned last. |
 | `watch_only` | Under mode `all`, what passes only when watched: `broadcast`, a channel (on WhatsApp, one the account runs: the only ones that arrive); `min_members`, a group of at least that many members (`0` or absent: no limit). |
 | `if_revision` | Optional: write only if the stored revision is this one, else `409 revision_conflict`. |
 
@@ -1030,7 +1044,8 @@ The messages arrive on the stream as batches with `history: true` and
 `request`, then a `history_done` word:
 
 ```json
-{"event": "history_done", "session": "…", "owner": "acme", "organization_id": "acme", "address": "…",
+{"event": "history_done", "id": "9e4c1f20a7b35d68", "timestamp": "2026-12-23T18:07:12Z",
+ "session": "…", "owner": "acme", "organization_id": "acme", "address": "…",
  "extra": {"request": "a1b2c3d4e5f60718", "chat": "120363000000000001@g.us", "messages": 143, "reason": "since"}}
 ```
 
@@ -1092,7 +1107,10 @@ the account is in.
 The platform's refusals pass through: `403` when the account is no admin, `404`
 for a chat it is not in. What the
 consumer sees of a change afterwards is the chat's own room line. A change whose
-answer was lost is `504 unconfirmed`: read the chat before making it again.
+answer was lost is `504 unconfirmed`: read the chat before making it again. A group
+that was being made has no address to read: look for its `created` line, or for its
+name in `GET /chats`, before making another. So it is with one the platform made and
+did not name.
 
 ### What the bridge reads by itself
 
@@ -1140,13 +1158,26 @@ Idempotency-Key: 7f3a9c2e-6b1d-4e8a-9c0f-2d5b8e1a4c60
 - **`left_out`** lists what of the content the platform would not take, the rest
   sent without it: `re_message_id` (the message it answers is gone), `quote` (its
   words are not the message's), `forwarded` (words of one's own cannot be marked as
-  forwarded there). Absent, all of it went.
-- `forwarded: true` marks the content as forwarded where the platform lets a sender
-  (WhatsApp). Where only a message forwarded is marked (Telegram), a
-  `re_message_id` and no content of its own forwards that message, from whatever
-  chat it is in; any other content goes out as it is, `left_out: ["forwarded"]`.
+  forwarded there), `text`, `file` or `data` (the message named was forwarded in their
+  place). Absent, all of it went.
+- **To forward a message on either platform,** send its content with `forwarded: true`
+  and its `re_message_id`. WhatsApp sends the content, marked as forwarded. Telegram
+  marks only what it forwards itself, so the message `re_message_id` names is
+  forwarded, from whatever chat it is in, and the content is put aside, named in
+  `left_out`. There a forward needs no content; and one that names no message goes out
+  as its content, `left_out: ["forwarded"]`.
 - `POST /dispatch` (contract 1) takes the same body, finding the session by
   `record.organization_address`.
+
+What a platform takes in one message, past which the dispatch is a `422` and nothing
+is cut:
+
+| | WhatsApp | Telegram |
+|---|---|---|
+| A text | no limit the bridge knows | 4096 characters |
+| A caption under a file | the same | 1024 characters |
+| Contact cards | several in one | one: two in a dispatch are `422 invalid` |
+| A file | an image 5 MB, a sound or a video 16 MB, a sticker 500 kB, a document 100 MB | 100 MB of any kind; an image over 10 MB goes as a file |
 
 ### Watch it first
 
@@ -1216,9 +1247,10 @@ resolves to `GET /sessions/{session}/media/{id}` with the same bearer.
 - `media.fetch: "eager"`: the bridge downloads at intake (admitted chats only)
   and keeps the bytes with the item. A medium over `max_bytes` arrives as
   `media_placeholder`, the reason in `status`.
-- `media.fetch: "lazy"`: the bridge downloads on the `GET`. `?max_bytes=N`
-  answers `413 too_large` with `{size}` before downloading anything larger. An
-  expired platform reference is renewed by the bridge. A flood answers `429`.
+- `media.fetch: "lazy"`: the bridge downloads on the `GET`. An expired platform
+  reference is renewed by the bridge. A flood answers `429`.
+- `?max_bytes=N` answers `413 too_large` with `{size}` for anything larger, on both: no
+  byte of it is sent, nor downloaded where the bridge does not hold it yet.
 - No `media` among the capabilities: the server hands over no files. Each arrives as
   `media_placeholder` (`type: "data"`), its `file` with `mime_type`, `name` and `size`
   as far as they are known and no `uri`, its caption in `text`, and what the server
@@ -1475,12 +1507,20 @@ declares 2.1:
 | A cursor the session was never answered ([Pull](#pull)) | It acknowledges nothing. At 2.0 it deletes all that is below it. In v0.4.1 |
 | Who waits for a file and who is cut off, and what becomes of one over 100 MB or that stops moving ([Media](#media), [Push](#push)) | In v0.4.1 |
 | `logged_out` of a session whose device or keys are gone from the store ([A session that ended](#a-session-that-ended)) | In v0.4.1 |
-| `504 unconfirmed`, with no `sent` ([Idempotency](#idempotency)) | At 2.0 a send whose answer was lost is a `503` with `sent: false`, though it may have gone out |
+| `504 unconfirmed`, with no `sent` ([Idempotency](#idempotency)), on a room change too ([Rooms](#rooms)) | At 2.0 a send whose answer was lost is a `503` with `sent: false`, though it may have gone out, and a room change a `503` that invites a second group |
 | `sent: false` on every refused dispatch ([Errors](#errors)) | At 2.0 on some |
 | Another `media_url` or `engaged_until` under a key is the same send ([Idempotency](#idempotency)) | `media_url` in v0.4.1 |
 | `left_out` on a dispatch's answer ([Dispatch](#dispatch)) | |
 | `413 too_large` on a body over 4 MB, and `404 not_found` and `405 method_not_allowed` as JSON on what is no route ([Errors](#errors)) | |
+| `by` on a status ([Items](#items)) | At 2.0 only the message's id tells who read it |
+| `voice`, `round` and `animation` on a file ([Items](#items)) | WhatsApp says all three |
+| `+<E.164>` for a person, in a dispatch and among a group's members ([Principles](#principles)) | At 2.0 in paths alone; `422` elsewhere |
+| `address` as it was asked for, in `not_added` and `not_removed` ([Seats](#seats)) | At 2.0 the number as WhatsApp files it |
 | `422 invalid` for a rule that names what nothing can match ([The rule](#the-rule)) | What is neither a number nor a JID |
+| A group whose size cannot be read yet waits, where the rule asks for it ([How a rule judges](#how-a-rule-judges)) | At 2.0 it passes, whatever its size |
+| A send into a chat written another way than the platform files it, on `ignore` there, is refused ([Watch it first](#watch-it-first)) | At 2.0 the first spelling admitted is enough |
+| `max_bytes` on a media `GET` ([Media](#media)) | At 2.0 on a bridge that downloads on demand |
+| `webhook_url` is `http` or `https` ([Pairing](#pairing)) | At 2.0 any absolute URL is taken, and nothing is ever delivered to another |
 
 **Served by neither**, for a server that needs them: `artifacts` on a part
 ([Items](#items)), what one that hands over no files sends ([Media](#media)), and a
@@ -1493,7 +1533,7 @@ and answers none:
 | | |
 |---|---|
 | `entities` on a text, a caption, an edit and a dispatch ([Formatting](#formatting)) | WhatsApp's are in the text |
-| `up_to` and `by` on a status ([Items](#items)) | WhatsApp says each message, and its ids name the message's author, which tells who read it |
+| `up_to` on a status ([Items](#items)) | WhatsApp says each message |
 | `quote`, `forwarded_from`, `via_bot`, and `file` on an edit ([Items](#items)) | |
 | `rich` ([Documents](#documents)) | |
 | `row` on a button, the forms `inline_keyboard` and `reply_keyboard`, a press's `answer` ([A bot's buttons](#a-bots-buttons)) | |
