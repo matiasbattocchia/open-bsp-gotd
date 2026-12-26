@@ -539,6 +539,42 @@ func TestAReceiverThatIsAwayIsAskedOnceAtATime(t *testing.T) {
 	}
 }
 
+// A few rows a receiver keeps failing at say nothing of the receiver: what comes next is
+// posted at once, for as long as they fail. Catches a batch it answers 5xx to taken for an
+// outage, which held up the next by up to a minute.
+func TestABatchThatKeepsFailingHoldsUpNothing(t *testing.T) {
+	b := newBridge(t)
+	begun := time.Now()
+	r := newReceiver(t, func(post string) int {
+		if strings.HasPrefix(post, "bad") {
+			return http.StatusInternalServerError
+		}
+		return http.StatusOK
+	})
+	session, _ := b.pushing(r)
+	tries := func() int {
+		_, asked := r.seen()
+		return len(slices.DeleteFunc(asked, func(post string) bool { return !strings.HasPrefix(post, "bad") }))
+	}
+	for i := 1; i < RECEIVER_TRIES; i++ {
+		b.deliver(session, messageBatch(beaChat, fmt.Sprint("bad", i)))
+		from := tries()
+		eventually(t, "they are tried many times", func() bool {
+			if left := b.outbox.left(begun); len(left) != 0 {
+				t.Fatalf("with %d rows it fails at, the receiver is left alone: %v", i, left)
+			}
+			return tries() > from+4*RECEIVER_TRIES
+		})
+	}
+	b.deliver(session, messageBatch(beaChat, "good"))
+	eventually(t, "the next is taken", func() bool { took, _ := r.seen(); return slices.Contains(took, "good") })
+	r.answers(down)
+	b.deliver(session, messageBatch(beaChat, "one more"))
+	eventually(t, "a receiver that takes nothing is left alone", func() bool { return len(b.outbox.left(begun)) != 0 })
+	r.answers(takesAll)
+	b.owesNothing()
+}
+
 // A receiver hears of an account before anything of it. Catches a new account's first
 // messages refused by a receiver that does not know it yet.
 func TestAPairingsConnectedComesFirst(t *testing.T) {

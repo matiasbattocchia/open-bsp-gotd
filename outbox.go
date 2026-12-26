@@ -55,7 +55,7 @@ type Outbox struct {
 	mu     sync.Mutex
 	lanes  map[string]chan struct{} // by session key: a lane's wake
 	busy   map[string]time.Time     // by receiver: until when it is left alone
-	missed map[string]int           // by receiver: how many posts in a row said it takes nothing
+	missed map[string]*outage       // by receiver: what it failed to take since it last took anything
 	closed bool
 
 	// Closed by Close: every lane returns once nothing is due. life ends a post under
@@ -90,8 +90,9 @@ var (
 	// behind it. One nobody could read, the receiver away or broken, holds it as long as
 	// it waits: what is behind would fare no better.
 	WORD_PATIENCE = 5 * time.Minute
-	// RECEIVER_TRIES is how many posts in a row a receiver may fail to take before it is
-	// taken for away, whatever they said, and left alone on DELIVERY_BACKOFF (answers).
+	// RECEIVER_TRIES is how many different rows a receiver may fail to take, with none it
+	// took between them, before it is taken for away, whatever they said, and left alone on
+	// DELIVERY_BACKOFF (answers).
 	RECEIVER_TRIES = 5
 	// LAST_POSTS is how long a bridge that stops goes on posting what is due, the word
 	// that says so among it.
@@ -102,7 +103,7 @@ func NewOutbox(stream *Stream, openbsp *OpenBSP, log *slog.Logger) *Outbox {
 	life, cut := context.WithCancel(context.Background())
 	return &Outbox{
 		stream: stream, openbsp: openbsp, db: stream.db, log: log, now: stream.now,
-		lanes: make(map[string]chan struct{}), busy: make(map[string]time.Time), missed: make(map[string]int),
+		lanes: make(map[string]chan struct{}), busy: make(map[string]time.Time), missed: make(map[string]*outage),
 		closing: make(chan struct{}), life: life, cut: cut,
 	}
 }
@@ -315,12 +316,20 @@ func (l *lane) heard(row *outboxRow, r *retry, cause error) {
 	}
 }
 
-// answers notes what came of a post to a receiver: how long it asks to be left alone, or
-// that it is away. Each row waits out its own backoff, so a receiver that is down would be
-// asked once for each of the thousands it is owed; past RECEIVER_TRIES in a row that it
-// took none of, it is posted one at a time, however many it is owed and by whichever lane,
-// until it takes one. A few rows it fails at alone never leave the rest waiting.
-func (o *Outbox) answers(receiver string, cause error) {
+// outage is what a receiver failed to take since it last took anything: which rows, up to
+// RECEIVER_TRIES of them, and how often it was asked since they were that many.
+type outage struct {
+	rows  map[int64]bool
+	asked int
+}
+
+// answers notes what came of a row's post to a receiver: how long it asks to be left
+// alone, or that it is away. Each row waits out its own backoff, so a receiver that is
+// down would be asked once for each of the thousands it is owed; once it took none of
+// RECEIVER_TRIES of them, it is posted one at a time, however many it is owed and by
+// whichever lane, until it takes one. Fewer rows than that say nothing of the receiver,
+// however often it fails at them: the next is posted at once.
+func (o *Outbox) answers(receiver string, row int64, cause error) {
 	var (
 		lost   *mediumError
 		answer *ResponseError
@@ -336,8 +345,17 @@ func (o *Outbox) answers(receiver string, cause error) {
 	case verdict != unreachable:
 		delete(o.missed, receiver)
 	default:
-		if o.missed[receiver]++; o.missed[receiver] >= RECEIVER_TRIES {
-			wait = max(wait, deliveryWait(o.missed[receiver]-RECEIVER_TRIES))
+		missed := o.missed[receiver]
+		if missed == nil {
+			missed = &outage{rows: make(map[int64]bool)}
+			o.missed[receiver] = missed
+		}
+		if len(missed.rows) < RECEIVER_TRIES {
+			missed.rows[row] = true
+		}
+		if len(missed.rows) >= RECEIVER_TRIES {
+			wait = max(wait, deliveryWait(missed.asked))
+			missed.asked++
 		}
 	}
 	if until := time.Now().Add(wait); wait > 0 && until.After(o.busy[receiver]) {
@@ -506,7 +524,7 @@ func (o *Outbox) drain(session string, woken <-chan struct{}) {
 		log := o.log.With("session", session, "kind", row.kind, "row", row.id)
 		err = o.post(session, row)
 		if o.life.Err() == nil {
-			o.answers(o.openbsp.at(row.webhookURL).Base(), err)
+			o.answers(o.openbsp.at(row.webhookURL).Base(), row.id, err)
 		}
 		l.heard(row, r, err)
 		if err == nil {
