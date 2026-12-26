@@ -722,21 +722,19 @@ func TestEachFileOfADocumentHasItsTries(t *testing.T) {
 	b := newBridge(t)
 	r := newReceiver(t, takesAll)
 	session, _ := b.pushing(r)
-	tries := 0
+	tries := map[string]int{}
 	b.outbox.open = func(_ context.Context, _ string, medium StreamMedium, _ int64) (io.Reader, error) {
-		if medium.Name == "slow.jpg" {
-			if tries++; tries > len(FILE_RETRY) {
-				return strings.NewReader("slow"), nil
-			}
+		if tries[medium.Name]++; tries[medium.Name] > len(FILE_RETRY) {
+			return strings.NewReader(medium.Name), nil
 		}
 		return nil, tgerr.New(500, "INTERNAL")
 	}
 	b.deliver(session, messageBatch(beaChat, "a"),
-		StreamMedium{ID: "0000000000000001", MimeType: "image/jpeg", Name: "bad.jpg", Size: 4},
-		StreamMedium{ID: "0000000000000002", MimeType: "image/jpeg", Name: "slow.jpg", Size: 4})
+		StreamMedium{ID: "0000000000000001", MimeType: "image/jpeg", Name: "one", Size: 3},
+		StreamMedium{ID: "0000000000000002", MimeType: "image/jpeg", Name: "two", Size: 3})
 	b.owesNothing()
 	took, _ := r.seen()
-	expectPosts(t, "the receiver took", took, "media:slow", "a")
+	expectPosts(t, "the receiver took", took, "media:one", "media:two", "a")
 }
 
 // A file out of reach is waited for as long as its message is owed, the other messages

@@ -133,7 +133,12 @@ func TestAHolderThatStoodStillHoldsNothing(t *testing.T) {
 			}
 			return stood(time.Duration(seconds) * time.Second)
 		}
-		err := watchHold(nil, every, 9*time.Second, clock, func() error { asked++; return nil })
+		err := watchHold(nil, every, 9*time.Second, clock, func() error {
+			if asked++; asked > 10 {
+				return errors.New("it goes on asking")
+			}
+			return nil
+		})
 		if err == nil || asked != 3 {
 			t.Errorf("%s: it asks %d times, and says %v", name, asked, err)
 		}

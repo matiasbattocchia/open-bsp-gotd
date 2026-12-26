@@ -200,7 +200,8 @@ func TestAStartAsTheSessionEndsStartsItAgain(t *testing.T) {
 	}()
 	select {
 	case code := <-answered:
-		t.Errorf("it answers %d of a session that is being ended", code)
+		session.chats.mu.Unlock()
+		t.Fatalf("it answers %d of a session that is being ended", code)
 	case <-time.After(100 * time.Millisecond):
 	}
 	session.chats.mu.Unlock()
