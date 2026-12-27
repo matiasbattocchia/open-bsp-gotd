@@ -174,7 +174,7 @@ func TestAPairingAskedForAgainIsTheOneThatIsOpen(t *testing.T) {
 		_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"+54 9 11 5555-0100","window_hours":48}`)
 		again <- state
 	}()
-	time.Sleep(50 * time.Millisecond)
+	time.Sleep(300 * time.Millisecond) // gotd meanwhile sends its call again, twice or more
 	close(slow)
 	state := <-again
 	if _, third, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491155550100","window_hours":48}`); state.Status != pairNeedsCode ||

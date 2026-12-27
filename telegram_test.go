@@ -40,6 +40,7 @@ type fakeTelegram struct {
 	live      map[string]tgtest.Session // the newest connection of each key
 	signedIn  map[string]bool           // by auth key id
 	twiceUsed map[string]bool           // the keys two clients used at once
+	taken     map[[2]int64]bool         // by the client's session and the message's id
 	elsewhere int
 	account   *tg.User
 	state     tg.UpdatesState
@@ -70,7 +71,7 @@ func typeOf(req any) string {
 func newFakeTelegram(t *testing.T) *fakeTelegram {
 	f := &fakeTelegram{
 		t: t, answers: map[string]func(bin.Object, string) (bin.Encoder, error){},
-		live: map[string]tgtest.Session{}, signedIn: map[string]bool{}, twiceUsed: map[string]bool{},
+		live: map[string]tgtest.Session{}, signedIn: map[string]bool{}, twiceUsed: map[string]bool{}, taken: map[[2]int64]bool{},
 		account: &tg.User{Self: true, ID: testUser, AccessHash: 1, FirstName: "Ana", LastName: "Test", Phone: testPhone},
 		state:   tg.UpdatesState{Pts: 10, Qts: 0, Date: int(time.Now().Unix()), Seq: 1},
 	}
@@ -173,7 +174,8 @@ func (f *fakeTelegram) Invoke(ctx context.Context, input bin.Encoder, output bin
 // centers beside it, where the account is signed in with no key.
 //
 // It holds a client to what Telegram does. A key two clients use at once is the account's
-// no more: both hear AUTH_KEY_DUPLICATED.
+// no more: both hear AUTH_KEY_DUPLICATED. A call sent again, nothing being heard of it, has
+// the message id it had, and is taken once.
 func (f *fakeTelegram) serve(more ...int) {
 	f.t.Helper()
 	f.cluster = cluster.NewCluster(cluster.Options{Protocol: transport.Intermediate})
@@ -193,6 +195,9 @@ func (f *fakeTelegram) serve(more ...int) {
 		call := build()
 		if err := call.Decode(req.Buf); err != nil {
 			return err
+		}
+		if f.again(req) {
+			return server.SendAck(context.Background(), req.Session, req.MsgID)
 		}
 		if server != f.server {
 			f.mu.Lock()
@@ -243,6 +248,16 @@ func (f *fakeTelegram) serve(more ...int) {
 		cancel()
 		<-down
 	})
+}
+
+// again answers whether a call was taken before, by its message id.
+func (f *fakeTelegram) again(req *tgtest.Request) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	this := [2]int64{req.Session.ID, req.MsgID}
+	was := f.taken[this]
+	f.taken[this] = true
+	return was
 }
 
 // twice answers whether another client is using key beside session's: the connection it
