@@ -139,6 +139,11 @@ func openSQLite(ctx context.Context, databaseURL string, log *slog.Logger) (*Sto
 		dsn = "file:" + dsn
 	}
 
+	// Whatever umask the bridge was started with, the files it makes are its own user's
+	// alone: people's names and messages are in them, sealed keys or not. SQLite gives its
+	// -wal and -shm, made whenever it needs them, the mode of the database.
+	syscall.Umask(0o077)
+
 	// The hold comes first, before the database is opened at all: a process in
 	// standby touches nothing of the store, not even its journal.
 	release, err := holdFile(ctx, sqlitePath(dsn), log)

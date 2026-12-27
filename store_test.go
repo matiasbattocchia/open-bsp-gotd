@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -69,6 +70,23 @@ func TestAStandbyProcessStopsWhenAsked(t *testing.T) {
 	if store, err := OpenStore(ctx, "file:"+path, "", nil, quiet); err == nil {
 		store.Close()
 		t.Fatal("held a store another process holds")
+	}
+}
+
+// The store's files are for the bridge's own user to read, though its umask lets everyone:
+// the database, and what SQLite writes beside it. Catches messages and names any other
+// user of the machine may read.
+func TestTheStoresFilesAreItsOwnersAlone(t *testing.T) {
+	defer syscall.Umask(syscall.Umask(0))
+	path := filepath.Join(t.TempDir(), "gotd.db")
+	store := sqliteStore(t, path, "", nil)
+	defer store.Close()
+	for _, name := range []string{path, path + "-wal", path + "-shm", path + ".lock"} {
+		if fi, err := os.Stat(name); err != nil {
+			t.Error(err)
+		} else if fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s is %v", filepath.Base(name), fi.Mode())
+		}
 	}
 }
 

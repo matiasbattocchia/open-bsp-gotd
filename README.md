@@ -75,7 +75,7 @@ with it.
 
 | Env | Required | Description |
 | --- | --- | --- |
-| `DATABASE_URL` | yes | The store; the engine follows the scheme. `file:…` / `sqlite:…`: embedded SQLite, no server to run; put the file on a persistent volume, it holds the sessions. `postgres://…`: the `gotd` schema (`search_path` appended if absent); the hold is a session's advisory lock, so connect directly or through a pooler in session mode, never transaction mode |
+| `DATABASE_URL` | yes | The store; the engine follows the scheme. `file:…` / `sqlite:…`: embedded SQLite, no server to run; put the file on a persistent volume, it holds the sessions. The bridge makes it, and what SQLite keeps beside it, readable by its own user only, whatever the umask. `postgres://…`: the `gotd` schema (`search_path` appended if absent); the hold is a session's advisory lock, so connect directly or through a pooler in session mode, never transaction mode |
 | `BRIDGE_TOKEN` | yes | Shared bearer token, both ways: every call to the bridge carries it, and so do the bridge's posts |
 | `TELEGRAM_APP_ID`, `TELEGRAM_APP_HASH` | yes | The operator's Telegram application (my.telegram.org): its number and its 32 hex digits. Every session runs under it |
 | `LISTEN_ADDR` | no | Default `:$PORT` (PaaS convention) or `127.0.0.1:8082`, one port above open-bsp-whatsmeow's so both run on one machine. `unix:<path>` listens on a Unix socket only the bridge's own user may open |
