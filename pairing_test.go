@@ -25,14 +25,22 @@ func newWiredBridge(t *testing.T) (*bridge, *fakeTelegram) {
 	return b, f
 }
 
+// step is one call of a pairing, and where it leaves it. A pairing makes a key first,
+// seconds of a processor under -race: on a busy machine the bridge answers `pending`
+// before it is made, and is asked again, as a consumer does.
 func (b *bridge) step(method, path, body string) (int, PairingState, map[string]any) {
 	b.t.Helper()
-	resp, raw := b.request(method, path, body)
-	var state PairingState
-	var plain map[string]any
-	_ = json.Unmarshal(raw, &state)
-	_ = json.Unmarshal(raw, &plain)
-	return resp.StatusCode, state, plain
+	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(50 * time.Millisecond) {
+		resp, raw := b.request(method, path, body)
+		var state PairingState
+		var plain map[string]any
+		_ = json.Unmarshal(raw, &state)
+		_ = json.Unmarshal(raw, &plain)
+		if state.Status != pairPending || state.QRCode != "" || time.Now().After(deadline) {
+			return resp.StatusCode, state, plain
+		}
+		method, path, body = "GET", "/sessions/pending/"+state.Pairing, ""
+	}
 }
 
 // signIn pairs the test's account for an owner by phone, and answers its session,
