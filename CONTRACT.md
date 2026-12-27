@@ -403,6 +403,14 @@ exported again for its result, imported on another data center when Telegram
 says so (`loginTokenMigrateTo`), and a password, when the account has one,
 answers `needs_password`.
 
+Telegram signs in whoever scans a link there and then, before the bridge hears of it. So
+once a pairing's 10 minutes are over its last link is waited out, half a minute at most,
+and Telegram is asked whether anybody scanned it: that decides between `paired` and
+`error`, once. A pairing that fails logs its key out all the same, in case somebody did.
+A bridge that stops with a link on show logs it out too, and does not wait for it to
+lapse: whoever scans it in those seconds has a device nobody holds, to be ended from the
+phone.
+
 | Telegram says | `status` |
 |---|---|
 | `sentCodeTypeEmailCode` | `error`, `reason: "email_code_unsupported"`: the code went to the account's login email, which the bridge does not take |
@@ -411,7 +419,7 @@ answers `needs_password`.
 | `sentCodeTypeFirebaseSms`, with no other way offered | `error`, `reason: "code_type_unsupported"` |
 | `PHONE_NUMBER_INVALID` | `error`, `reason: "phone_invalid"` |
 | `PHONE_CODE_EXPIRED` | `error`, `reason: "code_expired"` |
-| `FLOOD_WAIT_X` on asking for a code | `error`, `reason: "flood"`, `retry_after`. The wait is the number's, and is remembered: no code is asked for until it ends, nor while a wait on the codes or passwords brought lasts |
+| `FLOOD_WAIT_X` on asking for a code | `error`, `reason: "flood"`, `retry_after`. The wait is the number's, and is remembered: no code is asked for until it ends, nor while a wait on the codes or passwords brought lasts. By QR it is every such pairing's |
 | `PHONE_NUMBER_BANNED` | `error`, `reason: "banned"` |
 | `auth.authorizationSignUpRequired` (no account behind the number) | `error`, `reason: "rejected"`: the bridge signs no one up |
 | `PHONE_CODE_INVALID`, `PASSWORD_HASH_INVALID` | `422 code_invalid`, `password_invalid`; the pairing waits for another |

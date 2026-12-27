@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gotd/td/bin"
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
@@ -29,10 +31,13 @@ import (
 // person to bring it, and a password where the account has one. By QR, the person
 // scans, and the password is the same.
 
-// PAIRING_TTL is how long a pairing may take; PAIRING_FIRST_WAIT how long the call
-// that starts one waits for its first state.
+// PAIRING_TTL is how long a pairing asks its person for a code, or shows one to be
+// scanned; PAIRING_LAST how long past it one that came in time has to sign in, its
+// password brought too; PAIRING_FIRST_WAIT how long the call that starts one waits for
+// its first state.
 const (
 	PAIRING_TTL        = 10 * time.Minute
+	PAIRING_LAST       = time.Minute
 	PAIRING_FIRST_WAIT = 30 * time.Second
 )
 
@@ -114,10 +119,15 @@ type PendingSession struct {
 	// The number it pairs by, "" by QR. It is the ask's, which another call may change
 	// (join) in all but this.
 	phone string
-	// Whether Telegram may hold the account signed in on the pairing's keys, and whose it
-	// is, by the answer that said so (signs). The pairing's own goroutine's.
+	// The pairings Telegram rates this one with (signIn): its number's; or, by QR, every one
+	// that shows a code, and once its own is scanned, itself alone.
+	rated string
+	// Whether Telegram may hold the account signed in on the pairing's keys, whose it is, by
+	// the answer that said so (signs), and until when a code it showed can be scanned. The
+	// pairing's own goroutine's.
 	signedIn bool
 	self     *tg.User
+	lapses   time.Time
 
 	mu    sync.Mutex
 	ask   PairingAsk
@@ -162,6 +172,12 @@ type pairingFailed struct {
 }
 
 func (e *pairingFailed) Error() string { return e.message }
+
+// errLapsed is a pairing whose person brought nothing in time.
+var errLapsed = &pairingFailed{reason: failTimeout, message: "the pairing did not finish in 10 minutes"}
+
+// byQR is what the pairings that show a code are rated by.
+const byQR = "qr"
 
 func (p *PendingSession) set(change func(*PairingState)) {
 	p.mu.Lock()
@@ -223,8 +239,8 @@ func (p *PendingSession) first(ctx context.Context) PairingState {
 	}
 }
 
-// Pair starts a pairing, and answers it: it goes on by itself, for PAIRING_TTL at
-// most.
+// Pair starts a pairing, and answers it: it goes on by itself, for PAIRING_TTL, and
+// PAIRING_LAST for what came in time. How it ends is final.
 //
 // A number has one pairing open at a time. Telegram counts the codes a number is sent,
 // and past a few refuses it any for hours, whoever asks: so a call made again, by a
@@ -233,7 +249,7 @@ func (p *PendingSession) first(ctx context.Context) PairingState {
 func (m *Manager) Pair(ask PairingAsk) *PendingSession {
 	id := randomID()
 	pending := &PendingSession{
-		ID: id, phone: ask.Phone, ask: ask, createdAt: m.now(), steps: make(chan pairingStep), changed: make(chan struct{}),
+		ID: id, phone: ask.Phone, rated: cmp.Or(ask.Phone, byQR), ask: ask, createdAt: m.now(), steps: make(chan pairingStep), changed: make(chan struct{}),
 		state: PairingState{Pairing: id, SessionID: id, Status: pairPending},
 	}
 	m.mu.Lock()
@@ -263,15 +279,15 @@ func (m *Manager) Pair(ask PairingAsk) *PendingSession {
 			retryAfter: retryAfter(PAIRING_TTL - m.now().Sub(other.createdAt))})
 		return pending
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(m.life, PAIRING_TTL)
+	m.finish(func() {
+		ctx, cancel := context.WithTimeout(m.life, m.pairingTTL+PAIRING_LAST)
 		defer cancel()
 		if err := m.pair(ctx, pending); err != nil {
 			failed := failure(ctx, err)
 			m.log.Warn("a pairing failed", "pairing", id, "reason", failed.reason, "error", err)
 			fail(failed)
 		}
-	}()
+	})
 	return pending
 }
 
@@ -289,7 +305,7 @@ func failure(ctx context.Context, err error) *pairingFailed {
 		return failed
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return &pairingFailed{reason: failTimeout, message: "the pairing did not finish in 10 minutes"}
+		return errLapsed
 	}
 	if wait, flood := heldBack(err); flood {
 		return &pairingFailed{reason: failFlood, message: err.Error(), retryAfter: retryAfter(wait)}
@@ -308,12 +324,15 @@ func failure(ctx context.Context, err error) *pairingFailed {
 
 // pair is a pairing, start to end: signed in, its client closed, the session kept.
 //
-// An account that signed in and is no session's in the end is signed out again: its
+// An account that signed in and is no session's in the end is signed out again, and so is
+// whoever may have scanned a code the pairing showed, once it can be scanned no more: its
 // person would see a device nobody holds.
 func (m *Manager) pair(ctx context.Context, pending *PendingSession) error {
-	if err := m.signInHeld(pending.phone, familyCodes); err != nil { // before a client is dialled for it
+	if err := m.signInHeld(pending.rated, familyCodes); err != nil { // before a client is dialled for it
 		return err
 	}
+	asking, enough := context.WithTimeout(ctx, m.pairingTTL)
+	defer enough()
 	keys := &session.StorageMemory{}
 	scans := tg.NewUpdateDispatcher()
 	scanned := qrlogin.OnLoginToken(scans)
@@ -322,9 +341,9 @@ func (m *Manager) pair(ctx context.Context, pending *PendingSession) error {
 	err := client.Run(ctx, func(ctx context.Context) error {
 		var err error
 		if pending.phone == "" {
-			err = m.signInByQR(ctx, pending, client, scanned)
+			err = m.signInByQR(ctx, asking, pending, client, scanned)
 		} else {
-			err = m.signInByPhone(ctx, pending, client)
+			err = m.signInByPhone(ctx, asking, pending, client)
 		}
 		if err != nil {
 			return err
@@ -336,13 +355,19 @@ func (m *Manager) pair(ctx context.Context, pending *PendingSession) error {
 		}
 		return err
 	})
-	if err == nil && self == nil { // gotd answers no error for a client that was stopped
+	switch {
+	case self != nil && !telegram.IsAuthLost(err): // it is signed in, however its client closed
+		err = nil
+	case err == nil: // gotd answers no error for a client that was stopped
 		err = errors.Join(ctx.Err(), errors.New("the pairing was cut short"))
 	}
 	kept, unread := keys.Bytes(nil)
 	if err != nil {
 		if pending.signedIn && unread == nil {
-			go m.unlink(sessionKey{owner: pending.asks().Owner}, kept)
+			m.finish(func() {
+				_ = sleep(m.life, time.Until(pending.lapses))
+				m.unlink(pending.asks().Owner, kept)
+			})
 		}
 		return err
 	}
@@ -350,34 +375,35 @@ func (m *Manager) pair(ctx context.Context, pending *PendingSession) error {
 		return fmt.Errorf("the pairing left no keys: %w", unread)
 	}
 	// The account is signed in: from here on it is the session's, whatever becomes of
-	// the pairing's time.
-	return m.completePairing(m.life, pending, self, kept)
+	// the pairing's time, or of the bridge's.
+	return m.completePairing(m.late, pending, self, kept)
 }
 
-// signInHeld is the refusal of a call of a number's sign-in while Telegram holds it back,
-// nil when it does not. No code is asked for while the number may bring none.
-func (m *Manager) signInHeld(phone string, family callFamily) error {
-	wait := m.limits.flooded(phone, familySignIns)
+// signInHeld is the refusal of a call of a sign-in while Telegram holds back those rated
+// with it, nil when it does not. No code is asked for while none may be brought.
+func (m *Manager) signInHeld(rated string, family callFamily) error {
+	wait := m.limits.flooded(rated, familySignIns)
 	if family == familyCodes {
-		wait = max(wait, m.limits.flooded(phone, familyCodes))
+		wait = max(wait, m.limits.flooded(rated, familyCodes))
 	}
-	if wait <= 0 || phone == "" { // "" is by QR: whose account it is nobody knows yet
+	if wait <= 0 {
 		return nil
 	}
 	return &rateLimited{family: family, wait: wait}
 }
 
 // signIn makes a call of a pairing's sign-in: a code asked for, or a code or a password
-// brought. Telegram rates them by the number, whoever asks and from whatever client. The
-// wait it asks for is remembered, and until it ends every pairing of the number is told of
-// it, with nothing asked: asking meanwhile makes it longer.
+// brought. Telegram rates them by the number, whoever asks and from whatever client; a
+// code to scan, which is nobody's yet, by the bridge that asks. The wait it asks for is
+// remembered, and until it ends every pairing it is of is told of it, with nothing asked:
+// asking meanwhile makes it longer.
 func (m *Manager) signIn(pending *PendingSession, family callFamily, call func() error) error {
-	if err := m.signInHeld(pending.phone, family); err != nil {
+	if err := m.signInHeld(pending.rated, family); err != nil {
 		return err
 	}
 	err := call()
-	if wait, flood := floodWait(err); flood && pending.phone != "" {
-		m.limits.flood(pending.phone, family, wait)
+	if wait, flood := floodWait(err); flood {
+		m.limits.flood(pending.rated, family, wait)
 	}
 	return err
 }
@@ -400,7 +426,7 @@ func (m *Manager) signs(pending *PendingSession, call func() (*tg.AuthAuthorizat
 
 // signInByPhone signs in with a code Telegram sends the account, and its password
 // when it has one.
-func (m *Manager) signInByPhone(ctx context.Context, pending *PendingSession, client *telegram.Client) error {
+func (m *Manager) signInByPhone(ctx, asking context.Context, pending *PendingSession, client *telegram.Client) error {
 	phone := pending.phone
 	var sent tg.AuthSentCodeClass
 	if err := m.signIn(pending, familyCodes, func() (err error) {
@@ -414,7 +440,7 @@ func (m *Manager) signInByPhone(ctx context.Context, pending *PendingSession, cl
 		return err
 	}
 	for {
-		step, err := pending.step(ctx, pairNeedsCode)
+		step, err := pending.step(asking, pairNeedsCode)
 		if err != nil {
 			return err
 		}
@@ -592,20 +618,31 @@ func (m *Manager) signInByPassword(ctx context.Context, pending *PendingSession,
 	}
 }
 
-// signInByQR shows a login link, renewed before it lapses, until the person scans
-// it with their phone.
-func (m *Manager) signInByQR(ctx context.Context, pending *PendingSession, client *telegram.Client, scanned qrlogin.LoggedIn) error {
-	qr := qrlogin.NewQR(client.API(), m.cfg.AppID, m.cfg.AppHash, qrlogin.Options{Migrate: client.MigrateTo})
-	err := m.signs(pending, func() (*tg.AuthAuthorization, error) {
-		return qr.Auth(ctx, scanned, func(_ context.Context, token qrlogin.Token) error {
-			pending.set(func(s *PairingState) { s.QRCode = token.URL() })
-			return nil
-		})
+// signInByQR shows a login link, renewed as it lapses, until the person scans it with
+// their phone, or asking ends. The last one shown is waited out: a new one is Telegram's
+// answer that nobody scanned the one before, which can be scanned no more, so the pairing
+// ends knowing whether anybody did.
+func (m *Manager) signInByQR(
+	ctx, asking context.Context, pending *PendingSession, client *telegram.Client, scanned qrlogin.LoggedIn,
+) error {
+	links := tg.NewClient(telegram.InvokeFunc(func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
+		return m.signIn(pending, familySignIns, func() error { return client.Invoke(ctx, input, output) })
+	}))
+	qr := qrlogin.NewQR(links, m.cfg.AppID, m.cfg.AppHash, qrlogin.Options{Migrate: client.MigrateTo})
+	answer, err := qr.Auth(ctx, scanned, func(_ context.Context, link qrlogin.Token) error {
+		if asking.Err() != nil {
+			return errLapsed
+		}
+		// Whoever scans it is signed in there and then, before the bridge hears of it.
+		pending.signedIn, pending.lapses = true, link.Expires()
+		pending.set(func(s *PairingState) { s.QRCode = link.URL() })
+		return nil
 	})
-	if err != nil && ctx.Err() != nil { // nobody scanned it
-		pending.signedIn = false
+	if answer != nil {
+		pending.self, _ = answer.User.(*tg.User)
 	}
 	if tgerr.Is(err, "SESSION_PASSWORD_NEEDED") {
+		pending.rated = pending.ID
 		if err := m.askPassword(ctx, pending, client); err != nil {
 			return err
 		}
@@ -619,6 +656,9 @@ func (p *PendingSession) step(ctx context.Context, state string) (pairingStep, e
 	for {
 		select {
 		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return pairingStep{}, errLapsed
+			}
 			return pairingStep{}, ctx.Err()
 		case step := <-p.steps:
 			if step.awaited() == state {
@@ -752,7 +792,7 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 		kind, sealed, err = m.store.seal(ctx, keys, sealAAD(row.key.owner, row.key.address))
 		return err
 	}); keepErr != nil {
-		go m.unlink(row.key, keys)
+		m.finish(func() { m.unlink(row.key.owner, keys) })
 		return &pairingFailed{reason: failRejected, message: fmt.Sprintf("the account signed in, and its keys could not be sealed: it is signed out again: %v", err)}
 	}
 
@@ -777,7 +817,7 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 		if old != nil && !old.stopped.Load() {
 			m.run(old, 0)
 		}
-		go m.unlink(row.key, keys)
+		m.finish(func() { m.unlink(row.key.owner, keys) })
 		return &pairingFailed{reason: failRejected, message: fmt.Sprintf("the account signed in, and the session could not be kept: it is signed out again: %v", err)}
 	}
 	if old != nil {
@@ -854,7 +894,7 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 		m.log.Warn("a replaced session is not logged out, its keys closed or never started here: the account lists it until it lapses", "session", row.key)
 	}
 	if oldKeys != nil {
-		go m.unlink(row.key, oldKeys)
+		m.finish(func() { m.unlink(row.key.owner, oldKeys) })
 	}
 	return nil
 }
@@ -870,13 +910,14 @@ func (m *Manager) words(session *Session, words ...SessionEvent) owed {
 	return says
 }
 
-// unlink logs an authorization out of Telegram: a replaced session's, or one that came to
-// be no session's.
-func (m *Manager) unlink(key sessionKey, keys []byte) {
-	ctx, cancel := context.WithTimeout(m.life, UNLINK_WAIT)
+// unlink logs an authorization out of Telegram, on the manager's late time: a replaced
+// session's, or one that came to be no session's, by its owner's pairing.
+func (m *Manager) unlink(owner string, keys []byte) {
+	ctx, cancel := context.WithTimeout(m.late, UNLINK_WAIT)
 	defer cancel()
 	if err := m.logOut(ctx, keys); err != nil {
-		m.log.Warn("an authorization no session has is not logged out: the account lists it until it lapses", "session", key, "error", err)
+		m.log.Warn("an authorization no session has is not logged out: the account lists it until it lapses",
+			"owner", owner, "device", hex.EncodeToString(homeKey(ctx, keys).id), "error", err)
 	}
 }
 

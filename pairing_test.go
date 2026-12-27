@@ -360,6 +360,231 @@ func TestPairingByQRWaitsForTheScan(t *testing.T) {
 	}
 }
 
+// scan is a phone that reads the code a pairing shows.
+type scan struct {
+	mu   sync.Mutex
+	key  string // the pairing's
+	done bool
+	// What the pairing is answered once its code is scanned, the account when nil.
+	answer bin.Encoder
+	// Somebody scans the first code right after the pairing was given the second.
+	late  bool
+	shown map[string]bool
+	ended map[string]bool // the keys logged out
+}
+
+// takesScans makes the fake show codes, each for lives, and log out who asks.
+func (f *fakeTelegram) takesScans(lives time.Duration) *scan {
+	s := &scan{shown: map[string]bool{}, ended: map[string]bool{}}
+	whenBy(f, func(_ *tg.AuthExportLoginTokenRequest, key string) (bin.Encoder, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.key = key
+		switch {
+		case s.done && s.answer != nil:
+			return s.answer, nil
+		case s.done:
+			return &tg.AuthLoginTokenSuccess{Authorization: &tg.AuthAuthorization{User: f.account}}, nil
+		case s.late && s.shown[key]:
+			f.admit(key)
+		}
+		s.shown[key] = true
+		return &tg.AuthLoginToken{Token: []byte("token"), Expires: int(time.Now().Add(lives).Unix())}, nil
+	})
+	whenBy(f, func(_ *tg.AuthLogOutRequest, key string) (bin.Encoder, error) {
+		f.end(key)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.ended[key] = true
+		return &tg.AuthLoggedOut{}, nil
+	})
+	return s
+}
+
+// scans signs the account in on the pairing's key, as a scan does before the pairing hears
+// of it, which told makes it.
+func (f *fakeTelegram) scans(s *scan, told bool) {
+	s.mu.Lock()
+	s.done = true
+	key := s.key
+	s.mu.Unlock()
+	f.admit(key)
+	if told {
+		f.push(key, &tg.UpdateLoginToken{})
+	}
+}
+
+func (s *scan) loggedOut() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ended[s.key]
+}
+
+// A stop that comes between the scan and the save cuts neither the save nor the logout: an
+// account the pairing knows is a session of the next start, and one it does not know yet is
+// logged out. Catches a login in the account's list that no session here has.
+func TestAStopLeavesNoLoginUnheld(t *testing.T) {
+	t.Run("signed in", func(t *testing.T) {
+		b, f := newWiredBridge(t)
+		code := f.takesScans(30 * time.Second)
+		if _, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme"}`); state.QRCode == "" {
+			t.Fatalf("answered %+v", state)
+		}
+		asked, once := make(chan struct{}), sync.Once{}
+		when(f, func(*tg.UsersGetUsersRequest) (bin.Encoder, error) {
+			once.Do(func() { close(asked) })
+			return lineDrops{}, nil
+		})
+		f.scans(code, true)
+		<-asked
+		b.restart(func() {
+			when(f, func(*tg.UsersGetUsersRequest) (bin.Encoder, error) {
+				return &tg.UserClassVector{Elems: []tg.UserClass{f.account}}, nil
+			})
+		})
+		if b.Get(testKey) == nil {
+			t.Fatalf("no session is kept (logged out: %v)", code.loggedOut())
+		}
+		eventually(t, "it connects", func() bool { return b.Get(testKey).state() == stateConnected })
+		if code.loggedOut() {
+			t.Error("it is logged out too")
+		}
+	})
+	t.Run("not known yet", func(t *testing.T) {
+		b, f := newWiredBridge(t)
+		code := f.takesScans(30 * time.Second)
+		code.answer = lineDrops{}
+		if _, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme"}`); state.QRCode == "" {
+			t.Fatalf("answered %+v", state)
+		}
+		shown := f.count("auth.exportLoginToken")
+		f.scans(code, true)
+		eventually(t, "the sign-in is asked for", func() bool { return f.count("auth.exportLoginToken") > shown })
+		b.close()
+		if !code.loggedOut() {
+			t.Error("the account stays signed in")
+		}
+		b.open()
+	})
+}
+
+// A code scanned in time counts, though the pairing's time ended before it heard of it; and
+// a pairing nobody scanned in time ends once its last code can be scanned no more, and its
+// key is logged out, in case somebody did. Catches a login nobody holds, and a scan answered
+// as if there had been none.
+func TestAScanInTheLastMomentCounts(t *testing.T) {
+	b, f := newWiredBridge(t)
+	var code *scan
+	// pairs shows a code that outlives the pairing's time. A busy machine may take all of it
+	// to show the first one: it is given more, then.
+	pairs := func() string {
+		for b.pairingTTL = time.Second; ; b.pairingTTL *= 2 {
+			code = f.takesScans(b.pairingTTL + 2*time.Second)
+			_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme"}`)
+			if state.QRCode != "" {
+				return "/sessions/pending/" + state.Pairing
+			}
+			if state.Reason != failTimeout {
+				t.Fatalf("answered %+v", state)
+			}
+		}
+	}
+	ends := func(path string) (state PairingState) {
+		eventually(t, "the pairing ends", func() bool {
+			_, state, _ = b.step("GET", path, "")
+			return state.Status == pairPaired || state.Status == pairError
+		})
+		return state
+	}
+
+	path := pairs()
+	time.Sleep(b.pairingTTL)
+	f.scans(code, false)
+	if state := ends(path); state.Status != pairPaired || state.Address != testAddress {
+		t.Errorf("a scan in the last moment answers %+v", state)
+	}
+
+	path = pairs()
+	code.mu.Lock()
+	code.late = true
+	code.mu.Unlock()
+	if state := ends(path); state.Reason != failTimeout {
+		t.Errorf("with no scan in time it answers %+v", state)
+	}
+	eventually(t, "whoever scanned it later is logged out", func() bool { return code.loggedOut() })
+	if state := ends(path); state.Reason != failTimeout {
+		t.Errorf("and later, %+v", state)
+	}
+}
+
+// A wait Telegram asks for by QR is remembered as one by number is: another code is not
+// asked for by any pairing, nor another password brought by the one that was told. A
+// number's pairings, and the QR of whoever scanned nothing yet, go on. Catches a wait made
+// longer by asking.
+func TestAFloodByQRIsRemembered(t *testing.T) {
+	b, f := newWiredBridge(t)
+	var past atomic.Int64
+	b.limits.now = func() time.Time { return time.Now().Add(time.Duration(past.Load())) }
+	pair := func(more string) PairingState {
+		_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme"`+more+`}`)
+		return state
+	}
+	when(f, func(*tg.AuthExportLoginTokenRequest) (bin.Encoder, error) {
+		return nil, tgerr.New(420, "FLOOD_WAIT_3600")
+	})
+	if state := pair(""); state.Reason != failFlood || state.RetryAfter != 3600 {
+		t.Fatalf("a flood answers %+v", state)
+	}
+	past.Store(int64(20 * time.Minute))
+	if state := pair(""); state.Reason != failFlood || state.RetryAfter > 2400 || state.RetryAfter < 2300 {
+		t.Errorf("while it lasts, another pairing answers %+v", state)
+	}
+	if n := f.count("auth.exportLoginToken"); n != 1 {
+		t.Errorf("Telegram is asked %d times", n)
+	}
+	f.takesCode("12345", false)
+	if state := pair(`,"phone_number":"5491155550100"`); state.Status != pairNeedsCode {
+		t.Errorf("by number, a pairing answers %+v", state)
+	}
+
+	past.Store(int64(61 * time.Minute))
+	scanned := map[string]bool{}
+	var key string
+	whenBy(f, func(_ *tg.AuthExportLoginTokenRequest, by string) (bin.Encoder, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if key = by; scanned[key] {
+			return nil, tgerr.New(401, "SESSION_PASSWORD_NEEDED")
+		}
+		return &tg.AuthLoginToken{Token: []byte("token"), Expires: int(time.Now().Add(30 * time.Second).Unix())}, nil
+	})
+	when(f, func(*tg.AuthCheckPasswordRequest) (bin.Encoder, error) { return nil, tgerr.New(420, "FLOOD_WAIT_600") })
+	state := pair("")
+	if state.QRCode == "" {
+		t.Fatalf("once it ended a pairing answers %+v", state)
+	}
+	f.mu.Lock()
+	scanned[key] = true
+	f.mu.Unlock()
+	f.push(key, &tg.UpdateLoginToken{})
+	path := "/sessions/pending/" + state.Pairing
+	eventually(t, "it asks for the password", func() bool {
+		_, state, _ := b.step("GET", path, "")
+		return state.Status == pairNeedsPassword
+	})
+	for range 2 {
+		if status, _, body := b.step("POST", path, `{"password":"right"}`); status != http.StatusTooManyRequests || body["code"] != "rate_limited" {
+			t.Errorf("a password answers %d %v", status, body)
+		}
+	}
+	if n := f.count("auth.checkPassword"); n != 1 {
+		t.Errorf("Telegram is brought %d passwords", n)
+	}
+	if state := pair(""); state.QRCode == "" {
+		t.Errorf("another account's pairing answers %+v", state)
+	}
+}
+
 // An account Telegram names no number for is paired all the same: nothing says a phone,
 // and `self` in the rule it was paired with opens its own chat alone, which only the scan
 // told. Catches an account named by its number, and a rule that waits for an address its

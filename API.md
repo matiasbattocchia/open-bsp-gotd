@@ -272,7 +272,9 @@ one owner holds the account, and answer `409 ambiguous_session` once two do.
 | `error` | `reason`, `error` (text) | Start again |
 
 `GET /sessions/pending/{pairing}` answers the current state. A pairing that has
-not finished in 10 minutes is `error`, `reason: "timeout"`.
+not finished in 10 minutes is `error`, `reason: "timeout"`. `paired` and `error` are
+final: a code scanned in time counts, and one scanned after an `error` leaves no device
+on the account.
 
 Where the platform sends a code (`pairing.steps` has `code`), a number has one pairing
 open at a time, since a number that is sent many codes is soon sent none. A `POST
@@ -313,7 +315,7 @@ logged.
 | `email_setup_required` | Telegram | Telegram asks this account to set a login email first; the bridge does not do that |
 | `payment_required` | Telegram | Telegram would only send the code by paid SMS |
 | `code_type_unsupported` | Telegram | A delivery a server cannot receive (Firebase SMS) |
-| `flood` | Telegram | `retry_after` says when a code can be asked again. Until then every pairing of the number answers the same, and the platform is not asked |
+| `flood` | Telegram | `retry_after` says when a code can be asked again. Until then every pairing of the number, or by QR when it was one by QR, answers the same, and the platform is not asked |
 | `banned` | both | |
 | `rejected` | both | Anything else the platform refused, its words in `error`; also a pairing the bridge could not finish, or could not save, its store or its sealer out of reach, which it unlinks: a session the account had goes on |
 
@@ -799,7 +801,7 @@ throw away.
 |---|---|
 | `revision` | Required, the writer's own string, at most 128 bytes. The bridge stores it and echoes it verbatim. |
 | `mode` | Required: `none` (only what is watched) or `all` (everything not refused). |
-| `watch`, `ignore` | Chat references, spelled as items and `GET /chats` spell them, or `self`, the account's own chat, on both platforms. A rule is matched by address and asks the platform nothing, so what could never match is `422 invalid`, here and at pairing: what is no reference at all and, where a chat has no other name than its id (Telegram), an `@handle` or a number written `+<E.164>`. |
+| `watch`, `ignore` | Chat references, spelled as items and `GET /chats` spell them, or `self`, the account's own chat, on both platforms. A rule is matched by address and asks the platform nothing, so what could never match is `422 invalid`, here and at pairing: what is no reference at all and, where a chat has no other name than its id (Telegram), an `@handle` or a number written `+<E.164>`. Digits alone are an id there: a phone number written so is taken, and matches nobody. |
 | `watch_only` | Under mode `all`, what passes only when watched: `broadcast`, a channel (on WhatsApp, one the account runs: the only ones that arrive); `min_members`, a group of at least that many members (`0` or absent: no limit). |
 | `if_revision` | Optional: write only if the stored revision is this one, else `409 revision_conflict`. |
 

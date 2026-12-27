@@ -172,7 +172,7 @@ func (m *Manager) Discard(ctx context.Context, key sessionKey, keep bool) error 
 		return err
 	}
 	if keys != nil && !keep {
-		go m.unlink(key, keys)
+		m.finish(func() { m.unlink(key.owner, keys) })
 	}
 	return nil
 }

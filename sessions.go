@@ -172,6 +172,12 @@ type Manager struct {
 	life context.Context
 	stop context.CancelFunc
 
+	// What may not be cut halfway as life ends, and until when it may run (finish).
+	late       context.Context
+	enough     context.CancelFunc
+	unfinished int // guarded by mu
+	finished   *sync.Cond
+
 	// What Telegram said of each account's rate (limits.go).
 	limits limits
 
@@ -186,16 +192,18 @@ type Manager struct {
 	clock func() time.Time
 
 	// A test's: the Telegram servers its clients dial, how long a session resumed at
-	// start waits, and how long a locked session or a doubted key does. Zero, or nil,
-	// is the bridge's own.
+	// start waits, how long a pairing asks, and how long a locked session or a doubted key
+	// waits. Zero, or nil, is the bridge's own.
 	servers      func(*telegram.Options)
 	jitter       func() time.Duration
+	pairingTTL   time.Duration
 	keysRetry    time.Duration
 	keyDoubtWait time.Duration
 }
 
 func NewManager(cfg *Config, store *Store, log *slog.Logger) *Manager {
 	life, stop := context.WithCancel(context.Background())
+	late, enough := context.WithCancel(context.Background())
 	m := &Manager{
 		cfg:      cfg,
 		store:    store,
@@ -205,10 +213,15 @@ func NewManager(cfg *Config, store *Store, log *slog.Logger) *Manager {
 		pending:  make(map[string]*PendingSession),
 		life:     life,
 		stop:     stop,
+		late:     late,
+		enough:   enough,
 		clock:    store.now,
 		jitter:   startJitter,
-		sendRoom: newSendRoom(),
+
+		pairingTTL: PAIRING_TTL,
+		sendRoom:   newSendRoom(),
 	}
+	m.finished = sync.NewCond(&m.mu)
 	m.stream.ending = life.Done()
 	m.outbox = NewOutbox(m.stream, NewOpenBSP(cfg), log.With("part", "outbox"))
 	m.outbox.open = m.openMedium
@@ -218,6 +231,24 @@ func NewManager(cfg *Config, store *Store, log *slog.Logger) *Manager {
 
 func (m *Manager) now() time.Time {
 	return m.clock()
+}
+
+// finish runs do in the background, to its end: an account that signs in is a login in
+// its list, which is to be kept as a session or logged out, whatever stops the bridge
+// meanwhile. Stop waits for it, and ends late, which do runs by, after SHUTDOWN_WAIT.
+func (m *Manager) finish(do func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.unfinished++
+	go func() {
+		defer func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.unfinished--
+			m.finished.Broadcast()
+		}()
+		do()
+	}()
 }
 
 func randomID() string {
@@ -253,12 +284,18 @@ func (m *Manager) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop closes every session's client and waits until each is, writes what is still
-// held in memory, and says to each consumer that its link is down. The store may be
-// let go after it, and not before: whoever holds it next opens the same keys, and
-// posts what is still owed.
+// Stop lets what may not be cut finish (finish), closes every session's client and waits
+// until each is, writes what is still held in memory, and says to each consumer that its
+// link is down. The store may be let go after it, and not before: whoever holds it next
+// opens the same keys, and posts what is still owed.
 func (m *Manager) Stop() {
 	m.stop()
+	defer time.AfterFunc(SHUTDOWN_WAIT, m.enough).Stop()
+	m.mu.Lock()
+	for m.unfinished > 0 {
+		m.finished.Wait()
+	}
+	m.mu.Unlock()
 	ctx := context.Background()
 	for _, session := range m.Sessions("") {
 		session.halt()
