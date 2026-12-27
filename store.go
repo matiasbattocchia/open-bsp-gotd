@@ -400,6 +400,7 @@ func (s *Store) createTables(ctx context.Context) error {
 			device       text not null default '',
 			window_hours integer not null default 0,
 			stopped      boolean not null default false,
+			claimed      boolean not null default false,
 			delivery     text not null,
 			webhook_url  text not null default '',
 			ended        text not null default ''

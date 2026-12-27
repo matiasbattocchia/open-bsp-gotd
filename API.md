@@ -1442,7 +1442,11 @@ moves between holders without pairing again.
   session starts from the moment it is started, and what was said between the two
   is not delivered.
 - `address` is the account's, as its pairing would answer it; `window_hours`,
-  `filter` and `agent_id` are a pairing's.
+  `filter` and `agent_id` are a pairing's. Whose an `auth_key` is, the platform says
+  when the session first connects, since its last holder may be on it until then.
+  Another account's end the session there, with nothing of that account read:
+  `logged_out`, `cause: "unlinked"`. Release it (`?logout=false`) and import it
+  under its own address.
 - An imported session starts `stopped`, and stays so across the bridge's own
   restarts. The consumer stops its own copy first, then calls `POST
   /sessions/{session}/start`, which answers the session; `connected` follows, and
@@ -1471,7 +1475,7 @@ carries `id`, its own and the same however often it is delivered, and
 |---|---|---|---|
 | `connected` | `device` on a pairing, none on a reconnect | yes (`device_jid` too, contract 1) | yes |
 | `disconnected` | `cause` when it is not a dropped link: `keys_unavailable` | The socket dropped; whatsmeow redials | The connection dropped; gotd redials |
-| `logged_out` | `cause`; `reason`, the platform's own code, if it said one | `unlinked` (from the phone, or its device is gone from the store), `replaced` (the owner paired the account again, delivered elsewhere) | `revoked` (`AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`), `expired` (`SESSION_EXPIRED`), `duplicated` (`AUTH_KEY_DUPLICATED`), `deleted` (`USER_DEACTIVATED`), `unlinked` (its keys are gone from the store) |
+| `logged_out` | `cause`; `reason`, the platform's own code, if it said one | `unlinked` (from the phone, or its device is gone from the store), `replaced` (the owner paired the account again, delivered elsewhere) | `revoked` (`AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`), `expired` (`SESSION_EXPIRED`), `duplicated` (`AUTH_KEY_DUPLICATED`), `deleted` (`USER_DEACTIVATED`), `unlinked` (its keys are gone from the store, or are another account's than its import said) |
 | `temporary_ban` | `code`, `expire` (seconds) | yes | none |
 | `banned` | | none | `USER_DEACTIVATED_BAN` |
 | `restricted` | | none | `FROZEN_METHOD_INVALID`: reads work, sends do not |

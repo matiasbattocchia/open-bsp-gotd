@@ -12,6 +12,7 @@ import (
 
 	"github.com/gotd/td/crypto"
 	"github.com/gotd/td/session"
+	"github.com/gotd/td/tg"
 
 	"github.com/matiasbattocchia/open-bsp-gotd/mapping"
 )
@@ -166,7 +167,8 @@ func (m *Manager) Import(ctx context.Context, ask importRequest) (*Session, erro
 	if err != nil {
 		return nil, err
 	}
-	// Whose a bare auth key is, Telegram says once it connects (link.go).
+	// Whose a bare auth key is, Telegram says, and is not asked here: its last holder may be
+	// on it yet. The session's first connection asks (itsAccount).
 	if data.UserID != 0 && userAddress(data.UserID) != key.address {
 		return nil, &badImport{"auth holds the keys of another account than address names"}
 	}
@@ -176,7 +178,7 @@ func (m *Manager) Import(ctx context.Context, ask importRequest) (*Session, erro
 	}
 	row := sessionRow{
 		key: key, agentID: ask.AgentID, device: hex.EncodeToString(data.AuthKeyID), windowHours: ask.WindowHours,
-		stopped: true, delivery: ask.Delivery, webhookURL: ask.WebhookURL,
+		stopped: true, claimed: data.UserID == 0, delivery: ask.Delivery, webhookURL: ask.WebhookURL,
 	}
 
 	m.pairing.Lock() // a pairing of the account, or another import of it, comes before or after
@@ -191,6 +193,9 @@ func (m *Manager) Import(ctx context.Context, ask importRequest) (*Session, erro
 	}
 	if others > 0 {
 		return nil, errKeyHeld
+	}
+	if row.claimed {
+		hushed.add(key.address)
 	}
 	// The rule first: a session held without the rule its consumer gave would let
 	// everything through.
@@ -216,6 +221,22 @@ func (m *Manager) Import(ctx context.Context, ask importRequest) (*Session, erro
 	}
 	m.log.Info("a session is imported, and waits to be started", "session", key)
 	return m.register(row), nil
+}
+
+// errOthersKeys is a session whose keys turned out to be another account's than its
+// import said.
+var errOthersKeys = errors.New("its keys are another account's than its import said, and nothing of that one is read")
+
+// itsAccount takes in whose Telegram says the session's keys are, as its client connects:
+// errOthersKeys when they are another account's.
+func (m *Manager) itsAccount(ctx context.Context, session *Session, self *tg.User) error {
+	if !session.learnSelf(self) {
+		return errOthersKeys
+	}
+	return m.persist(ctx, "whose an import's keys are", func(ctx context.Context) error {
+		_, err := m.store.DB.ExecContext(ctx, `update bridge_sessions set claimed = false where claimed and session = $1`, session.key().String())
+		return err
+	})
 }
 
 // keep writes where an imported session was, in its import's write. One that brings

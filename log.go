@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/gotd/log"
 	"github.com/gotd/log/logslog"
@@ -51,7 +52,43 @@ var (
 
 func masked(text string) string {
 	text = phoneNumber.ReplaceAllString(text, "+…")
-	return handle.ReplaceAllString(text, "$1@…")
+	return hushed.outOf(handle.ReplaceAllString(text, "$1@…"))
+}
+
+// hushed are the accounts' addresses that only an import's caller gave, one of which may
+// be somebody's number: they are taken out of every line too, until Telegram says that
+// such an account is the session's (learnSelf).
+var hushed addresses
+
+type addresses struct {
+	mu  sync.RWMutex
+	set map[string]bool
+}
+
+func (a *addresses) add(more ...string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.set == nil {
+		a.set = make(map[string]bool)
+	}
+	for _, address := range more {
+		a.set[address] = true
+	}
+}
+
+func (a *addresses) drop(address string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.set, address)
+}
+
+func (a *addresses) outOf(text string) string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	for address := range a.set {
+		text = strings.ReplaceAll(text, address, "…")
+	}
+	return text
 }
 
 // gotdLog is gotd's log in the bridge's. What gotd calls information is the bridge's

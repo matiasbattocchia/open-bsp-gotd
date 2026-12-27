@@ -461,7 +461,9 @@ session moves by handing it over (API.md, Moving a session).
   one to send when the last holder ran gotd. `auth_key_sealed` and `dc` are enough
   from any other client: the rest is asked for again. Keys of another account than
   `address` says are refused where they say whose they are; where only Telegram does,
-  the session never says `connected`, and nothing of that account is read.
+  the session ends as it first connects (`logged_out`, `unlinked`), and nothing of that
+  account is read. The log does not name an address until then: it is the caller's word,
+  and could be somebody's number.
 - **Two clients on one key** earn `AUTH_KEY_DUPLICATED`, which revokes it for
   good. So an import of a key another session here has is refused, an imported
   session does nothing until it is started, and a release is

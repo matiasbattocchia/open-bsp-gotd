@@ -261,6 +261,11 @@ func randomID() string {
 // ones nobody started. What an earlier process still owes stays in the stream, read
 // from where the consumer was, or in the outbox, whose lanes go on posting it.
 func (m *Manager) Start(ctx context.Context) error {
+	claimed, err := m.store.Claimed(ctx)
+	if err != nil {
+		return fmt.Errorf("load the addresses nobody confirmed: %w", err)
+	}
+	hushed.add(claimed...)
 	rows, err := m.store.Sessions(ctx)
 	if err != nil {
 		return fmt.Errorf("load the sessions: %w", err)
@@ -464,6 +469,7 @@ type sessionRow struct {
 	device      string
 	windowHours int
 	stopped     bool
+	claimed     bool // its address is its import's word, and not Telegram's yet
 	delivery    string
 	webhookURL  string
 	// What ended it, when Telegram did (endedBy); "" for a session the bridge holds.
@@ -473,13 +479,13 @@ type sessionRow struct {
 // SaveSession keeps a session's row.
 func (s *Store) SaveSession(ctx context.Context, db execer, row sessionRow) error {
 	_, err := db.ExecContext(ctx, `
-		insert into bridge_sessions (session, owner, address, agent_id, device, window_hours, stopped, delivery, webhook_url, ended)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		insert into bridge_sessions (session, owner, address, agent_id, device, window_hours, stopped, claimed, delivery, webhook_url, ended)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		on conflict (session) do update set
 			agent_id = excluded.agent_id, device = excluded.device,
-			window_hours = excluded.window_hours, stopped = excluded.stopped,
+			window_hours = excluded.window_hours, stopped = excluded.stopped, claimed = excluded.claimed,
 			delivery = excluded.delivery, webhook_url = excluded.webhook_url, ended = excluded.ended`,
-		row.key.String(), row.key.owner, row.key.address, row.agentID, row.device, row.windowHours, row.stopped,
+		row.key.String(), row.key.owner, row.key.address, row.agentID, row.device, row.windowHours, row.stopped, row.claimed,
 		row.delivery, row.webhookURL, row.ended)
 	if err != nil {
 		return fmt.Errorf("keep session %s: %w", row.key, err)
@@ -490,6 +496,15 @@ func (s *Store) SaveSession(ctx context.Context, db execer, row sessionRow) erro
 // Sessions reads every session the bridge is to hold: those Telegram ended are not.
 func (s *Store) Sessions(ctx context.Context) ([]sessionRow, error) {
 	return s.sessionRows(ctx, `where ended = '' order by session`)
+}
+
+// Claimed are the addresses that are an import's word alone.
+func (s *Store) Claimed(ctx context.Context) (addresses []string, err error) {
+	rows, err := s.sessionRows(ctx, `where claimed`)
+	for _, row := range rows {
+		addresses = append(addresses, row.key.address)
+	}
+	return addresses, err
 }
 
 // session is the row under key, nil when there is none.
@@ -503,7 +518,7 @@ func (s *Store) session(ctx context.Context, key sessionKey) (*sessionRow, error
 
 func (s *Store) sessionRows(ctx context.Context, which string, args ...any) ([]sessionRow, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		select owner, address, agent_id, device, window_hours, stopped, delivery, webhook_url, ended
+		select owner, address, agent_id, device, window_hours, stopped, claimed, delivery, webhook_url, ended
 		from bridge_sessions `+which, args...)
 	if err != nil {
 		return nil, err
@@ -513,7 +528,7 @@ func (s *Store) sessionRows(ctx context.Context, which string, args ...any) ([]s
 	for rows.Next() {
 		var row sessionRow
 		if err := rows.Scan(&row.key.owner, &row.key.address, &row.agentID, &row.device, &row.windowHours, &row.stopped,
-			&row.delivery, &row.webhookURL, &row.ended); err != nil {
+			&row.claimed, &row.delivery, &row.webhookURL, &row.ended); err != nil {
 			return nil, err
 		}
 		found = append(found, row)

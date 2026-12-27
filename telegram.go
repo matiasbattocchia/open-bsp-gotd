@@ -146,6 +146,7 @@ func (s *Session) learnSelf(self *tg.User) bool {
 	if userAddress(self.ID) != s.Address {
 		return false
 	}
+	hushed.drop(s.Address)
 	s.self.Store(self)
 	return true
 }

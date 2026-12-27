@@ -40,14 +40,14 @@ type endedBy struct {
 	At     string `json:"at"`
 }
 
-// ended is the session being over, on Telegram's word or for want of keys: its consumer
-// is told, and its row says so, in one write, so that neither happens without the other.
-// The session's client is closed by now.
+// ended is the session being over, on Telegram's word or for want of the account's keys:
+// its consumer is told, and its row says so, in one write, so that neither happens without
+// the other. The session's client is closed by now.
 func (m *Manager) ended(ctx context.Context, session *Session, cause error) {
 	session.ending.Store(true)
 	defer session.ending.Store(false)
 	event, extra := ending(cause)
-	m.log.Warn("a session ended: nothing dials for it, and what the store holds of it is kept", "session", session.key(), "word", event, "extra", extra)
+	m.log.Warn("a session ended: nothing dials for it, and what the store holds of it is kept", "session", session.key(), "word", event, "extra", extra, "error", cause)
 	by := endedBy{Event: event, At: stamp(m.now())}
 	by.Cause, _ = extra["cause"].(string)
 	by.Reason, _ = extra["reason"].(string)

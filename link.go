@@ -308,6 +308,11 @@ func (m *Manager) live(ctx context.Context, session *Session) {
 			m.ended(ctx, session, err)
 			return
 		}
+		if errors.Is(err, errOthersKeys) {
+			quiet()
+			m.ended(ctx, session, err)
+			return
+		}
 		failed++
 		wait := min(time.Second<<min(failed, 10), REDIAL_MAX)
 		if held, flood := floodWait(err); flood { // what a client asks first is held back too
@@ -440,8 +445,8 @@ func (m *Manager) runClient(ctx context.Context, session *Session) error {
 		if err != nil {
 			return err
 		}
-		if !session.learnSelf(self) {
-			return errors.New("the session's keys are another account's, and nothing of it is read")
+		if err := m.itsAccount(ctx, session, self); err != nil {
+			return err
 		}
 
 		// What runs beside the updates ends with the client.
@@ -551,9 +556,9 @@ func (m *Manager) froze(session *Session, state telegram.FreezeState) {
 }
 
 // ending is the word for a session that ended, by what Telegram refused the bridge's
-// call with, or for want of keys.
+// call with, or for want of the account's keys.
 func ending(err error) (event string, extra map[string]any) {
-	if errors.Is(err, errNoKeys) {
+	if errors.Is(err, errNoKeys) || errors.Is(err, errOthersKeys) {
 		return "logged_out", map[string]any{"cause": "unlinked"}
 	}
 	reason := "AUTH_KEY_UNREGISTERED"

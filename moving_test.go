@@ -151,9 +151,11 @@ func TestASessionMovesFromOneHolderToAnother(t *testing.T) {
 }
 
 // An auth key and its data center are a session. Whose account it is comes with the first
-// connection, and keys of another than the import said are never connected, nothing of
-// that account read; keys that say whose they are are refused at the door. Catches one
-// account's messages delivered as another's.
+// connection: keys of another than the import said end the session there, nothing of that
+// account read, and its owner settles it as any that ended. Keys that say whose they are
+// are refused at the door. Catches one account's messages delivered as another's, a session
+// dialled for ever that nobody is told of, and the number somebody took for the account's
+// address in the log (TestMain).
 func TestAnImportServesTheAccountItNames(t *testing.T) {
 	from, f := newWiredBridge(t)
 	session := from.signIn(f, testOwner)
@@ -174,7 +176,7 @@ func TestAnImportServesTheAccountItNames(t *testing.T) {
 	}
 	to.request("DELETE", "/sessions/"+testKey.String()+"?logout=false", "")
 
-	const stranger = "5001"
+	const stranger = testPhone
 	wrong := from.takesOver(f)
 	code, body := wrong.importing(map[string]any{"address": stranger,
 		"auth": map[string]any{"session_sealed": wrong.sealed(testOwner, stranger, keys)},
@@ -182,20 +184,38 @@ func TestAnImportServesTheAccountItNames(t *testing.T) {
 	if code != http.StatusUnprocessableEntity {
 		t.Errorf("keys that say they are another's answered %d %s", code, body)
 	}
-	if code, body := wrong.importing(map[string]any{"address": stranger,
-		"auth": map[string]any{"dc": key.dc, "auth_key_sealed": wrong.sealed(testOwner, stranger, key.key)},
-	}); code != http.StatusCreated {
-		t.Fatalf("the import answered %d %s", code, body)
+	path := "/sessions/" + stranger + "@" + testOwner
+	starts := func() {
+		t.Helper()
+		if code, body := wrong.importing(map[string]any{"address": stranger,
+			"auth": map[string]any{"dc": key.dc, "auth_key_sealed": wrong.sealed(testOwner, stranger, key.key)},
+		}); code != http.StatusCreated {
+			t.Fatalf("the import answered %d %s", code, body)
+		}
+		wrong.restart()
+		held := wrong.Get(sessionKey{owner: testOwner, address: stranger})
+		calls := f.count("updates.getState") + f.count("updates.getDifference")
+		wrong.request("POST", path+"/start", "")
+		eventually(t, "Telegram says whose they are, and it ends", func() bool { return wrong.Get(held.key()) == nil })
+		word := wrong.wordOf(held, "logged_out")
+		if word == nil || word.Extra["cause"] != "unlinked" || len(wrong.words(held)) != 1 {
+			t.Errorf("the stream says %v, %+v", wrong.said(held), word)
+		}
+		if f.count("updates.getState")+f.count("updates.getDifference") != calls {
+			t.Error("another account's updates are read")
+		}
+		wrong.drain(held)
 	}
-	calls := f.count("updates.getState") + f.count("updates.getDifference")
-	asked := f.count("users.getUsers")
-	wrong.request("POST", "/sessions/"+stranger+"@"+testOwner+"/start", "")
-	eventually(t, "Telegram says whose they are, twice", func() bool { return f.count("users.getUsers") > asked+1 })
-	held := wrong.Get(sessionKey{owner: testOwner, address: stranger})
-	if status := held.state(); status == stateConnected || held.phone() != "" || len(wrong.words(held)) != 0 ||
-		f.count("updates.getState")+f.count("updates.getDifference") != calls {
-		t.Errorf("another account's keys are served: %s", status)
+	starts()
+	if resp, body := wrong.request("DELETE", path+"?logout=false", ""); resp.StatusCode != http.StatusOK {
+		t.Errorf("its release answered %d %s", resp.StatusCode, body)
 	}
+	starts()
+	when(f, func(*tg.AuthLogOutRequest) (bin.Encoder, error) { return &tg.AuthLoggedOut{}, nil })
+	if resp, body := wrong.request("DELETE", path, ""); resp.StatusCode != http.StatusOK {
+		t.Errorf("its delete answered %d %s", resp.StatusCode, body)
+	}
+	eventually(t, "it is logged out", func() bool { return f.count("auth.logOut") == 1 })
 }
 
 // An import that cannot be right is refused, naming why, and leaves nothing: no
