@@ -264,7 +264,9 @@ func TestAFrozenAccountIsRestricted(t *testing.T) {
 	_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491155550100"}`)
 	b.step("POST", "/sessions/pending/"+state.Pairing, `{"code":"12345"}`)
 	session := b.Get(testKey)
-	eventually(t, "it is restricted", func() bool { return session.state() == stateRestricted })
+	eventually(t, "it is restricted, and says so", func() bool {
+		return session.state() == stateRestricted && b.wordOf(session, "restricted") != nil
+	})
 	status, err := b.statusOf(b.ctx, session)
 	if err != nil || !status.Connected {
 		t.Errorf("the session reads %+v (%v)", status, err)
