@@ -236,6 +236,44 @@ func TestAPostUnansweredHoldsItsOwnSessionAlone(t *testing.T) {
 	hangs.hears([]string{"one"}, []string{"two"})
 }
 
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (do roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return do(r) }
+
+// A stream goes to another address once the post to the old one is over, and what that
+// one took on its way out is not the new one's to take. Catches two addresses posted the
+// same stream at a time.
+func TestAnAddressIsPostedOnceTheOldOnesPostEnds(t *testing.T) {
+	before, overtaken := newConsumer(t, nil), make(chan struct{})
+	after := newConsumer(t, func(n int, _ http.ResponseWriter, _ *http.Request) {
+		if n == 1 {
+			close(overtaken)
+		}
+	})
+	pushHTTP.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != before.at.URL {
+			return http.DefaultTransport.RoundTrip(r)
+		}
+		resp, err := http.DefaultTransport.RoundTrip(r.WithContext(context.WithoutCancel(r.Context())))
+		<-r.Context().Done() // its answer is in as the address changes, and is slow to be read
+		select {
+		case <-overtaken:
+		case <-time.After(200 * time.Millisecond):
+		}
+		return resp, err
+	})
+	t.Cleanup(func() { pushHTTP.Transport = nil }) // with the bridge closed
+	b := newBridge(t)
+	session := b.pair(testOwner)
+	b.pushTo(testKey.String(), before.at.URL)
+	b.deliver(session, messageBatch(beaChat, "one"))
+	before.hears([]string{"one"})
+	b.pushTo(testKey.String(), after.at.URL)
+	b.deliver(session, messageBatch(beaChat, "two"))
+	after.hears([]string{"two"})
+	b.owesNothing(session)
+}
+
 // What the window ends is said with a gap in the same stream, whoever reads it. Catches
 // an outage that loses messages in silence.
 func TestAnItemNobodyTakesInItsWindowIsAGap(t *testing.T) {
