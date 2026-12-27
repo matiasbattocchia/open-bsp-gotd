@@ -176,8 +176,7 @@ type WebhookMessage struct {
 	ExternalID string `json:"external_id"`
 	// The chat itself, by Telegram's marked id (mapping.ChatAddress).
 	ConversationAddress string `json:"conversation_address"`
-	// Who wrote the message: a user's id, a channel's marked id, or the
-	// account's own number when the account did.
+	// Who wrote the message: a user's id, or a channel's marked id.
 	SenderAddress string `json:"sender_address,omitempty"`
 	// Who the addresses are, denormalized onto every message: SenderName is what
 	// this account calls the author, ConversationName the chat's title or a
@@ -642,7 +641,7 @@ func (o *OpenBSP) postJSON(ctx context.Context, path string, payload []byte) err
 var quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, "\\\"", "\r", "%0D", "\n", "%0A")
 
 // Medium is a file on its way to a push session's receiver, Size bytes of Body: a
-// message's, or a profile's picture. Session is whose it is, by its key and its number.
+// message's, or a profile's picture. Session is whose it is, by its key.
 // Folder is the receiver's, pictureFolder or none: a profile holds its picture, where a
 // message holds its media, and the receiver keeps each while its holder does.
 type Medium struct {

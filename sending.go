@@ -229,10 +229,10 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, session *Session, 
 	}
 }
 
-// watchedFirst answers whether the session's rule admits a send into a chat, as
-// Telegram files it, or as the dispatch wrote it when the rule watches that (API.md,
-// Watch it first). Refused, it writes 409 outside_filter, and nothing is sent: the
-// consumer watches the chat, then sends.
+// watchedFirst answers whether the session's rule admits a send into a chat, by its
+// address however the dispatch wrote it: a rule names it no other way (API.md, Watch it
+// first). Refused, it writes 409 outside_filter, and nothing is sent: the consumer
+// watches the chat, then sends.
 func (s *Server) watchedFirst(w http.ResponseWriter, r *http.Request, session *Session, written, chat string) bool {
 	manager := s.manager()
 	kind, name, members, err := manager.newRun(session, nil, nil).chatFacts(r.Context(), chat)
@@ -240,12 +240,6 @@ func (s *Server) watchedFirst(w http.ResponseWriter, r *http.Request, session *S
 	if err == nil {
 		verdict, err = manager.judgeChat(r.Context(), session,
 			sighting{chat: chat, kind: kind, line: lineTraffic, name: name, members: members})
-	}
-	if err == nil && !verdict.admits() && verdict != refuseIgnored && written != chat {
-		var as filterVerdict
-		if as, err = manager.judgeChat(r.Context(), session, sighting{chat: written, kind: kind, line: lineTraffic, members: members}); as == admitWatched {
-			verdict = as
-		}
 	}
 	if err != nil {
 		ruleUnavailable(w, err, unsent)
@@ -325,7 +319,7 @@ func (m *Manager) writeContact(ctx context.Context, session *Session, chat strin
 	if req.Contact == nil {
 		return "", invalid("contact dispatch carries no contact")
 	}
-	if !positive(chat) || chat == session.ownChat() {
+	if !positive(chat) || chat == session.Address {
 		return "", invalid("%s is not a person: only somebody else's direct chat has an address-book entry", chat)
 	}
 	api, err := session.api()
@@ -537,14 +531,10 @@ func (o *sending) inputEntities(ctx context.Context, from []TextEntity) []tg.Mes
 			if one.Address == "" {
 				continue
 			}
-			var person tg.InputUserClass = &tg.InputUserSelf{}
-			if one.Address != o.session.Address {
-				known, err := o.session.peers.person(ctx, one.Address)
-				if err != nil {
-					o.m.log.Warn("a mention goes out as plain text", "session", o.session.key(), "error", err)
-					continue
-				}
-				person = known
+			person, err := o.session.peers.person(ctx, one.Address)
+			if err != nil {
+				o.m.log.Warn("a mention goes out as plain text", "session", o.session.key(), "error", err)
+				continue
 			}
 			add(&tg.InputMessageEntityMentionName{Offset: at, Length: length, UserID: person})
 		}
@@ -719,7 +709,7 @@ func (o *sending) already(ctx context.Context, like func(*tg.Message) bool) (sen
 	)
 	for _, class := range slices.Backward(read.messages) {
 		msg, ok := class.(*tg.Message)
-		if !ok || !(msg.Out || o.chat == o.session.ownChat()) || !like(msg) {
+		if !ok || !(msg.Out || o.chat == o.session.Address) || !like(msg) {
 			continue
 		}
 		id := o.session.messageID(o.chat, msg.ID)

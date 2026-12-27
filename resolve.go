@@ -44,13 +44,10 @@ type resolution struct {
 
 // resolve is the address of whoever, or whatever chat, a consumer writes: an
 // address as it is, a handle or a number as Telegram answers it (errNobody when
-// it is nobody's). The account's own number is its own chat.
+// it is nobody's).
 func (m *Manager) resolve(ctx context.Context, session *Session, raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	number, phone := strings.CutPrefix(raw, "+")
-	if number == session.Address && session.userID.Load() != 0 {
-		return session.ownChat(), nil
-	}
 	handle, named := strings.CutPrefix(raw, "@")
 	switch {
 	case named && handle != "":
@@ -152,7 +149,7 @@ func (s *Server) chatOf(w http.ResponseWriter, r *http.Request, session *Session
 		callRefused(w, err)
 		return "", false
 	}
-	if address == session.ownChat() {
+	if address == session.Address {
 		return address, true
 	}
 	_, met, err := session.peers.get(r.Context(), address)

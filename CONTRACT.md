@@ -62,9 +62,10 @@ Bot API use:
 
 Telegram has no broadcast lists, so no chat is of kind `list`.
 
-**People** are their user id, but the account itself, which is its own number
-wherever an item names it (API.md, Items); its own chat keeps its user id, which
-is the session's `own_chat`. A person's `@handle` rides as `sender_username`
+**People** are their user id, the account itself among them: that id is the
+session's address, and its own chat's. An account keeps it for its life, and may
+change its phone number: a session's `phone` is what Telegram last said it is, and is
+absent until the bridge has connected it. A person's `@handle` rides as `sender_username`
 and `username`; their phone number only where the chat itself shows it (a
 contact card), and as `sender_phone` on a message when Telegram shows it to the
 account, which is what the account's own app would show. An item never carries an
@@ -163,7 +164,7 @@ The bridge sends each field when it knows it.
 
 | Field | From |
 |---|---|
-| `sender_address` | the author's user id (`from_id`); the account's own number when the account wrote it (`out`), as on WhatsApp |
+| `sender_address` | the author's user id (`from_id`); the account's own when the account wrote it (`out`) |
 | `sender_name` | the author's first and last name as the update carries them; a post's signature; the account's own on its own |
 | `sender_username` | the author's `@handle`, without `@` |
 | `sender_picture` | `{id, visibility: {personal, min, contact, mutual}}`, from the author's photo as the update carries it |
@@ -418,8 +419,8 @@ answers `needs_password`.
 
 A pairing's client lives in the bridge's memory: a bridge that restarts
 mid-pairing forgets it, and the consumer starts again. A pairing again by the
-owner that holds the number logs the old authorization out once the new one
-completes (API.md, Pairing a number again).
+owner that holds the account logs the old authorization out once the new one
+completes (API.md, Pairing an account again).
 
 The account's active sessions list the bridge as `DEVICE_NAME` (default
 `OpenBSP`), as WhatsApp's linked devices do. `TELEGRAM_TEST_DC` pairs on
@@ -450,8 +451,9 @@ session moves by handing it over (API.md, Moving a session).
 - **`session_sealed`** is gotd's session as its storage writes it: the home key,
   its salt, whose account it is, and the keys of the other data centers. It is the
   one to send when the last holder ran gotd. `auth_key_sealed` and `dc` are enough
-  from any other client: the rest is asked for again, and `own_chat` is known once
-  the session first connects.
+  from any other client: the rest is asked for again. Keys of another account than
+  `address` says are refused where they say whose they are; where only Telegram does,
+  the session never says `connected`, and nothing of that account is read.
 - **Two clients on one key** earn `AUTH_KEY_DUPLICATED`, which revokes it for
   good. So an import of a key another session here has is refused, an imported
   session does nothing until it is started, and a release is
@@ -512,8 +514,7 @@ session moves by handing it over (API.md, Moving a session).
 
 - **Who is asked for.** A read takes a person's id, `@handle` or `+<E.164>`, and
   a chat's address or its `@handle`. A handle or a number is asked of Telegram
-  once an hour at most. The account's own number, with `+` or without, is its
-  own chat.
+  once an hour at most.
 - **The address book** (`GET /contacts`) is read whole at most every 5 minutes
   and matched in the bridge. On WhatsApp an address is a number, so digits match
   it; here they match the number Telegram gives the account for its contact, or

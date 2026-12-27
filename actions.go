@@ -53,9 +53,9 @@ func (r *run) take(ctx context.Context, class tg.UpdateClass) error {
 		who := userAddress(update.UserID)
 		return r.writing(ctx, update, who, who, update.Action)
 	case *tg.UpdateChatUserTyping:
-		return r.writing(ctx, update, groupAddress(update.ChatID), r.who(update.FromID), update.Action)
+		return r.writing(ctx, update, groupAddress(update.ChatID), peerAddress(update.FromID), update.Action)
 	case *tg.UpdateChannelUserTyping:
-		return r.writing(ctx, update, channelAddress(update.ChannelID), r.who(update.FromID), update.Action)
+		return r.writing(ctx, update, channelAddress(update.ChannelID), peerAddress(update.FromID), update.Action)
 
 	// The chat.
 	case *tg.UpdateChat:
@@ -319,7 +319,7 @@ func (r *run) readUpTo(ctx context.Context, chat string, id int, own bool) error
 // for a group's member, whom Telegram does not name.
 func (r *run) reader(chat string, own bool) string {
 	switch {
-	case own, chat == r.session.ownChat():
+	case own:
 		return r.session.Address
 	case positive(chat):
 		return chat

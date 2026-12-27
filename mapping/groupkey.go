@@ -14,9 +14,7 @@ import (
 // external id says which message it is to one account only (CONTRACT.md, Telegram's
 // numbers); who wrote it, when and what it says are the same to all.
 type GroupMessage struct {
-	// The group's address and the sender's user id, "" when Telegram names none. An
-	// item names the account's own messages by its number: the sender here is its
-	// user id all the same (its session's own_chat), as every other account sees it.
+	// The group's address and the sender's user id, "" when Telegram names none.
 	Chat, Sender string
 	// When it was sent, by Telegram's second.
 	At time.Time

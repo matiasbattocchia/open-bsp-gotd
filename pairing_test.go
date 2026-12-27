@@ -66,7 +66,7 @@ func TestPairingByPhoneTakesACodeThenAPassword(t *testing.T) {
 		*state.Code != (PairingCode{Type: "app", NextType: "sms", Length: 5, Timeout: 60}) {
 		t.Fatalf("the pairing answered %d %+v", status, state)
 	}
-	if sent := last[*tg.AuthSendCodeRequest](f); sent.PhoneNumber != testAddress {
+	if sent := last[*tg.AuthSendCodeRequest](f); sent.PhoneNumber != testPhone {
 		t.Errorf("the code was asked for %q", sent.PhoneNumber)
 	}
 	path := "/sessions/pending/" + state.Pairing
@@ -84,15 +84,15 @@ func TestPairingByPhoneTakesACodeThenAPassword(t *testing.T) {
 		t.Errorf("a wrong password answered %d %v", status, body)
 	}
 	status, state, _ = b.step("POST", path, `{"password":"right"}`)
-	if status != http.StatusOK || state.Status != pairPaired || state.Address != testAddress ||
+	if status != http.StatusOK || state.Status != pairPaired || state.Address != testAddress || state.Phone != testPhone ||
 		state.Session != testKey.String() || state.Replaced == nil || *state.Replaced {
 		t.Fatalf("the password answered %d %+v", status, state)
 	}
 
 	session := b.Get(testKey)
 	eventually(t, "the session connects", func() bool { return session.state() == stateConnected })
-	if session.AgentID != "ana" || session.ownChat() != userAddress(testUser) {
-		t.Errorf("the session is %q's, its own chat %q", session.AgentID, session.ownChat())
+	if status := b.status(); status.AgentID != "ana" || status.Address != testAddress || status.Phone != testPhone {
+		t.Errorf("the session reads %+v", status)
 	}
 	time.Sleep(50 * time.Millisecond)
 	words := b.words(session)
@@ -352,11 +352,48 @@ func TestPairingByQRWaitsForTheScan(t *testing.T) {
 	}
 }
 
-// Pairing a number its owner holds replaces the session: the old client is closed
-// and its authorization logged out, and the new session goes on in the same stream,
-// under the same rule and window, from the same place in Telegram's updates.
-// Another owner's session of the number is left alone. Catches messages lost
-// between two pairings, and a rule that opens wide on a re-pair.
+// An account Telegram names no number for is paired all the same: nothing says a phone,
+// and `self` in the rule it was paired with opens its own chat alone, which only the scan
+// told. Catches an account named by its number, and a rule that waits for an address its
+// consumer has not been told.
+func TestAnAccountIsNamedByItsID(t *testing.T) {
+	b, f := newWiredBridge(t)
+	numberless := *f.account
+	numberless.Phone = ""
+	f.account = &numberless
+	whenBy(f, func(_ *tg.AuthExportLoginTokenRequest, by string) (bin.Encoder, error) {
+		f.admit(by)
+		return &tg.AuthLoginTokenSuccess{Authorization: &tg.AuthAuthorization{User: f.account}}, nil
+	})
+	_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","filter":{"revision":"r1","mode":"none","watch":["self"]}}`)
+	eventually(t, "it is paired", func() bool {
+		_, state, _ = b.step("GET", "/sessions/pending/"+state.Pairing, "")
+		return state.Status != pairPending
+	})
+	if state.Status != pairPaired || state.Address != testAddress || state.Session != testKey.String() || state.Phone != "" {
+		t.Fatalf("the pairing answered %+v", state)
+	}
+	session := b.Get(testKey)
+	eventually(t, "the session connects", func() bool { return session.state() == stateConnected })
+	if _, body := b.request("GET", "/sessions/"+testKey.String(), ""); strings.Contains(string(body), "phone") {
+		t.Errorf("the session reads %s", body)
+	}
+	f.push(session.Device,
+		&tg.UpdateNewMessage{Message: b.wrote(1, withBea(), 0, "from somebody"), Pts: 11, PtsCount: 1},
+		&tg.UpdateNewMessage{Message: b.wrote(2, withMe(), 0, "to myself"), Pts: 12, PtsCount: 1})
+	var said []WebhookMessage
+	eventually(t, "a message comes", func() bool { said = append(said, b.says(session).Messages...); return len(said) > 0 })
+	if len(said) != 1 || said[0].ConversationAddress != testAddress || said[0].SenderAddress != testAddress {
+		t.Errorf("it says %s", jsonOf(t, said))
+	}
+}
+
+// Pairing an account its owner holds replaces the session, though it goes by another
+// number by now: the old client is closed and its authorization logged out, and the new
+// session goes on in the same stream, under the same rule and window, from the same place
+// in Telegram's updates. Another owner's session of the account is left alone. Catches
+// messages lost between two pairings, a rule that opens wide on a re-pair, and an account
+// that changed its number taken for a stranger.
 func TestPairingAgainGoesOnWhereTheSessionWas(t *testing.T) {
 	b, f := newWiredBridge(t)
 	out := make(chan string, 1)
@@ -382,7 +419,15 @@ func TestPairingAgainGoesOnWhereTheSessionWas(t *testing.T) {
 	})
 	before := first.Device
 
+	moved := *f.account
+	moved.Phone = "5491166660200"
+	when(f, func(*tg.UsersGetUsersRequest) (bin.Encoder, error) {
+		return &tg.UserClassVector{Elems: []tg.UserClass{&moved}}, nil
+	})
 	second := b.signIn(f, "acme")
+	if phone := b.status().Phone; phone != moved.Phone {
+		t.Errorf("the session's number is %q", phone)
+	}
 	if second == first || b.holds(first) || !b.holds(other) || other.state() != stateConnected {
 		t.Fatalf("the pairing did not take the session's place alone")
 	}

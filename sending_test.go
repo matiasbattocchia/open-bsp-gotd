@@ -44,7 +44,7 @@ func TestATextGoesOutAsItIsWritten(t *testing.T) {
 	}
 	req := sent(`{"type":"text","text":"Bea, @Carl and me","entities":[
 		{"type":"mention","offset":0,"length":3,"address":"5001"},{"type":"spoiler","offset":5,"length":5},{"type":"url","offset":0,"length":1},
-		{"type":"mention","offset":15,"length":2,"address":"5491155550100"}],"mentions":[{"name":"Carl","address":"5002"},{"name":"me","address":"99"}]}`)
+		{"type":"mention","offset":15,"length":2,"address":"777000111"}],"mentions":[{"name":"Carl","address":"5002"},{"name":"me","address":"99"}]}`)
 	var named []string
 	for _, class := range req.Entities {
 		if one, ok := class.(*tg.InputMessageEntityMentionName); ok {
@@ -58,12 +58,12 @@ func TestATextGoesOutAsItIsWritten(t *testing.T) {
 		t.Errorf("mentions went out as %s", got)
 	}
 
-	req = sent(`{"type":"text","text":"yes","re_message_id":"tgd.5491155550100.-4001.9","quote":{"text":"half","offset":4,"entities":[{"type":"bold","offset":0,"length":4}]}}`)
+	req = sent(`{"type":"text","text":"yes","re_message_id":"tgd.777000111.-4001.9","quote":{"text":"half","offset":4,"entities":[{"type":"bold","offset":0,"length":4}]}}`)
 	reply, _ := req.ReplyTo.(*tg.InputReplyToMessage)
 	if reply == nil || reply.ReplyToMsgID != 9 || reply.QuoteText != "half" || reply.QuoteOffset != 4 || len(reply.QuoteEntities) != 1 || reply.ReplyToPeerID != nil {
 		t.Errorf("a quoting reply went out as %+v", reply)
 	}
-	req = sent(`{"type":"text","text":"yes","re_message_id":"tgd.5491155550100.-1000000007001.9"}`)
+	req = sent(`{"type":"text","text":"yes","re_message_id":"tgd.777000111.-1000000007001.9"}`)
 	if reply, _ = req.ReplyTo.(*tg.InputReplyToMessage); reply == nil || reply.ReplyToPeerID == nil {
 		t.Errorf("a reply to another chat's message went out as %+v", reply)
 	}
@@ -77,7 +77,7 @@ func TestATextGoesOutAsItIsWritten(t *testing.T) {
 		}
 		return take(req, key)
 	}
-	if req = sent(`{"type":"text","text":"yes","re_message_id":"tgd.5491155550100.-4001.9"}`); req.ReplyTo != nil || !slices.Equal(leftOut, []string{"re_message_id"}) {
+	if req = sent(`{"type":"text","text":"yes","re_message_id":"tgd.777000111.-4001.9"}`); req.ReplyTo != nil || !slices.Equal(leftOut, []string{"re_message_id"}) {
 		t.Errorf("a reply to a message gone went out as %+v", req.ReplyTo)
 	}
 }
@@ -118,11 +118,11 @@ func TestAReplyNamingAnOptionPressesIt(t *testing.T) {
 		return &tg.MessagesBotCallbackAnswer{Alert: true, Message: "Booked"}, nil
 	})
 	reply := func(id int, words string) string {
-		return saying("5003", fmt.Sprintf(`{"type":"text","text":%q,"re_message_id":"tgd.5491155550100.5003.%d"}`, words, id))
+		return saying("5003", fmt.Sprintf(`{"type":"text","text":%q,"re_message_id":"tgd.777000111.5003.%d"}`, words, id))
 	}
 	pressed := b.dispatch(session, "k1", reply(5, " option 1"))
 	if pressed.code != 200 || pressed.Answer == nil || *pressed.Answer != (pressAnswer{Text: "Booked", Alert: true}) ||
-		!strings.HasPrefix(pressed.ID, "tgd.5491155550100.5003.5/press/") {
+		!strings.HasPrefix(pressed.ID, "tgd.777000111.5003.5/press/") {
 		t.Errorf("a press answered %d %s", pressed.code, pressed.raw)
 	}
 	slow := b.dispatch(session, "", reply(5, "hex:ff01"))
@@ -144,14 +144,14 @@ func TestAReplyNamingAnOptionPressesIt(t *testing.T) {
 	when(f, func(*tg.MessagesGetMessagesRequest) (bin.Encoder, error) {
 		return &tg.MessagesMessages{Messages: []tg.MessageClass{keyboard}, Users: users, Chats: chats}, nil
 	})
-	if tea := b.dispatch(session, "", reply(6, "tea *hot*")); tea.code != 200 || tea.ID != "tgd.5491155550100.5003.70" {
+	if tea := b.dispatch(session, "", reply(6, "tea *hot*")); tea.code != 200 || tea.ID != "tgd.777000111.5003.70" {
 		t.Errorf("a keyboard's press answered %d %s", tea.code, tea.raw)
 	}
 	if req := last[*tg.MessagesSendMessageRequest](f); req.Message != "Tea *hot*" || req.Entities != nil || req.ReplyTo == nil {
 		t.Errorf("a keyboard's press went out as %+v", req)
 	}
 	// words that answer a person's message are words
-	if answer := b.dispatch(session, "", saying(beaChat, `{"type":"text","text":"Option 1","re_message_id":"tgd.5491155550100.5001.4"}`)); answer.code != 200 {
+	if answer := b.dispatch(session, "", saying(beaChat, `{"type":"text","text":"Option 1","re_message_id":"tgd.777000111.5001.4"}`)); answer.code != 200 {
 		t.Errorf("an answer to a person %d %s", answer.code, answer.raw)
 	}
 	if n := f.count("messages.getMessages"); n != 1 {
@@ -247,7 +247,7 @@ func TestAFileGoesOutAsItsKind(t *testing.T) {
 	} {
 		uploaded.Store(0)
 		answer := send(c.kind, c.mime, c.path, c.more)
-		if answer.code != 200 || !strings.HasPrefix(answer.ID, "tgd.5491155550100.-4001.7") {
+		if answer.code != 200 || !strings.HasPrefix(answer.ID, "tgd.777000111.-4001.7") {
 			t.Errorf("%s %s answered %d %s", c.kind, c.path, answer.code, answer.raw)
 			continue
 		}
@@ -358,7 +358,7 @@ func TestTheAccountReacts(t *testing.T) {
 	})
 	react := func(data string) dispatched {
 		t.Helper()
-		answer := b.dispatch(session, "", saying(teamChat, `{"type":"data","kind":"reaction","re_message_id":"tgd.5491155550100.-4001.9","data":`+data+`}`))
+		answer := b.dispatch(session, "", saying(teamChat, `{"type":"data","kind":"reaction","re_message_id":"tgd.777000111.-4001.9","data":`+data+`}`))
 		if answer.code != 200 {
 			t.Fatalf("%s answered %d %s", data, answer.code, answer.raw)
 		}
@@ -395,7 +395,7 @@ func TestTheAccountReacts(t *testing.T) {
 	when(f, func(*tg.MessagesSendReactionRequest) (bin.Encoder, error) {
 		return nil, tgerr.New(400, "REACTION_INVALID")
 	})
-	if wrong := b.dispatch(session, "", saying(teamChat, `{"type":"data","kind":"reaction","re_message_id":"tgd.5491155550100.-4001.9","data":{"action":"added","unicode":"x"}}`)); wrong.code != 422 || wrong.Code != "refused" {
+	if wrong := b.dispatch(session, "", saying(teamChat, `{"type":"data","kind":"reaction","re_message_id":"tgd.777000111.-4001.9","data":{"action":"added","unicode":"x"}}`)); wrong.code != 422 || wrong.Code != "refused" {
 		t.Errorf("no emoji of Telegram's answered %d %s", wrong.code, wrong.raw)
 	}
 }
@@ -414,7 +414,7 @@ func TestAMessageIsEditedRevokedAndForwarded(t *testing.T) {
 		msg.SetEditDate(b.date())
 		return &tg.Updates{Updates: []tg.UpdateClass{&tg.UpdateEditMessage{Message: msg}}, Users: users, Chats: chats}, nil
 	})
-	edited := b.dispatch(session, "", saying(teamChat, `{"type":"data","kind":"edit","text":"*now* this","re_message_id":"tgd.5491155550100.-4001.9"}`))
+	edited := b.dispatch(session, "", saying(teamChat, `{"type":"data","kind":"edit","text":"*now* this","re_message_id":"tgd.777000111.-4001.9"}`))
 	if req := last[*tg.MessagesEditMessageRequest](f); edited.code != 200 || req.Message != "now this" || req.ID != 9 || len(req.Entities) != 1 {
 		t.Fatalf("an edit answered %d %s, and went out as %+v", edited.code, edited.raw, req)
 	}
@@ -432,18 +432,18 @@ func TestAMessageIsEditedRevokedAndForwarded(t *testing.T) {
 	when(f, func(*tg.ChannelsDeleteMessagesRequest) (bin.Encoder, error) {
 		return &tg.MessagesAffectedMessages{Pts: 12, PtsCount: 1}, nil
 	})
-	revoked := b.dispatch(session, "", saying(teamChat, `{"type":"data","kind":"revoke","re_message_id":"tgd.5491155550100.-4001.9"}`))
-	if req := last[*tg.MessagesDeleteMessagesRequest](f); revoked.code != 200 || !req.Revoke || !slices.Equal(req.ID, []int{9}) || revoked.ID != "tgd.5491155550100.-4001.9/deleted" {
+	revoked := b.dispatch(session, "", saying(teamChat, `{"type":"data","kind":"revoke","re_message_id":"tgd.777000111.-4001.9"}`))
+	if req := last[*tg.MessagesDeleteMessagesRequest](f); revoked.code != 200 || !req.Revoke || !slices.Equal(req.ID, []int{9}) || revoked.ID != "tgd.777000111.-4001.9/deleted" {
 		t.Errorf("a revoke answered %d %s", revoked.code, revoked.raw)
 	}
-	b.dispatch(session, "", saying(forumChat, `{"type":"data","kind":"revoke","re_message_id":"tgd.5491155550100.-1000000007001.9"}`))
+	b.dispatch(session, "", saying(forumChat, `{"type":"data","kind":"revoke","re_message_id":"tgd.777000111.-1000000007001.9"}`))
 	if n := f.count("channels.deleteMessages"); n != 1 {
 		t.Errorf("a channel's message is deleted %d times", n)
 	}
 
-	forward := b.dispatch(session, "", saying(teamChat, `{"type":"text","forwarded":true,"re_message_id":"tgd.5491155550100.5001.33"}`))
+	forward := b.dispatch(session, "", saying(teamChat, `{"type":"text","forwarded":true,"re_message_id":"tgd.777000111.5001.33"}`))
 	req := last[*tg.MessagesForwardMessagesRequest](f)
-	if forward.code != 200 || forward.LeftOut != nil || forward.ID != "tgd.5491155550100.-4001.70" || !slices.Equal(req.ID, []int{33}) || req.FromPeer.(*tg.InputPeerUser).UserID != bea.ID {
+	if forward.code != 200 || forward.LeftOut != nil || forward.ID != "tgd.777000111.-4001.70" || !slices.Equal(req.ID, []int{33}) || req.FromPeer.(*tg.InputPeerUser).UserID != bea.ID {
 		t.Errorf("a forward answered %d %s, and went out as %+v", forward.code, forward.raw, req)
 	}
 	if copied := b.dispatch(session, "", saying(teamChat, `{"type":"text","text":"as it is","forwarded":true}`)); copied.code != 200 || f.count("messages.sendMessage") != 1 || !slices.Equal(copied.LeftOut, []string{"forwarded"}) {
@@ -460,7 +460,7 @@ func TestOneBodyForwardsOnBothPlatforms(t *testing.T) {
 	session, f := b.talking("acme")
 	b.met(session)
 	f.takes(b, 70)
-	const named = `"forwarded":true,"re_message_id":"tgd.5491155550100.5001.33"}`
+	const named = `"forwarded":true,"re_message_id":"tgd.777000111.5001.33"}`
 	for content, aside := range map[string][]string{
 		`{"type":"text","text":"as it was",` + named:                                                                {"text"},
 		`{"type":"file","kind":"image","text":"a caption","file":{"mime_type":"image/png","name":"a.png"},` + named: {"text", "file"},
@@ -477,7 +477,7 @@ func TestOneBodyForwardsOnBothPlatforms(t *testing.T) {
 		}
 	}
 	f.calls = nil
-	copied := b.dispatch(session, "", saying(teamChat, `{"type":"text","text":"as it was","forwarded":true,"re_message_id":"wmw.5491155550100.1.A"}`))
+	copied := b.dispatch(session, "", saying(teamChat, `{"type":"text","text":"as it was","forwarded":true,"re_message_id":"wmw.777000111.1.A"}`))
 	if req := last[*tg.MessagesSendMessageRequest](f); copied.code != 200 || req.Message != "as it was" || req.ReplyTo != nil || len(f.calls) != 1 || !slices.Equal(copied.LeftOut, []string{"re_message_id", "forwarded"}) {
 		t.Errorf("a forward of another platform's message answered %d %s, and went out as %+v", copied.code, copied.raw, req)
 	}
@@ -499,11 +499,11 @@ func TestReadsTypingAndTheAddressBook(t *testing.T) {
 		return b.dispatch(session, "", fmt.Sprintf(
 			`{"type":"status","record":{"external_id":%q,"conversation_address":%q,"status":{%q:%q}}}`, id, chat, what, stamp(at)))
 	}
-	if answer := status(beaChat, "tgd.5491155550100.5001.9", "read", b.now()); answer.code != 200 || last[*tg.MessagesReadHistoryRequest](f).MaxID != 9 {
+	if answer := status(beaChat, "tgd.777000111.5001.9", "read", b.now()); answer.code != 200 || last[*tg.MessagesReadHistoryRequest](f).MaxID != 9 {
 		t.Errorf("a read answered %d %s", answer.code, answer.raw)
 	}
-	status(beaChat, "tgd.5491155550100.5001.9", "read", b.now().Add(-time.Hour))
-	status(forumChat, "tgd.5491155550100.-1000000007001.9", "read", b.now())
+	status(beaChat, "tgd.777000111.5001.9", "read", b.now().Add(-time.Hour))
+	status(forumChat, "tgd.777000111.-1000000007001.9", "read", b.now())
 	status(beaChat, "", "typing", b.now())
 	for call, want := range map[string]int{"messages.readHistory": 1, "channels.readHistory": 1, "messages.setTyping": 1} {
 		if n := f.count(call); n != want {
@@ -605,7 +605,7 @@ func TestASendComesBackUnderItsId(t *testing.T) {
 			return false
 		})
 	}
-	comesBack(beaChat, "tgd.5491155550100.5001.70")
+	comesBack(beaChat, "tgd.777000111.5001.70")
 	f.takes(b, 90)
-	comesBack(forumChat, "tgd.5491155550100.-1000000007001.90")
+	comesBack(forumChat, "tgd.777000111.-1000000007001.90")
 }

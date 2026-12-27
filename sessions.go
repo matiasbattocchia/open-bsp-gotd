@@ -19,17 +19,14 @@ import (
 	"golang.org/x/sync/semaphore"
 )
 
-// Session is one owner's pairing of one Telegram account. Address is the
-// account's own phone number in bare digits. Two owners may pair one number, each
+// Session is one owner's pairing of one Telegram account. Address is the account's
+// user id, which is its own chat's address too. Two owners may pair one account, each
 // a session of its own, with its own authorization and its own stream.
 type Session struct {
 	Owner   string
 	Address string
 	// Empty for a shared account; set, the member whose personal session this is.
 	AgentID string
-	// The account's own user id, its own chat's address (own_chat); 0 for a session
-	// imported without it, until it first connects.
-	userID atomic.Int64
 	// The authorization the pairing made, as the account's list of sessions names
 	// it, "" when it was never read.
 	Device string
@@ -93,7 +90,7 @@ type Session struct {
 	largeFile *semaphore.Weighted
 }
 
-// sessionKey names a session: its owner and its number. Written
+// sessionKey names a session: its owner and its account. Written
 // `<address>@<owner>`, it is what a consumer names a session by in a path (the
 // owner percent-encoded there), what the bridge answers as `session` on the
 // pairing and on every batch and word, and what the session's rows in the store
@@ -156,15 +153,6 @@ func (s *Session) nameGroup(chat string) {
 		s.named = make(map[string]bool)
 	}
 	s.named[chat] = true
-}
-
-// ownChat is the address of the account's own chat, "" while its user id is not
-// known.
-func (s *Session) ownChat() string {
-	if s.userID.Load() == 0 {
-		return ""
-	}
-	return userAddress(s.userID.Load())
 }
 
 // Manager owns every session of this bridge.
@@ -312,7 +300,6 @@ func (m *Manager) newSession(row sessionRow) *Session {
 
 		largeFile: semaphore.NewWeighted(1),
 	}
-	session.userID.Store(row.userID)
 	session.stopped.Store(row.stopped)
 	session.windowHours.Store(int32(row.windowHours))
 	session.link.changed = make(chan struct{}, 1)
@@ -321,7 +308,7 @@ func (m *Manager) newSession(row sessionRow) *Session {
 	session.keys = m.store.Session(row.key.owner, row.key.address)
 	session.keys.paired = true
 	session.sync = &syncStore{m: m, session: key}
-	session.peers = &peerStore{m: m, session: key, self: session.userID.Load}
+	session.peers = &peerStore{m: m, session: key, self: row.key.address}
 	return session
 }
 
@@ -355,12 +342,13 @@ func (m *Manager) Sessions(owner string) []*Session {
 
 // SessionStatus is GET /sessions/{session}. WindowHours is the session's window,
 // the bridge's when it asked none; FilterRevision is null while no rule is
-// stored; OwnChat is the account's own chat, as items address it. Capabilities
+// stored; Phone is the account's number, once Telegram has said it. Capabilities
 // hold only what differs for this session.
 type SessionStatus struct {
 	Session        string         `json:"session"`
 	Owner          string         `json:"owner"`
 	Address        string         `json:"address"`
+	Phone          string         `json:"phone,omitempty"`
 	AgentID        string         `json:"agent_id"`
 	Delivery       string         `json:"delivery"`
 	State          string         `json:"state"`
@@ -368,7 +356,6 @@ type SessionStatus struct {
 	LoggedIn       bool           `json:"logged_in"`
 	WindowHours    int            `json:"window_hours"`
 	FilterRevision *string        `json:"filter_revision"`
-	OwnChat        string         `json:"own_chat,omitempty"`
 	Capabilities   map[string]any `json:"capabilities"`
 }
 
@@ -389,13 +376,13 @@ func (m *Manager) statusOf(ctx context.Context, session *Session) (SessionStatus
 		Session:      session.key().String(),
 		Owner:        session.Owner,
 		Address:      session.Address,
+		Phone:        session.phone(),
 		AgentID:      session.AgentID,
 		Delivery:     session.Delivery,
 		State:        state,
 		Connected:    up,
 		LoggedIn:     up,
 		WindowHours:  int(m.windowOf(int(session.windowHours.Load())).Hours()),
-		OwnChat:      session.ownChat(),
 		Capabilities: map[string]any{},
 	}
 	if state == stateRestricted {
@@ -422,7 +409,7 @@ func (m *Manager) SetWindow(ctx context.Context, session *Session, hours int) er
 // and its rows in every other table. Its stream stays, or its rows in the outbox:
 // they are what its consumer is still owed, the word of its end among it.
 //
-// It drops them by key, so its caller holds m.pairing: a pairing of the number that ends
+// It drops them by key, so its caller holds m.pairing: a pairing of the account that ends
 // meanwhile would lose what it has just kept.
 func (m *Manager) forget(ctx context.Context, session *Session) error {
 	m.letGo(session)
@@ -437,7 +424,6 @@ func (m *Manager) forget(ctx context.Context, session *Session) error {
 type sessionRow struct {
 	key         sessionKey
 	agentID     string
-	userID      int64
 	device      string
 	windowHours int
 	stopped     bool
@@ -450,13 +436,13 @@ type sessionRow struct {
 // SaveSession keeps a session's row.
 func (s *Store) SaveSession(ctx context.Context, db execer, row sessionRow) error {
 	_, err := db.ExecContext(ctx, `
-		insert into bridge_sessions (session, owner, address, agent_id, user_id, device, window_hours, stopped, delivery, webhook_url, ended)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		insert into bridge_sessions (session, owner, address, agent_id, device, window_hours, stopped, delivery, webhook_url, ended)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		on conflict (session) do update set
-			agent_id = excluded.agent_id, user_id = excluded.user_id, device = excluded.device,
+			agent_id = excluded.agent_id, device = excluded.device,
 			window_hours = excluded.window_hours, stopped = excluded.stopped,
 			delivery = excluded.delivery, webhook_url = excluded.webhook_url, ended = excluded.ended`,
-		row.key.String(), row.key.owner, row.key.address, row.agentID, row.userID, row.device, row.windowHours, row.stopped,
+		row.key.String(), row.key.owner, row.key.address, row.agentID, row.device, row.windowHours, row.stopped,
 		row.delivery, row.webhookURL, row.ended)
 	if err != nil {
 		return fmt.Errorf("keep session %s: %w", row.key, err)
@@ -480,7 +466,7 @@ func (s *Store) session(ctx context.Context, key sessionKey) (*sessionRow, error
 
 func (s *Store) sessionRows(ctx context.Context, which string, args ...any) ([]sessionRow, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		select owner, address, agent_id, user_id, device, window_hours, stopped, delivery, webhook_url, ended
+		select owner, address, agent_id, device, window_hours, stopped, delivery, webhook_url, ended
 		from bridge_sessions `+which, args...)
 	if err != nil {
 		return nil, err
@@ -489,7 +475,7 @@ func (s *Store) sessionRows(ctx context.Context, which string, args ...any) ([]s
 	var found []sessionRow
 	for rows.Next() {
 		var row sessionRow
-		if err := rows.Scan(&row.key.owner, &row.key.address, &row.agentID, &row.userID, &row.device, &row.windowHours, &row.stopped,
+		if err := rows.Scan(&row.key.owner, &row.key.address, &row.agentID, &row.device, &row.windowHours, &row.stopped,
 			&row.delivery, &row.webhookURL, &row.ended); err != nil {
 			return nil, err
 		}

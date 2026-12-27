@@ -133,8 +133,8 @@ func TestThePastSaysWhatBecameOfAMessage(t *testing.T) {
 		t.Fatalf("the page is %d %s", code, raw)
 	}
 	for i, want := range []struct{ id, status string }{
-		{"tgd.5491155550100.-4001.1", "read"}, {"tgd.5491155550100.-4001.3", "read"}, {"tgd.5491155550100.-4001.4", "sent"},
-		{"tgd.5491155550100.-4001.4/reaction/5001/", "read"}, {"tgd.5491155550100.-4001.5", "read"},
+		{"tgd.777000111.-4001.1", "read"}, {"tgd.777000111.-4001.3", "read"}, {"tgd.777000111.-4001.4", "sent"},
+		{"tgd.777000111.-4001.4/reaction/5001/", "read"}, {"tgd.777000111.-4001.5", "read"},
 	} {
 		line := page.Batch.Messages[i]
 		if !strings.HasPrefix(line.ExternalID, want.id) || line.Status[want.status] == nil || len(line.Status) != 1 {

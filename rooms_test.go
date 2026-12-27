@@ -39,14 +39,14 @@ func TestEachServiceMessageIsItsLine(t *testing.T) {
 	gift.SetBoostPeer(inForum())
 	gift.SetMessage(tg.TextWithEntities{Text: "Enjoy"})
 	holds := func(name, what string) string {
-		return room + by + `,"unknown":["` + name + `"],"message":"tgd.5491155550100.-4001.1",` +
+		return room + by + `,"unknown":["` + name + `"],"message":"tgd.777000111.-4001.1",` +
 			facts[:len(facts)-1] + `,"service":{` + what + `,"type":"` + name + `"}}`
 	}
 	for _, tc := range []struct {
 		action tg.MessageActionClass
 		want   string
 	}{
-		{&tg.MessageActionChatCreate{Title: "Team", Users: []int64{testUser, carl.ID}}, room + `"created":true,"joined":[{"address":"5491155550100","name":"Ana Test"},{"address":"5002","name":"Carl"}],` + by + `,` + facts},
+		{&tg.MessageActionChatCreate{Title: "Team", Users: []int64{testUser, carl.ID}}, room + `"created":true,"joined":[{"address":"777000111","name":"Ana Test"},{"address":"5002","name":"Carl"}],` + by + `,` + facts},
 		{&tg.MessageActionChatAddUser{Users: []int64{carl.ID}}, room + `"joined":[{"address":"5002","name":"Carl"}],` + by + `,` + facts},
 		{&tg.MessageActionChatAddUser{Users: []int64{bea.ID}}, room + `"joined":[{"address":"5001","name":"Bea Ruiz"}],` + facts},
 		{&tg.MessageActionChatJoinedByLink{InviterID: carl.ID}, room + `"joined":[{"address":"5001","name":"Bea Ruiz"}],"reason":"invite",` + facts},
@@ -56,14 +56,14 @@ func TestEachServiceMessageIsItsLine(t *testing.T) {
 		{&tg.MessageActionChatEditTitle{Title: "Crew"}, `{"address":"-4001","name":"Crew","renamed":true,"was":"Team",` + by + `,` + facts},
 		{&tg.MessageActionChatEditPhoto{Photo: &tg.PhotoEmpty{}}, room + by + `,"picture":"set",` + facts},
 		{&tg.MessageActionChatDeletePhoto{}, room + by + `,"picture":"removed",` + facts},
-		{&tg.MessageActionPinMessage{}, room + by + `,"pinned":true,"message":"tgd.5491155550100.-4001.1",` + facts},
+		{&tg.MessageActionPinMessage{}, room + by + `,"pinned":true,"message":"tgd.777000111.-4001.1",` + facts},
 		{&tg.MessageActionSetMessagesTTL{Period: 86400}, room + by + `,"disappearing":86400,` + facts},
 		{&tg.MessageActionSetMessagesTTL{}, room + by + `,"disappearing":0,` + facts},
 		{call, room + by + `,"call":{"state":"missed","kind":"video"},` + facts},
 		{&tg.MessageActionGroupCall{Call: &tg.InputGroupCall{}}, room + by + `,"call":{"state":"started"},` + facts},
 		{over, room + by + `,"call":{"state":"ended","seconds":61},` + facts},
 		{&tg.MessageActionHistoryClear{}, room + `"view":{"cleared":true},` + facts},
-		{&tg.MessageActionScreenshotTaken{}, room + by + `,"unknown":["screenshotTaken"],"message":"tgd.5491155550100.-4001.1",` + facts},
+		{&tg.MessageActionScreenshotTaken{}, room + by + `,"unknown":["screenshotTaken"],"message":"tgd.777000111.-4001.1",` + facts},
 		{&tg.MessageActionTopicCreate{Title: "x"}, holds("topicCreate", `"title":"x"`)},
 		{&tg.MessageActionCustomAction{Message: "Paid"}, holds("customAction", `"message":"Paid"`)},
 		{&tg.MessageActionGameScore{GameID: 99}, holds("gameScore", `"score":0`)},
@@ -302,7 +302,7 @@ func TestTheAccountComesAndGoes(t *testing.T) {
 		return b.roomsSaid(session)
 	}
 	out := &tg.ChannelForbidden{ID: forum.ID, AccessHash: 71, Title: "Forum", Megagroup: true}
-	if got, want := hears(out), `{"address":"-1000000007001","name":"Forum","left":[{"address":"5491155550100","name":"Ana Test"}],"timestamp":"T","members":300}`; got != want {
+	if got, want := hears(out), `{"address":"-1000000007001","name":"Forum","left":[{"address":"777000111","name":"Ana Test"}],"timestamp":"T","members":300}`; got != want {
 		t.Errorf("taken out said\n%s\nnot\n%s", got, want)
 	}
 	if got := hears(out); got != "" {
@@ -311,12 +311,12 @@ func TestTheAccountComesAndGoes(t *testing.T) {
 	joined := *news
 	joined.Date, joined.Creator = b.date(), false
 	b.rule(session, `{"revision":"r1","mode":"none","watch":["-1000000008001"]}`)
-	if got := hears(&joined); !strings.Contains(got, `"joined":[{"address":"5491155550100","name":"Ana Test"}]`) {
+	if got := hears(&joined); !strings.Contains(got, `"joined":[{"address":"777000111","name":"Ana Test"}]`) {
 		t.Errorf("a channel joined said %q", got)
 	}
 	admin := joined
 	admin.SetAdminRights(tg.ChatAdminRights{PostMessages: true})
-	if got := hears(&admin); !strings.Contains(got, `"promoted":[{"address":"5491155550100","name":"Ana Test"}]`) || !strings.Contains(got, `"admin":true`) {
+	if got := hears(&admin); !strings.Contains(got, `"promoted":[{"address":"777000111","name":"Ana Test"}]`) || !strings.Contains(got, `"admin":true`) {
 		t.Errorf("made an admin said %q", got)
 	}
 }

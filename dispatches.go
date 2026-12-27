@@ -241,8 +241,8 @@ func keyedRandomID(session, key string, first time.Time) int64 {
 
 // handleDispatch is POST /sessions/{session}/dispatch: contract 1's body, the
 // session named by the path, sent once per its Idempotency-Key when it has one. A
-// record naming another number of its own is refused: what it asks is the other
-// number's.
+// record naming another account of its own is refused: what it asks is the other
+// account's.
 func (s *Server) handleDispatch(rw http.ResponseWriter, r *http.Request) {
 	session, ok := s.resolve(rw, r)
 	if !ok {
@@ -264,7 +264,7 @@ func (s *Server) handleDispatch(rw http.ResponseWriter, r *http.Request) {
 	}()
 	if from := req.Record.OrganizationAddress; from != "" && from != session.Address {
 		apiError(w, http.StatusUnprocessableEntity, "invalid",
-			fmt.Sprintf("the record's organization_address %s is not session %s's number", from, session.key()), unsent)
+			fmt.Sprintf("the record's organization_address %s is not session %s's", from, session.key()), unsent)
 		return
 	}
 

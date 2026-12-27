@@ -131,8 +131,8 @@ func (r *run) meets(ctx context.Context, sender, chat string, message int) error
 	if who == r.session.Address {
 		who = chat
 	}
-	if !positive(who) || who == r.session.ownChat() {
-		return nil // a channel, or a group
+	if !positive(who) || who == r.session.Address {
+		return nil // a channel, a group, or the account in its own chat
 	}
 	id, _ := strconv.ParseInt(who, 10, 64)
 	user := r.users[id]
@@ -222,11 +222,11 @@ func (m *Manager) admitsPerson(ctx context.Context, session *Session, address st
 
 // renamed is Telegram saying somebody goes by another name or @handle.
 func (r *run) renamed(ctx context.Context, update *tg.UpdateUserName) error {
-	if update.UserID == r.session.userID.Load() {
+	who := userAddress(update.UserID)
+	if who == r.session.Address {
 		r.then = append(r.then, r.session.people.ownDue)
 		return nil
 	}
-	who := userAddress(update.UserID)
 	known, found, err := r.session.peers.get(ctx, who)
 	if err != nil || !found {
 		return err
@@ -251,11 +251,11 @@ func (r *run) renamed(ctx context.Context, update *tg.UpdateUserName) error {
 // account's own profile is read again now, and that of somebody it read before is
 // in line. One it never read is none of its business.
 func (r *run) personChanged(ctx context.Context, id int64) error {
-	if id == r.session.userID.Load() {
+	who := userAddress(id)
+	if who == r.session.Address {
 		r.then = append(r.then, r.session.people.ownDue)
 		return nil
 	}
-	who := userAddress(id)
 	read, _, err := r.m.store.profileRead(ctx, r.session.key().String(), who)
 	if err != nil || !read {
 		return err
@@ -330,23 +330,18 @@ func pictureAnswered(session *Session, picture string) string {
 	return picture
 }
 
-// readProfile asks Telegram for a person's profile, the account's own when who is
-// its number. A picture is named, and fetched when it is asked for; one a push
-// session's receiver has already is named as the receiver does, and not handed over
-// again while Telegram shows the same.
+// readProfile asks Telegram for a person's profile, or the account's own. A picture is
+// named, and fetched when it is asked for; one a push session's receiver has already is
+// named as the receiver does, and not handed over again while Telegram shows the same.
 func (m *Manager) readProfile(ctx context.Context, session *Session, who string) (ProfileData, *tg.User, []StreamMedium, error) {
 	var profile ProfileData
 	api, err := session.api()
 	if err != nil {
 		return profile, nil, nil, err
 	}
-	var input tg.InputUserClass = &tg.InputUserSelf{}
-	if who != session.Address {
-		if input, err = session.peers.person(ctx, who); err != nil {
-			return profile, nil, nil, err
-		}
-	} else {
-		who = session.ownChat()
+	input, err := session.peers.person(ctx, who)
+	if err != nil {
+		return profile, nil, nil, err
 	}
 	var full *tg.UsersUserFull
 	if err := m.limited(ctx, session, familyPeople, func(ctx context.Context) (err error) {
@@ -375,11 +370,7 @@ func (m *Manager) readProfile(ctx context.Context, session *Session, who string)
 	seen := visibilityOf(user, photo)
 	profile.PictureID, profile.Visibility = strconv.FormatInt(photo.PhotoID, 10), &seen
 	if !session.pulls() {
-		person := who
-		if who == session.ownChat() {
-			person = session.Address
-		}
-		if uri, err := m.store.pictureHeld(ctx, session.key().String(), person, profile.PictureID); err != nil {
+		if uri, err := m.store.pictureHeld(ctx, session.key().String(), who, profile.PictureID); err != nil {
 			return profile, nil, nil, err
 		} else if uri != "" {
 			profile.Picture = uri

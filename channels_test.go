@@ -90,9 +90,11 @@ func TestAChannelFollowedIsHeardOnlyWhenWatched(t *testing.T) {
 	}
 }
 
-// A rule names the account's own chat by its number too, as on WhatsApp. An @handle, or
-// anybody else's number, would match nothing for ever, and is refused at the door.
-// Catches a consumer that watches somebody and never hears of them.
+// A rule names the account's own chat by its address or as `self`, and ignores it by one
+// over a watch by the other; what it wrote is what it reads back, and what it is judged by
+// after a restart. An @handle or a number would match nothing for ever, and is refused at
+// the door. Catches a consumer that watches somebody and never hears of them, and a
+// `self` that opens no chat.
 func TestARuleNamesChatsByWhatItemsCallThem(t *testing.T) {
 	b := newBridge(t)
 	session, _ := b.talking("acme")
@@ -103,11 +105,13 @@ func TestARuleNamesChatsByWhatItemsCallThem(t *testing.T) {
 		return len(b.says(session).Messages) == 1
 	}
 	for rule, admits := range map[string]bool{
-		`{"revision":"a","mode":"none","watch":["+` + testAddress + `"]}`: true,
-		`{"revision":"b","mode":"none","watch":["` + testAddress + `"]}`:  true,
-		`{"revision":"c","mode":"none","watch":["777000111"]}`:            true,
-		`{"revision":"d","mode":"all","ignore":["+` + testAddress + `"]}`: false,
-		`{"revision":"e","mode":"none"}`:                                  false,
+		`{"revision":"a","mode":"none","watch":["self"]}`:                        true,
+		`{"revision":"b","mode":"none","watch":["777000111"]}`:                   true,
+		`{"revision":"c","mode":"all","ignore":["self"]}`:                        false,
+		`{"revision":"d","mode":"none","watch":["777000111"],"ignore":["self"]}`: false,
+		`{"revision":"e","mode":"none","watch":["self"],"ignore":["777000111"]}`: false,
+		`{"revision":"f","mode":"none"}`:                                         false,
+		`{"revision":"g","mode":"none","watch":["` + testPhone + `"]}`:           false,
 	} {
 		if resp, body := b.request("PUT", "/sessions/"+testKey.String()+"/filter", rule); resp.StatusCode != 200 {
 			t.Errorf("%s answered %d %s", rule, resp.StatusCode, body)
@@ -116,12 +120,22 @@ func TestARuleNamesChatsByWhatItemsCallThem(t *testing.T) {
 			t.Errorf("%s admits the account's own chat: %v", rule, got)
 		}
 	}
-	for _, ref := range []string{"@bea", "+5491166660200", "Bea", "-", "12a"} {
+	b.request("PUT", "/sessions/"+testKey.String()+"/filter", `{"revision":"self","mode":"none","watch":["self"]}`)
+	b.restart()
+	session = b.Get(testKey)
+	b.answering(session)
+	if !writes() {
+		t.Error("after a restart, `self` admits nothing")
+	}
+	if _, body := b.request("GET", "/sessions/"+testKey.String()+"/filter", ""); !strings.Contains(string(body), `"watch":["self"]`) {
+		t.Errorf("the rule reads back as %s", body)
+	}
+	for _, ref := range []string{"@bea", "+" + testPhone, "+5491166660200", "me", "Bea", "-", "12a", ""} {
 		rule := `{"revision":"x","mode":"none","watch":["` + ref + `"]}`
 		if resp, body := b.request("PUT", "/sessions/"+testKey.String()+"/filter", rule); resp.StatusCode != http.StatusUnprocessableEntity {
 			t.Errorf("a rule that names %s answered %d %s", ref, resp.StatusCode, body)
 		}
-		pairing := `{"owner":"acme","delivery":"pull","phone_number":"+` + testAddress + `","filter":` + rule + `}`
+		pairing := `{"owner":"acme","delivery":"pull","phone_number":"+` + testPhone + `","filter":` + rule + `}`
 		if resp, body := b.request("POST", "/sessions", pairing); resp.StatusCode != http.StatusUnprocessableEntity {
 			t.Errorf("a pairing whose rule names %s answered %d %s", ref, resp.StatusCode, body)
 		}

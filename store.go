@@ -397,7 +397,6 @@ func (s *Store) createTables(ctx context.Context) error {
 			owner        text not null,
 			address      text not null,
 			agent_id     text not null default '',
-			user_id      bigint not null default 0,
 			device       text not null default '',
 			window_hours integer not null default 0,
 			stopped      boolean not null default false,

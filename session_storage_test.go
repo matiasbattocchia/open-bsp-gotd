@@ -32,7 +32,7 @@ func gotdSession() *session.Data {
 func TestASessionWithNoRowIsNotFound(t *testing.T) {
 	store := sqliteStore(t, filepath.Join(t.TempDir(), "gotd.db"), "", nil)
 	defer store.Close()
-	if _, err := store.Session("acme", "5491155550100").LoadSession(context.Background()); !errors.Is(err, session.ErrNotFound) {
+	if _, err := store.Session("acme", "777000111").LoadSession(context.Background()); !errors.Is(err, session.ErrNotFound) {
 		t.Errorf("no row: %v, want session.ErrNotFound", err)
 	}
 }
@@ -46,15 +46,15 @@ func TestASealedSessionLoadsAsGotdSavedIt(t *testing.T) {
 	defer store.Close()
 
 	saved := gotdSession()
-	if err := (&session.Loader{Storage: store.Session("acme", "5491155550100")}).Save(ctx, saved); err != nil {
+	if err := (&session.Loader{Storage: store.Session("acme", "777000111")}).Save(ctx, saved); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	kind, data, _ := authRowOf(t, store, "5491155550100@acme")
+	kind, data, _ := authRowOf(t, store, "777000111@acme")
 	if kind != sealerFile || bytes.Contains(data, saved.AuthKey[:32]) {
 		t.Errorf("the row is %q and holds the auth key in the clear: %v", kind, bytes.Contains(data, saved.AuthKey[:32]))
 	}
 	// a storage that never saw it, as after a restart
-	loaded, err := (&session.Loader{Storage: store.Session("acme", "5491155550100")}).Load(ctx)
+	loaded, err := (&session.Loader{Storage: store.Session("acme", "777000111")}).Load(ctx)
 	if err != nil || loaded.DC != saved.DC || !bytes.Equal(loaded.AuthKey, saved.AuthKey) || loaded.Salt != saved.Salt {
 		t.Errorf("Load: %+v %v", loaded, err)
 	}
@@ -70,19 +70,19 @@ func TestKeysThatDoNotOpenAreNeverReplaced(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "gotd.db")
 	sealer := &fileSealer{path: writeKey(t, t.TempDir(), "key")}
 	store := sqliteStore(t, path, sealerFile, sealer)
-	if err := store.Session("acme", "5491155550100").StoreSession(ctx, []byte(`{"Version":1}`)); err != nil {
+	if err := store.Session("acme", "777000111").StoreSession(ctx, []byte(`{"Version":1}`)); err != nil {
 		t.Fatal(err)
 	}
-	kind, sealed, _ := authRowOf(t, store, "5491155550100@acme")
-	if err := store.writeAuth(ctx, store.DB, "5491155550100@other", kind, sealed); err != nil {
+	kind, sealed, _ := authRowOf(t, store, "777000111@acme")
+	if err := store.writeAuth(ctx, store.DB, "777000111@other", kind, sealed); err != nil {
 		t.Fatal(err)
 	}
 
 	check := func(store *Store, owner string) {
 		t.Helper()
-		name := "5491155550100@" + owner
+		name := "777000111@" + owner
 		_, before, _ := authRowOf(t, store, name)
-		storage := store.Session(owner, "5491155550100")
+		storage := store.Session(owner, "777000111")
 		_, err := storage.LoadSession(ctx)
 		if !errors.Is(err, errKeysUnavailable) || errors.Is(err, session.ErrNotFound) {
 			t.Errorf("%s: load answered %v, want keys unavailable", name, err)
@@ -109,21 +109,21 @@ func TestAnUnchangedSaveWritesNothing(t *testing.T) {
 	store := sqliteStore(t, filepath.Join(t.TempDir(), "gotd.db"), "", nil)
 	defer store.Close()
 	store.now = func() time.Time { return time.Unix(1000, 0) }
-	if err := store.Session("acme", "5491155550100").StoreSession(ctx, []byte("a")); err != nil {
+	if err := store.Session("acme", "777000111").StoreSession(ctx, []byte("a")); err != nil {
 		t.Fatal(err)
 	}
 	store.now = func() time.Time { return time.Unix(2000, 0) }
-	storage := store.Session("acme", "5491155550100")
+	storage := store.Session("acme", "777000111")
 	if err := storage.StoreSession(ctx, []byte("a")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, updated := authRowOf(t, store, "5491155550100@acme"); updated != 1000 {
+	if _, _, updated := authRowOf(t, store, "777000111@acme"); updated != 1000 {
 		t.Errorf("an unchanged save wrote the row (updated_at %d)", updated)
 	}
 	if err := storage.StoreSession(ctx, []byte("b")); err != nil {
 		t.Fatal(err)
 	}
-	if _, data, updated := authRowOf(t, store, "5491155550100@acme"); updated != 2000 || string(data) != "b" {
+	if _, data, updated := authRowOf(t, store, "777000111@acme"); updated != 2000 || string(data) != "b" {
 		t.Errorf("a changed save: %q at %d", data, updated)
 	}
 }
@@ -136,7 +136,7 @@ func TestASealerSetLaterSealsAndUnsealWritesBack(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "gotd.db")
 	clear := sqliteStore(t, path, "", nil)
 	for _, owner := range []string{"acme", "other"} {
-		if err := clear.Session(owner, "5491155550100").StoreSession(ctx, []byte("keys of "+owner)); err != nil {
+		if err := clear.Session(owner, "777000111").StoreSession(ctx, []byte("keys of "+owner)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -147,26 +147,26 @@ func TestASealerSetLaterSealsAndUnsealWritesBack(t *testing.T) {
 	if sealed, err := store.SealClear(ctx); err != nil || sealed != 2 {
 		t.Fatalf("SealClear: %d %v", sealed, err)
 	}
-	if kind, data, _ := authRowOf(t, store, "5491155550100@acme"); kind != sealerFile || string(data) == "keys of acme" {
+	if kind, data, _ := authRowOf(t, store, "777000111@acme"); kind != sealerFile || string(data) == "keys of acme" {
 		t.Errorf("acme's row after the start: %q %q", kind, data)
 	}
-	if data, err := store.Session("acme", "5491155550100").LoadSession(ctx); err != nil || string(data) != "keys of acme" {
+	if data, err := store.Session("acme", "777000111").LoadSession(ctx); err != nil || string(data) != "keys of acme" {
 		t.Errorf("acme's session after sealing: %q %v", data, err)
 	}
 
 	// other's row moved under another owner's name no longer opens
-	_, acme, _ := authRowOf(t, store, "5491155550100@acme")
-	if _, err := store.DB.Exec(`update bridge_auth set data = $1 where session = $2`, acme, "5491155550100@other"); err != nil {
+	_, acme, _ := authRowOf(t, store, "777000111@acme")
+	if _, err := store.DB.Exec(`update bridge_auth set data = $1 where session = $2`, acme, "777000111@other"); err != nil {
 		t.Fatal(err)
 	}
 	opened, kept, err := store.Unseal(ctx)
 	if err != nil || opened != 1 || kept != 1 {
 		t.Errorf("Unseal: %d opened, %d kept, %v", opened, kept, err)
 	}
-	if kind, data, _ := authRowOf(t, store, "5491155550100@acme"); kind != "" || string(data) != "keys of acme" {
+	if kind, data, _ := authRowOf(t, store, "777000111@acme"); kind != "" || string(data) != "keys of acme" {
 		t.Errorf("acme's row after unseal: %q %q", kind, data)
 	}
-	if kind, _, _ := authRowOf(t, store, "5491155550100@other"); kind != sealerFile {
+	if kind, _, _ := authRowOf(t, store, "777000111@other"); kind != sealerFile {
 		t.Errorf("other's row, whose keys do not open, was unsealed as %q", kind)
 	}
 	store.Close()
@@ -185,17 +185,17 @@ func TestASealedSessionOnPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if _, err := store.DB.Exec(`delete from bridge_auth where session = $1`, "5491155550100@acme"); err != nil {
+	if _, err := store.DB.Exec(`delete from bridge_auth where session = $1`, "777000111@acme"); err != nil {
 		t.Fatal(err)
 	}
 	saved := gotdSession()
-	if err := (&session.Loader{Storage: store.Session("acme", "5491155550100")}).Save(ctx, saved); err != nil {
+	if err := (&session.Loader{Storage: store.Session("acme", "777000111")}).Save(ctx, saved); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	if kind, data, _ := authRowOf(t, store, "5491155550100@acme"); kind != sealerFile || bytes.Contains(data, saved.AuthKey[:32]) {
+	if kind, data, _ := authRowOf(t, store, "777000111@acme"); kind != sealerFile || bytes.Contains(data, saved.AuthKey[:32]) {
 		t.Errorf("the row is %q, the auth key in the clear: %v", kind, bytes.Contains(data, saved.AuthKey[:32]))
 	}
-	loaded, err := (&session.Loader{Storage: store.Session("acme", "5491155550100")}).Load(ctx)
+	loaded, err := (&session.Loader{Storage: store.Session("acme", "777000111")}).Load(ctx)
 	if err != nil || !bytes.Equal(loaded.AuthKey, saved.AuthKey) {
 		t.Errorf("Load: %v", err)
 	}

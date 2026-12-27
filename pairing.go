@@ -94,9 +94,10 @@ type PairingState struct {
 	QRCode       string       `json:"qr_code,omitempty"`
 	Code         *PairingCode `json:"code,omitempty"`
 	PasswordHint string       `json:"password_hint,omitempty"`
-	// Set once paired: the account's number, the session's key, and whether it
-	// replaced a session its owner held for the number.
+	// Set once paired: the account's user id, its number when Telegram names one, the
+	// session's key, and whether it replaced a session its owner held for the account.
 	Address  string `json:"address,omitempty"`
+	Phone    string `json:"phone,omitempty"`
 	Session  string `json:"session,omitempty"`
 	Replaced *bool  `json:"replaced,omitempty"`
 	// Set on error: why, Telegram's words, and when a code may be asked for again.
@@ -341,7 +342,7 @@ func (m *Manager) pair(ctx context.Context, pending *PendingSession) error {
 	kept, unread := keys.Bytes(nil)
 	if err != nil {
 		if pending.signedIn && unread == nil {
-			go m.unlink(sessionKey{owner: pending.asks().Owner, address: pending.phone}, kept)
+			go m.unlink(sessionKey{owner: pending.asks().Owner}, kept)
 		}
 		return err
 	}
@@ -719,11 +720,11 @@ const UNLINK_WAIT = 30 * time.Second
 // they were: the account it signed in is signed out again.
 var PAIRING_KEEP = 30 * time.Second
 
-// completePairing keeps the session a pairing made. A number its owner already
+// completePairing keeps the session a pairing made. An account its owner already
 // holds is paired again: the old session's client is closed first, so nothing it
 // still hears is delivered, and the new one goes on where it was, in the stream and
 // in Telegram's updates; its authorization is logged out once the new one is kept.
-// Another owner's session of the number is another session, and is not touched.
+// Another owner's session of the account is another session, and is not touched.
 //
 // A consumer the new pairing does not reach, by another delivery or at another
 // receiver, hears logged_out, cause "replaced", since nothing more of the session
@@ -737,14 +738,10 @@ var PAIRING_KEEP = 30 * time.Second
 //
 // A session Telegram ended, whose keys the bridge kept, starts over, as one it never held.
 func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, self *tg.User, keys []byte) error {
-	ask, address := pending.asks(), digits(self.Phone)
-	if address == "" {
-		go m.unlink(sessionKey{owner: ask.Owner}, keys)
-		return errors.New("Telegram names no number for the account")
-	}
+	ask := pending.asks()
 	row := sessionRow{
-		key: sessionKey{owner: ask.Owner, address: address}, agentID: ask.AgentID,
-		userID: self.ID, device: hex.EncodeToString(homeKey(ctx, keys).id), windowHours: ask.WindowHours,
+		key: sessionKey{owner: ask.Owner, address: userAddress(self.ID)}, agentID: ask.AgentID,
+		device: hex.EncodeToString(homeKey(ctx, keys).id), windowHours: ask.WindowHours,
 		delivery: ask.Delivery, webhookURL: ask.WebhookURL,
 	}
 
@@ -759,7 +756,7 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 		return &pairingFailed{reason: failRejected, message: fmt.Sprintf("the account signed in, and its keys could not be sealed: it is signed out again: %v", err)}
 	}
 
-	m.pairing.Lock() // one at a time, so two pairings of a number take each other's place in order
+	m.pairing.Lock() // one at a time, so two pairings of an account take each other's place in order
 	defer m.pairing.Unlock()
 
 	old := m.Get(row.key)
@@ -849,7 +846,7 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 	replaced := old != nil
 	pending.set(func(s *PairingState) {
 		*s = PairingState{Pairing: pending.ID, SessionID: pending.ID, Status: pairPaired,
-			Address: address, Session: row.key.String(), Replaced: &replaced}
+			Address: session.Address, Phone: session.phone(), Session: row.key.String(), Replaced: &replaced}
 	})
 	m.log.Info("a session is paired", "session", row.key, "replaced", replaced)
 
@@ -883,7 +880,7 @@ func (m *Manager) unlink(key sessionKey, keys []byte) {
 	}
 }
 
-// digits is a phone number as an address: its digits alone.
+// digits is a phone number as the bridge writes it: its digits alone.
 func digits(raw string) string {
 	kept := make([]byte, 0, len(raw))
 	for i := range len(raw) {
@@ -923,7 +920,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ok bool
-	if ask.Delivery, ok = s.takesSession(w, ask.Phone, req.WindowHours, req.Filter, req.Delivery, req.WebhookURL); !ok {
+	if ask.Delivery, ok = s.takesSession(w, req.WindowHours, req.Filter, req.Delivery, req.WebhookURL); !ok {
 		return
 	}
 	ask.WebhookURL = req.WebhookURL
@@ -935,21 +932,16 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.manager().Pair(ask).first(r.Context()))
 }
 
-// takesSession answers whether a session of a number, "" for one a QR code will tell,
-// may be made as it is asked, by a pairing or
-// an import, and how its items travel: its window, its rule, and its consumer, which is
+// takesSession answers whether a session may be made as it is asked, by a pairing or an
+// import, and how its items travel: its window, its rule, and its consumer, which is
 // posted to unless it asks to read. Refused, it writes why.
-func (s *Server) takesSession(w http.ResponseWriter, number string, window int, filter *filterRule, delivery, webhookURL string) (string, bool) {
+func (s *Server) takesSession(w http.ResponseWriter, window int, filter *filterRule, delivery, webhookURL string) (string, bool) {
 	if err := s.checkWindow(window); err != nil {
 		apiError(w, http.StatusUnprocessableEntity, "invalid", err.Error(), nil)
 		return "", false
 	}
 	if filter != nil {
-		err := filter.compile()
-		if err == nil {
-			err = filter.checkRefs(number)
-		}
-		if err != nil {
+		if err := filter.compile(); err != nil {
 			apiError(w, http.StatusUnprocessableEntity, "invalid", "filter: "+err.Error(), nil)
 			return "", false
 		}

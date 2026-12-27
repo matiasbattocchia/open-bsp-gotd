@@ -404,7 +404,7 @@ func TestTheFakeRevokesAKeyUsedTwice(t *testing.T) {
 	if err := other.store.writeAuth(b.ctx, other.store.DB, testKey.String(), "", b.keysOf(session)); err != nil {
 		t.Fatal(err)
 	}
-	if err := other.store.SaveSession(b.ctx, other.store.DB, sessionRow{key: testKey, userID: testUser, delivery: deliveryPull}); err != nil {
+	if err := other.store.SaveSession(b.ctx, other.store.DB, sessionRow{key: testKey, delivery: deliveryPull}); err != nil {
 		t.Fatal(err)
 	}
 	other.restart()
@@ -420,7 +420,7 @@ func TestADeleteDoesNotTakeTheNextPairingWithIt(t *testing.T) {
 	b := newBridge(t)
 	old, f := b.talking(testOwner)
 	when(f, func(*tg.AuthLogOutRequest) (bin.Encoder, error) { return &tg.AuthLoggedOut{}, nil })
-	row := sessionRow{key: testKey, userID: testUser, device: "new", delivery: deliveryPull} // the pairing completed as the old one logged out
+	row := sessionRow{key: testKey, device: "new", delivery: deliveryPull} // the pairing completed as the old one logged out
 	if err := errors.Join(b.store.SaveSession(b.ctx, b.store.DB, row), b.store.writeAuth(b.ctx, b.store.DB, testKey.String(), "", []byte("keys"))); err != nil {
 		t.Fatal(err)
 	}
@@ -461,7 +461,7 @@ func (s *brittleSealer) Seal(ctx context.Context, plain, aad []byte) ([]byte, er
 }
 
 // A sealer out of reach costs a pairing itself and nothing else: it fails, saying why, the
-// account is signed out of what nobody could keep, the session the number had goes on, and
+// account is signed out of what nobody could keep, the session it had goes on, and
 // other pairings, imports and starts are not held up. A session that is connected dials
 // again on the keys its row has. Catches a bridge that stops for its KMS.
 func TestASealerOutOfReachHoldsNothingUp(t *testing.T) {

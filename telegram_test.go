@@ -71,7 +71,7 @@ func newFakeTelegram(t *testing.T) *fakeTelegram {
 	f := &fakeTelegram{
 		t: t, answers: map[string]func(bin.Object, string) (bin.Encoder, error){},
 		live: map[string]tgtest.Session{}, signedIn: map[string]bool{}, twiceUsed: map[string]bool{},
-		account: &tg.User{Self: true, ID: testUser, AccessHash: 1, FirstName: "Ana", LastName: "Test", Phone: testAddress},
+		account: &tg.User{Self: true, ID: testUser, AccessHash: 1, FirstName: "Ana", LastName: "Test", Phone: testPhone},
 		state:   tg.UpdatesState{Pts: 10, Qts: 0, Date: int(time.Now().Unix()), Seq: 1},
 	}
 	when(f, func(*tg.UsersGetUsersRequest) (bin.Encoder, error) {

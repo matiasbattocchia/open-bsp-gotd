@@ -184,7 +184,7 @@ func (r *run) listing(ctx context.Context, chat string) (chatListing, error) {
 		return chatListing{}, err
 	}
 	one := chatListing{Address: chat, Kind: kind.String(), Name: name, Archived: state.Archived}
-	if chat == r.session.ownChat() {
+	if chat == r.session.Address {
 		one.Name = r.session.ownName()
 	}
 	if one.Name == "" {
@@ -311,11 +311,8 @@ func (s *Server) seatsOf(w http.ResponseWriter, r *http.Request, session *Sessio
 		}
 		address, err := s.manager().personOf(r.Context(), session, strings.TrimSpace(raw))
 		if err == nil {
-			var input tg.InputUserClass = &tg.InputUserSelf{}
-			if address != session.Address {
-				input, err = session.peers.person(r.Context(), address)
-			}
-			if err == nil {
+			var input tg.InputUserClass
+			if input, err = session.peers.person(r.Context(), address); err == nil {
 				seats = append(seats, seat{written: raw, address: address, input: input})
 				continue
 			}

@@ -68,7 +68,7 @@ func (r *run) service(ctx context.Context, msg *tg.MessageService) error {
 	}
 	line := WebhookRoom{Address: chat, By: r.by(ctx, sender), Timestamp: stamp(at)}
 	next := state
-	alone := func(ids []int64) bool { return len(ids) == 1 && r.person(ids[0]) == sender }
+	alone := func(ids []int64) bool { return len(ids) == 1 && userAddress(ids[0]) == sender }
 	switch action := msg.Action.(type) {
 	case *tg.MessageActionChatCreate:
 		line.Created, line.Name, line.Joined = true, action.Title, r.people(ctx, action.Users)

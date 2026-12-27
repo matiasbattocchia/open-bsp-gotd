@@ -131,7 +131,7 @@ A release will carry a static binary per platform, `bridge-<os>-<arch>` for
 ## HTTP API
 
 [API.md](API.md), bridge contract 2.1, shared with open-bsp-whatsmeow:
-sessions keyed by owner and number, the stream filter and `chat_seen`, pull
+sessions keyed by owner and account, the stream filter and `chat_seen`, pull
 with acknowledgement, the read family, idempotent sends, gaps, sealing, moving
 a session between holders, and the capabilities (`GET /capabilities`) that say
 where the two platforms differ. [CONTRACT.md](CONTRACT.md) maps Telegram onto

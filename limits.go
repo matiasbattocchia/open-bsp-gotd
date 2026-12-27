@@ -13,8 +13,8 @@ import (
 	"github.com/gotd/td/tgerr"
 )
 
-// What the bridge asks of Telegram is limited per account (the number, whichever
-// owner's session asks) and per call family. Telegram refuses a call for its rate
+// What the bridge asks of Telegram is limited per account (whichever owner's
+// session asks) and per call family. Telegram refuses a call for its rate
 // with the wait it wants (FLOOD_WAIT_X), and while it lasts every call of the
 // family is held back here, so a consumer's burst never reaches Telegram and never
 // lengthens the wait.

@@ -543,7 +543,7 @@ func (d *richText) rich(class tg.RichTextClass) {
 	case *tg.TextMention:
 		under(TextEntity{Type: "mention"}, text.Text)
 	case *tg.TextMentionName:
-		under(TextEntity{Type: "mention", Address: d.r.person(text.UserID)}, text.Text)
+		under(TextEntity{Type: "mention", Address: userAddress(text.UserID)}, text.Text)
 	case *tg.TextHashtag:
 		under(TextEntity{Type: "hashtag"}, text.Text)
 	case *tg.TextCashtag:

@@ -184,8 +184,8 @@ func TestAWrongBearerIsRefused(t *testing.T) {
 	for _, route := range []struct{ method, path string }{
 		{http.MethodGet, "/capabilities"},
 		{http.MethodPost, "/sessions"},
-		{http.MethodGet, "/sessions/5491155550100@acme"},
-		{http.MethodPost, "/sessions/5491155550100@acme/pull"},
+		{http.MethodGet, "/sessions/777000111@acme"},
+		{http.MethodPost, "/sessions/777000111@acme/pull"},
 		{http.MethodPost, "/sessions/pending/4be0a1c39f2d7e18"},
 	} {
 		for _, bearer := range []string{"", "tt"} {

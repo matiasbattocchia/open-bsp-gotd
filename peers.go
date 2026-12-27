@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -68,7 +67,7 @@ var errUnknownPeer = errors.New("this account has not met it")
 type peerStore struct {
 	m       *Manager
 	session string
-	self    func() int64 // the account's own user id
+	self    string // the account's own address
 
 	mu    sync.Mutex
 	known map[string]peer
@@ -254,7 +253,7 @@ func (s *peerStore) goingBy(ctx context.Context, handle string) (string, error) 
 	if len(found) != 1 {
 		return "", rows.Err()
 	}
-	if id, _ := strconv.ParseInt(found[0], 10, 64); id == s.self() {
+	if found[0] == s.self {
 		return "", rows.Err() // the account's own is read off the account
 	}
 	return found[0], rows.Err()
@@ -323,7 +322,7 @@ func (s *peerStore) input(ctx context.Context, address string) (tg.InputPeerClas
 	if kind == mapping.Chat {
 		return &tg.InputPeerChat{ChatID: id}, nil
 	}
-	if kind == mapping.User && id == s.self() {
+	if address == s.self {
 		return &tg.InputPeerSelf{}, nil
 	}
 	p, found, err := s.get(ctx, address)

@@ -411,8 +411,7 @@ func (m *Manager) runClient(ctx context.Context, session *Session) error {
 	})
 	var client *telegram.Client
 	answers := func(self *tg.User) {
-		session.learnSelf(self)
-		if l.open() { // it was down: whatever Telegram had to say meanwhile is asked for
+		if session.learnSelf(self) && l.open() { // it was down: whatever Telegram had to say meanwhile is asked for
 			go func() { _ = gaps.Handle(ctx, &tg.UpdatesTooLong{}) }()
 		}
 	}
@@ -441,9 +440,8 @@ func (m *Manager) runClient(ctx context.Context, session *Session) error {
 		if err != nil {
 			return err
 		}
-		session.learnSelf(self)
-		if err := m.nameUser(ctx, session, self); err != nil {
-			return err
+		if !session.learnSelf(self) {
+			return errors.New("the session's keys are another account's, and nothing of it is read")
 		}
 
 		// What runs beside the updates ends with the client.
@@ -497,28 +495,6 @@ func (m *Manager) selfAgain(ctx context.Context, session *Session, client *teleg
 			return nil
 		}
 	}
-}
-
-// nameUser keeps whose account it is, for a session imported without its user id:
-// what tells the account's own chat and its own messages apart, so before any update
-// is applied. A number that is not the session's is the account's having changed it,
-// or an import under another's; what the session is called by stays.
-func (m *Manager) nameUser(ctx context.Context, session *Session, self *tg.User) error {
-	if number := digits(self.Phone); number != "" && number != session.Address {
-		m.log.Warn("the account goes by another number than its session's", "session", session.key())
-	}
-	if session.userID.Load() != 0 {
-		return nil
-	}
-	if err := m.persist(ctx, "user id", func(ctx context.Context) error {
-		_, err := m.store.DB.ExecContext(ctx, `
-			update bridge_sessions set user_id = $2 where session = $1`, session.key().String(), self.ID)
-		return err
-	}); err != nil {
-		return err
-	}
-	session.userID.Store(self.ID)
-	return nil
 }
 
 // close forgets a client that ended.

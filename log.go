@@ -17,9 +17,9 @@ import (
 // somebody wrote, a button's words, a chat's title, a name, a phone number or an @handle,
 // at any level.
 //
-// Whoever writes a line leaves the words out. Numbers and handles are part of the names of
-// things (a session's, a message's id, what a call asked for, an error about any of them),
-// so they are taken out of every line as it is written (discreet).
+// Whoever writes a line leaves the words out. Numbers and handles come with what a call
+// asked for and with an error about it, so they are taken out of every line as it is
+// written (discreet).
 
 // newLogger logs text lines to w at a level: DEBUG, INFO (the default), WARN or ERROR.
 func newLogger(w io.Writer, level string) *slog.Logger {
@@ -43,22 +43,13 @@ func discreet(_ []string, a slog.Attr) slog.Attr {
 	return a
 }
 
-// What names somebody in a text: the number of a session (`<number>@<owner>`) or of a
-// message's id (`tgd.<number>.…`), of which its two last digits stay, to tell an owner's
-// sessions apart; a number as people write it; and an @handle.
+// What names somebody in a text: a number as people write it, and an @handle.
 var (
-	sessionNumber = regexp.MustCompile(`\d{4,}(\d\d@)`)
-	messageNumber = regexp.MustCompile(`\btgd\.\d{4,}(\d\d\.)`)
-	phoneNumber   = regexp.MustCompile(`\+\d[\d ().-]{4,}\d`)
-	handle        = regexp.MustCompile(`(^|[^\w@])@[A-Za-z]\w+`)
+	phoneNumber = regexp.MustCompile(`\+\d[\d ().-]{4,}\d`)
+	handle      = regexp.MustCompile(`(^|[^\w@])@[A-Za-z]\w+`)
 )
 
 func masked(text string) string {
-	if !strings.ContainsAny(text, "+@") && !strings.Contains(text, "tgd.") {
-		return text
-	}
-	text = sessionNumber.ReplaceAllString(text, "…$1")
-	text = messageNumber.ReplaceAllString(text, "tgd.…$1")
 	text = phoneNumber.ReplaceAllString(text, "+…")
 	return handle.ReplaceAllString(text, "$1@…")
 }

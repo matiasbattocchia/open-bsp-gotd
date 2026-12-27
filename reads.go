@@ -61,9 +61,8 @@ func cursorOf(place string) *string {
 	return &cursor
 }
 
-// personOf reads {peer}: the address its items name the person by, and the one a
-// call does, which differ for the account itself. A number or a handle nobody goes
-// by is errNobody.
+// personOf reads {peer}: the person's address. A number or a handle nobody goes by is
+// errNobody.
 func (m *Manager) personOf(ctx context.Context, session *Session, raw string) (address string, err error) {
 	if raw == "self" {
 		return session.Address, nil
@@ -72,8 +71,6 @@ func (m *Manager) personOf(ctx context.Context, session *Session, raw string) (a
 	switch {
 	case err != nil:
 		return "", err
-	case found == session.ownChat():
-		return session.Address, nil
 	case !positive(found):
 		return "", fmt.Errorf("%s is a chat, not a person: %w", raw, errUnknownPeer)
 	}
@@ -193,12 +190,8 @@ func (s *Server) handlePersonPicture(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusNotFound, "no_picture", "no picture the account may see", nil)
 		return
 	}
-	peer := address
-	if address == session.Address {
-		peer = session.ownChat()
-	}
 	d := &download{m: manager, session: session, source: mediumSource{
-		Kind: sourceProfile, ID: photo.PhotoID, Peer: peer, Big: size == "large",
+		Kind: sourceProfile, ID: photo.PhotoID, Peer: address, Big: size == "large",
 	}}
 	d.serve(w, r, 0, MEDIA_MAX, func() {
 		w.Header().Set("Content-Type", "image/jpeg")
@@ -212,11 +205,9 @@ func (m *Manager) readUser(ctx context.Context, session *Session, address string
 	if err != nil {
 		return nil, err
 	}
-	var input tg.InputUserClass = &tg.InputUserSelf{}
-	if address != session.Address {
-		if input, err = session.peers.person(ctx, address); err != nil {
-			return nil, err
-		}
+	input, err := session.peers.person(ctx, address)
+	if err != nil {
+		return nil, err
 	}
 	var found []tg.UserClass
 	if err := m.limited(ctx, session, familyPeople, func(ctx context.Context) (err error) {
@@ -448,12 +439,12 @@ func (m *Manager) membersOf(ctx context.Context, session *Session, chat string, 
 	page := &membersPage{Members: []memberAnswer{}, Complete: true}
 	r := m.newRun(session, nil, nil)
 	add := func(who int64, role string, joined int, by int64) {
-		one := memberAnswer{Address: r.person(who), Name: r.memberName(ctx, who), Role: role}
+		one := memberAnswer{Address: userAddress(who), Name: r.memberName(ctx, who), Role: role}
 		if joined != 0 {
 			one.JoinedAt = stamp(unix(joined))
 		}
 		if by != 0 {
-			one.InvitedBy = r.person(by)
+			one.InvitedBy = userAddress(by)
 		}
 		page.Members = append(page.Members, one)
 	}

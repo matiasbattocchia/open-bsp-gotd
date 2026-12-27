@@ -63,7 +63,7 @@ func (r *run) reactors(set tg.MessageReactions) (named []reacted, whole bool) {
 	}
 	for _, one := range set.RecentReactions {
 		if emoji := emojiOf(one.Reaction); emoji != "" {
-			named = append(named, reacted{who: r.who(one.PeerID), emoji: emoji, at: one.Date})
+			named = append(named, reacted{who: peerAddress(one.PeerID), emoji: emoji, at: one.Date})
 			people++
 		}
 	}
@@ -229,7 +229,7 @@ func (r *run) readReactors(ctx context.Context, at messageKey) (named []reacted,
 		r.name(page.Users, page.Chats)
 		for _, one := range page.Reactions {
 			if emoji := emojiOf(one.Reaction); emoji != "" {
-				named = append(named, reacted{who: r.who(one.PeerID), emoji: emoji, at: one.Date})
+				named = append(named, reacted{who: peerAddress(one.PeerID), emoji: emoji, at: one.Date})
 			}
 		}
 		if offset = page.NextOffset; offset == "" {

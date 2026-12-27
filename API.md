@@ -29,7 +29,7 @@ serves, is listed in [Since 2.0](#since-20).
 | Word | Meaning |
 |---|---|
 | owner | An opaque string the consumer names at pairing. A consumer such as a CRM passes its organization's id. |
-| address | The account's own phone number, canonical digits (E.164 without `+`), on both platforms. |
+| address | The account's id on its platform: its phone number on WhatsApp (digits, E.164 without the `+`), its user id on Telegram. |
 | session | One paired account of one owner: owner plus address. |
 | chat | A conversation, by the platform's own reference (below). |
 | item | One entry of a session's stream: a batch or a word. |
@@ -41,7 +41,7 @@ Chat references are each platform's native spelling:
 | | WhatsApp | Telegram |
 |---|---|---|
 | Direct chat | phone digits, or `<lid>@lid` when no number is known | the user's id, `777000111` |
-| The account's own chat | its own number | its own user id (Saved Messages) |
+| The account's own chat | its address: its own number | its address: its own user id (Saved Messages) |
 | Group | `<id>@g.us` | basic group `-4123456789` |
 | Channel | `<id>@newsletter` (one the account runs) | `-1001234567890` |
 | Broadcast list | `<id>@broadcast` | none |
@@ -210,8 +210,8 @@ room write passes its status through ([Rooms](#rooms)).
 
 ## Sessions
 
-A session is one owner's pairing of one number. Two owners may pair the same
-number: each gets its own session, with its own linked device on WhatsApp or
+A session is one owner's pairing of one account. Two owners may pair the same
+account: each gets its own session, with its own linked device on WhatsApp or
 its own authorization on Telegram, its own stream, filter and window. Neither
 sees the other's traffic or acknowledgements.
 
@@ -226,7 +226,7 @@ none is in a path. A consumer uses the name it was answered in every path, and b
 `<address>@<owner>` only where it was answered none.
 
 Contract 1's routes name a session by `{address}` alone. They keep working while
-one owner holds the number, and answer `409 ambiguous_session` once two do.
+one owner holds the account, and answer `409 ambiguous_session` once two do.
 
 ### Pairing
 
@@ -268,7 +268,7 @@ one owner holds the number, and answer `409 ambiguous_session` once two do.
 | `pending` | `qr_code` (rotates about every 20 s), or `pairing_code` to type on the phone (WhatsApp by phone) | Poll |
 | `needs_code` | `code: {type, next_type, length, timeout}`: `type` is `app`, `sms`, `call`, `flash_call`, `missed_call` or `fragment` | Send the code |
 | `needs_password` | `password_hint` | Send the password |
-| `paired` | `address`, `session`, `replaced` (true when it replaced the owner's earlier session) | Pull, or wait for the push |
+| `paired` | `address`, `phone`, `session`, `replaced` (true when it replaced the owner's earlier session) | Pull, or wait for the push |
 | `error` | `reason`, `error` (text) | Start again |
 
 `GET /sessions/pending/{pairing}` answers the current state. A pairing that has
@@ -315,11 +315,11 @@ logged.
 | `code_type_unsupported` | Telegram | A delivery a server cannot receive (Firebase SMS) |
 | `flood` | Telegram | `retry_after` says when a code can be asked again. Until then every pairing of the number answers the same, and the platform is not asked |
 | `banned` | both | |
-| `rejected` | both | Anything else the platform refused, its words in `error`; also a pairing the bridge could not finish, or could not save, its store or its sealer out of reach, which it unlinks: a session the number had goes on |
+| `rejected` | both | Anything else the platform refused, its words in `error`; also a pairing the bridge could not finish, or could not save, its store or its sealer out of reach, which it unlinks: a session the account had goes on |
 
-### Pairing a number again
+### Pairing an account again
 
-A pairing by the owner that already holds the number replaces that session once
+A pairing by the owner that already holds the account replaces that session once
 the new pairing completes:
 
 - The old device is logged out (WhatsApp), or the old authorization is
@@ -346,6 +346,7 @@ A pairing by another owner never touches the first owner's session.
   "session": "5491155550100@acme",
   "owner": "acme",
   "address": "5491155550100",
+  "phone": "5491155550100",
   "agent_id": "",
   "delivery": "pull",
   "state": "connected",
@@ -353,15 +354,16 @@ A pairing by another owner never touches the first owner's session.
   "logged_in": true,
   "window_hours": 72,
   "filter_revision": "9f2c41d0",
-  "own_chat": "5491155550100",
   "capabilities": {}
 }
 ```
 
 `state` is `connected`, `connecting`, `disconnected`, `locked` (its keys do not
-open), `stopped` (imported, not started) or `restricted`. `own_chat` is the
-account's own chat, as items address it. `connected` and `logged_in` are
-contract 1's fields.
+open), `stopped` (imported, not started) or `restricted`. `address` is the account's
+own chat too, as items address it. `phone` is the account's phone number, digits
+without the `+`, on both platforms: a consumer reads the number there, and not in
+`address` or in the session's name. `connected` and `logged_in` are contract 1's
+fields.
 
 - `GET /sessions?owner=acme`: `{sessions: [...]}`, every session of the owner;
   without `owner`, every session. `ended`, beside them, lists those the platform
@@ -386,7 +388,7 @@ where it was, dialling with neither: nothing the platform says deletes them. A
 
 ```json
 {"sessions": [], "ended": [
-  {"session": "5491155550100@acme", "owner": "acme", "address": "5491155550100", "agent_id": "",
+  {"session": "777000111@acme", "owner": "acme", "address": "777000111", "agent_id": "",
    "event": "logged_out", "cause": "revoked", "reason": "AUTH_KEY_UNREGISTERED", "at": "2026-12-14T10:40:31Z"}]}
 ```
 
@@ -396,7 +398,7 @@ Its owner settles it:
   was, its rule with it. It connects, or the platform ends it again.
 - `DELETE /sessions/{session}` forgets it, keys and all, and logs it out in case the
   platform knows it after all.
-- Pairing the number again starts over, as for a number the bridge never held.
+- Pairing the account again starts over, as for one the bridge never held.
 
 open-bsp-gotd keeps them. open-bsp-whatsmeow cannot: its library drops a device's
 keys as WhatsApp unlinks it.
@@ -721,8 +723,8 @@ The facts each line carries, so a consumer can judge a line without a read:
 | `sender_bot` | messages | none | the sender is a bot |
 | `sender_picture: {id, visibility}` | messages | none | `visibility: {personal, min, contact, mutual}` |
 
-The account itself is named by its own number wherever an item names people
-(`sender_address`, `by`, `joined`, a mention), whatever id the platform gives
+The account itself is named by its address wherever an item names people
+(`sender_address`, `by`, `joined`, a mention), whatever other id the platform gives
 it, so `sender_address` equal to `organization_address` is the account's own.
 
 Some fields are one account's view, not the chat's: `sender_saved`, `muted`,
@@ -797,7 +799,7 @@ throw away.
 |---|---|
 | `revision` | Required, the writer's own string, at most 128 bytes. The bridge stores it and echoes it verbatim. |
 | `mode` | Required: `none` (only what is watched) or `all` (everything not refused). |
-| `watch`, `ignore` | Chat references, spelled as items and `GET /chats` spell them. The account's own number, with `+` or without, is its own chat. A rule is matched by address and asks the platform nothing, so where a chat has no other name than its id (Telegram), an `@handle` or somebody's number written `+<E.164>` would never match, and is `422 invalid`, here and at pairing. What the bridge cannot tell apart it keeps, and it matches nobody: digits alone, which are an id there, and a number with `+` in a pairing by QR, whose own number is learned last. |
+| `watch`, `ignore` | Chat references, spelled as items and `GET /chats` spell them, or `self`, the account's own chat, on both platforms. A rule is matched by address and asks the platform nothing, so what could never match is `422 invalid`, here and at pairing: what is no reference at all and, where a chat has no other name than its id (Telegram), an `@handle` or a number written `+<E.164>`. |
 | `watch_only` | Under mode `all`, what passes only when watched: `broadcast`, a channel (on WhatsApp, one the account runs: the only ones that arrive); `min_members`, a group of at least that many members (`0` or absent: no limit). |
 | `if_revision` | Optional: write only if the stored revision is this one, else `409 revision_conflict`. |
 
@@ -826,8 +828,9 @@ In order, the first that applies decides:
    named by a `gap` of cause `window`. Membership
    lines (`joined`, `left`) skip this step: they are judged by mode and lists alone.
 
-The account's own chat (Telegram's Saved Messages, WhatsApp's chat with itself)
-is judged as any other: under mode `none` it passes only when watched.
+The account's own chat (Telegram's Saved Messages, WhatsApp's chat with itself) is
+judged as any other: under mode `none` it passes only when watched, as `self` or by
+its address.
 
 No rule: everything passes, but what step 5 refuses. A rule that exists but cannot be read stops the
 session's intake until it can be, as a failed write does
@@ -880,7 +883,7 @@ stream stay.
 - **`revision` is opaque to the bridge**: a hash of the rule's canonical form
   works, and needs no counter. "Stale" means "different". A writer that may race
   another uses `if_revision`.
-- **Several owners, one number**: each session has its own rule.
+- **Several owners, one account**: each session has its own rule.
 
 ## Seen chats
 
@@ -1174,12 +1177,12 @@ Idempotency-Key: 7f3a9c2e-6b1d-4e8a-9c0f-2d5b8e1a4c60
 - **To forward a message on either platform,** send its content with `forwarded: true`
   and `re_message_id` set to the forwarded message's own `external_id`, in place of any
   its content came with: that one names the message it answered, and Telegram would
-  forward that instead. To send on the message `tgd.5491155550100.777000222.41`, which
+  forward that instead. To send on the message `tgd.777000111.777000222.41`, which
   answered `….40`:
 
   ```json
   {"type": "text", "text": "See you at nine", "forwarded": true,
-   "re_message_id": "tgd.5491155550100.777000222.41"}
+   "re_message_id": "tgd.777000111.777000222.41"}
   ```
 
   WhatsApp sends the content, marked as forwarded. Telegram marks only what it forwards
@@ -1252,7 +1255,7 @@ bridge out of reach, which leaves it as unsure.
 `400 bad_request` (a body or a key that cannot be read); `404
 unknown_session`, or `unknown_peer` for a chat the bridge cannot address (on
 Telegram, one the account never met); `409 outside_filter`, `in_flight` or, for a session named by
-its number alone, `ambiguous_session`; `422 invalid`, `refused` or
+its address alone, `ambiguous_session`; `422 invalid`, `refused` or
 `key_reused`; `429 rate_limited`; `503 not_connected`, `keys_unavailable`,
 `filter_unavailable` or `unavailable` (a medium that could not be fetched or
 uploaded, or that found no room among those being sent); `501 unsupported`
@@ -1380,7 +1383,7 @@ operator chooses it:
   logout) answer `503 keys_unavailable`, and the bridge tries again every 5
   minutes. Its stream, rule and window are read and written as ever. It is
   never logged out, its keys never replaced: connecting without them would
-  cost the session. Only its owner pairing the number again ends it, as any
+  cost the session. Only its owner pairing the account again ends it, as any
   pairing again does, and the bridge then forgets its device, which cannot be
   logged out without its keys.
 
@@ -1415,7 +1418,7 @@ moves between holders without pairing again.
 ```json
 {
   "owner": "acme",
-  "address": "5491155550100",
+  "address": "777000111",
   "agent_id": "",
   "delivery": "pull",
   "window_hours": 72,
@@ -1426,7 +1429,7 @@ moves between holders without pairing again.
 }
 ```
 
-→ `201 {"session": "5491155550100@acme", "state": "stopped"}`
+→ `201 {"session": "777000111@acme", "state": "stopped"}`
 
 - `auth` is one of two: `auth_key_sealed`, the account's key on its data center
   `dc`; or `session_sealed`, its last holder's gotd session as a whole. Either is
@@ -1436,8 +1439,8 @@ moves between holders without pairing again.
 - `state` is where the last holder was in the platform's updates. Without it the
   session starts from the moment it is started, and what was said between the two
   is not delivered.
-- `address` is the account's number in digits; `window_hours`, `filter` and
-  `agent_id` are a pairing's.
+- `address` is the account's, as its pairing would answer it; `window_hours`,
+  `filter` and `agent_id` are a pairing's.
 - An imported session starts `stopped`, and stays so across the bridge's own
   restarts. The consumer stops its own copy first, then calls `POST
   /sessions/{session}/start`, which answers the session; `connected` follows, and
@@ -1466,7 +1469,7 @@ carries `id`, its own and the same however often it is delivered, and
 |---|---|---|---|
 | `connected` | `device` on a pairing, none on a reconnect | yes (`device_jid` too, contract 1) | yes |
 | `disconnected` | `cause` when it is not a dropped link: `keys_unavailable` | The socket dropped; whatsmeow redials | The connection dropped; gotd redials |
-| `logged_out` | `cause`; `reason`, the platform's own code, if it said one | `unlinked` (from the phone, or its device is gone from the store), `replaced` (the owner paired the number again, delivered elsewhere) | `revoked` (`AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`), `expired` (`SESSION_EXPIRED`), `duplicated` (`AUTH_KEY_DUPLICATED`), `deleted` (`USER_DEACTIVATED`), `unlinked` (its keys are gone from the store) |
+| `logged_out` | `cause`; `reason`, the platform's own code, if it said one | `unlinked` (from the phone, or its device is gone from the store), `replaced` (the owner paired the account again, delivered elsewhere) | `revoked` (`AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`), `expired` (`SESSION_EXPIRED`), `duplicated` (`AUTH_KEY_DUPLICATED`), `deleted` (`USER_DEACTIVATED`), `unlinked` (its keys are gone from the store) |
 | `temporary_ban` | `code`, `expire` (seconds) | yes | none |
 | `banned` | | none | `USER_DEACTIVATED_BAN` |
 | `restricted` | | none | `FROZEN_METHOD_INVALID`: reads work, sends do not |
@@ -1510,8 +1513,8 @@ a minor version. It does not go on understanding everything, though. Four of the
 say something a 2.0 consumer misses, and is wrong about without:
 
 - **`up_to`**: it marks one message read, and leaves unread every one before it.
-- **`own_chat`**: it takes the account's own chat for a stranger's direct chat, its
-  address not being the account's number.
+- **`address`**: it takes a Telegram session's address for the account's phone number,
+  which `phone` says.
 - **`file` on an edit**: it keeps the old picture under the new words.
 - **`202 {"asked": true}`**: it takes a join that was asked for as one that was made.
 
@@ -1526,7 +1529,8 @@ declares 2.1:
 |---|---|
 | `formatting` ([Formatting](#formatting)) | The capability key alone: `inline` |
 | `feeds` ([GET /capabilities](#get-capabilities)) | The capability key alone: all eight |
-| `own_chat` ([A session](#a-session)) | The session's number |
+| `phone` on a session and in the `paired` answer ([A session](#a-session)) | |
+| `self` in a rule's `watch` and `ignore` ([The rule](#the-rule)) | |
 | `interactive` under a file, and `action` on a button that needs the platform's app ([A bot's buttons](#a-bots-buttons)) | |
 | `conversation_name` on an edit | 2.0 promised it |
 | Push ([Push](#push)) | `id` and `timestamp` on every word, `session` on a medium's form, the `gap` cause `refused`, and what becomes of an item its receiver does not take. At 2.0 any answer but `408`, `429`, `500`, `502`, `503` and `504` drops the item in silence, a `500` after 5 minutes; redirects are followed; and a word or a medium is posted once |
@@ -1542,7 +1546,7 @@ declares 2.1:
 | `voice`, `round` and `animation` on a file ([Items](#items)) | WhatsApp says all three |
 | `+<E.164>` for a person, in a dispatch and among a group's members ([Principles](#principles)) | At 2.0 in paths alone; `422` elsewhere |
 | `address` as it was asked for, in `not_added` and `not_removed` ([Seats](#seats)) | At 2.0 the number as WhatsApp files it |
-| `422 invalid` for a rule that names what nothing can match ([The rule](#the-rule)) | What is neither a number nor a JID |
+| `422 invalid` for a rule that names what nothing can match ([The rule](#the-rule)) | What is neither a number, a JID nor `self` |
 | A group whose size cannot be read yet waits, where the rule asks for it, for the session's window at most ([How a rule judges](#how-a-rule-judges)) | At 2.0 it passes, whatever its size |
 | A send into a chat written another way than the platform files it, on `ignore` there, is refused ([Watch it first](#watch-it-first)) | At 2.0 the first spelling admitted is enough |
 | `max_bytes` on a media `GET` ([Media](#media)) | At 2.0 on a bridge that downloads on demand |

@@ -63,11 +63,11 @@ func TestAVoteIsSomebodysAndACountIsNobodys(t *testing.T) {
 		t.Errorf("a count of nobody's said %q, not %q", got, want)
 	}
 	b.hears(session, counted(poll, 2, 1, "Tue"))
-	if got, want := says(), "poll_vote 5491155550100 Tue of Mon:/|| Tue:5491155550100/|"; got != want {
+	if got, want := says(), "poll_vote 777000111 Tue of Mon:/|| Tue:777000111/|"; got != want {
 		t.Errorf("the account's own vote said %q, not %q", got, want)
 	}
 	b.hears(session, counted(poll, 2, 0, ""))
-	if got, want := says(), "poll_vote 5491155550100  of Mon:/|| Tue:/"; got != want {
+	if got, want := says(), "poll_vote 777000111  of Mon:/|| Tue:/"; got != want {
 		t.Errorf("its vote withdrawn said %q, not %q", got, want)
 	}
 

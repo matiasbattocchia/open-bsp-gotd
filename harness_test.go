@@ -19,9 +19,10 @@ import (
 )
 
 const (
-	testAddress = "5491155550100"
+	testAddress = "777000111"
 	testOwner   = "acme"
-	testUser    = int64(777000111) // the account's own user id
+	testUser    = int64(777000111) // the account's own user id, which is its address
+	testPhone   = "5491155550100"
 )
 
 var testKey = sessionKey{owner: testOwner, address: testAddress}
@@ -163,7 +164,7 @@ func (b *bridge) pass(d time.Duration) {
 // pair gives the bridge a session of the test's account, or of another owner's.
 func (b *bridge) pair(owner string) *Session {
 	b.t.Helper()
-	row := sessionRow{key: sessionKey{owner: owner, address: testAddress}, userID: testUser, delivery: deliveryPull}
+	row := sessionRow{key: sessionKey{owner: owner, address: testAddress}, delivery: deliveryPull}
 	if err := b.store.SaveSession(b.ctx, b.store.DB, row); err != nil {
 		b.t.Fatal(err)
 	}

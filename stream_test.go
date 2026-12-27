@@ -145,7 +145,7 @@ func TestAMediumGoesWithTheItemNamingIt(t *testing.T) {
 	batch.Messages[0].Content.File = &FilePayload{MimeType: "image/jpeg", URI: photo.uri()}
 	b.deliver(session, batch, photo)
 
-	if other, _ := b.stream.Medium(b.ctx, "5491155550100@globex", photo.ID); other != nil {
+	if other, _ := b.stream.Medium(b.ctx, "777000111@globex", photo.ID); other != nil {
 		t.Error("another session reads the medium")
 	}
 	if got, err := b.stream.Medium(b.ctx, testKey.String(), photo.ID); err != nil || got == nil || !reflect.DeepEqual(*got, photo) {
@@ -345,8 +345,7 @@ func TestAWindowIsAskedWithinTheBridgesBounds(t *testing.T) {
 	}
 }
 
-// Sessions are listed by owner, each with what a consumer reads of it: its own
-// chat, by its user id, which is not the number it is named by.
+// Sessions are listed by owner, each with what a consumer reads of it.
 func TestSessionsAreListedByOwner(t *testing.T) {
 	b := newBridge(t)
 	b.pair(testOwner)
@@ -362,10 +361,10 @@ func TestSessionsAreListedByOwner(t *testing.T) {
 		t.Errorf("every session: %+v", all)
 	}
 	mine := list("?owner=acme")
-	if len(mine) != 1 || mine[0].Session != testKey.String() || mine[0].OwnChat != "777000111" || mine[0].Delivery != "pull" {
+	if len(mine) != 1 || mine[0].Session != testKey.String() || mine[0].Address != testAddress || mine[0].Delivery != "pull" {
 		t.Errorf("acme's: %+v", mine)
 	}
-	if resp, _ := b.request(http.MethodGet, "/sessions/5491155550100@nobody", ""); resp.StatusCode != http.StatusNotFound {
+	if resp, _ := b.request(http.MethodGet, "/sessions/777000111@nobody", ""); resp.StatusCode != http.StatusNotFound {
 		t.Errorf("a session of no owner: %d", resp.StatusCode)
 	}
 }

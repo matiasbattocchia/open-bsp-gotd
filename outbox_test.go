@@ -171,7 +171,7 @@ func only(one string, status int) func(string) int {
 // pushing gives the bridge a session that posts to r, with a Telegram to call.
 func (b *bridge) pushing(r *receiver) (*Session, *fakeTelegram) {
 	b.t.Helper()
-	row := sessionRow{key: testKey, userID: testUser, delivery: deliveryPush, webhookURL: r.at.URL}
+	row := sessionRow{key: testKey, delivery: deliveryPush, webhookURL: r.at.URL}
 	if err := b.store.SaveSession(b.ctx, b.store.DB, row); err != nil {
 		b.t.Fatal(err)
 	}

@@ -12,6 +12,8 @@ import (
 
 	"github.com/gotd/td/crypto"
 	"github.com/gotd/td/session"
+
+	"github.com/matiasbattocchia/open-bsp-gotd/mapping"
 )
 
 // A live session moves between holders without its account signing in again (API.md,
@@ -164,16 +166,20 @@ func (m *Manager) Import(ctx context.Context, ask importRequest) (*Session, erro
 	if err != nil {
 		return nil, err
 	}
+	// Whose a bare auth key is, Telegram says once it connects (link.go).
+	if data.UserID != 0 && userAddress(data.UserID) != key.address {
+		return nil, &badImport{"auth holds the keys of another account than address names"}
+	}
 	kind, sealed, err := m.store.seal(ctx, keys, sealAAD(key.owner, key.address))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errKeysUnavailable, err)
 	}
 	row := sessionRow{
-		key: key, agentID: ask.AgentID, userID: data.UserID, device: hex.EncodeToString(data.AuthKeyID), windowHours: ask.WindowHours,
+		key: key, agentID: ask.AgentID, device: hex.EncodeToString(data.AuthKeyID), windowHours: ask.WindowHours,
 		stopped: true, delivery: ask.Delivery, webhookURL: ask.WebhookURL,
 	}
 
-	m.pairing.Lock() // a pairing of the number, or another import of it, comes before or after
+	m.pairing.Lock() // a pairing of the account, or another import of it, comes before or after
 	defer m.pairing.Unlock()
 	if m.Get(key) != nil {
 		return nil, errSessionExists
@@ -298,12 +304,12 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		badBody(w, err, nil)
 		return
 	}
-	if ask.Owner == "" || ask.Address == "" || ask.Address != digits(ask.Address) {
-		apiError(w, http.StatusBadRequest, "", "owner is required, and address, the account's number in digits alone", nil)
+	if kind, _, err := mapping.ParseChatAddress(ask.Address); ask.Owner == "" || err != nil || kind != mapping.User {
+		apiError(w, http.StatusBadRequest, "", "owner is required, and address, the account's user id", nil)
 		return
 	}
 	var ok bool
-	if ask.Delivery, ok = s.takesSession(w, ask.Address, ask.WindowHours, ask.Filter, ask.Delivery, ask.WebhookURL); !ok {
+	if ask.Delivery, ok = s.takesSession(w, ask.WindowHours, ask.Filter, ask.Delivery, ask.WebhookURL); !ok {
 		return
 	}
 	if err := ask.State.check(); err != nil {

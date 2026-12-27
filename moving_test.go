@@ -90,12 +90,12 @@ func TestASessionMovesFromOneHolderToAnother(t *testing.T) {
 		"state": map[string]any{"pts": 7, "qts": 0, "date": 1797000000, "seq": 1,
 			"channels": []map[string]any{{"id": forum.ID, "pts": 40, "access_hash": "-6417323312212361234"}}},
 	})
-	if code != http.StatusCreated || body != `{"session":"5491155550100@acme","state":"stopped"}`+"\n" {
+	if code != http.StatusCreated || body != `{"session":"777000111@acme","state":"stopped"}`+"\n" {
 		t.Fatalf("the import answered %d %s", code, body)
 	}
 	to.restart()
 	status := to.status()
-	if status.State != stateStopped || status.Connected || status.WindowHours != 72 || status.OwnChat != "777000111" ||
+	if status.State != stateStopped || status.Connected || status.WindowHours != 72 || status.Address != testAddress || status.Phone != "" ||
 		status.FilterRevision == nil || *status.FilterRevision != "r1" {
 		t.Errorf("it reads %+v", status)
 	}
@@ -150,13 +150,15 @@ func TestASessionMovesFromOneHolderToAnother(t *testing.T) {
 	}
 }
 
-// An auth key and its data center are a session: whose account it is comes with the
-// first connection, before any update is read. Catches an imported session that
-// takes the account's own messages for somebody else's.
-func TestAnImportByItsKeyLearnsWhoseItIs(t *testing.T) {
+// An auth key and its data center are a session. Whose account it is comes with the first
+// connection, and keys of another than the import said are never connected, nothing of
+// that account read; keys that say whose they are are refused at the door. Catches one
+// account's messages delivered as another's.
+func TestAnImportServesTheAccountItNames(t *testing.T) {
 	from, f := newWiredBridge(t)
 	session := from.signIn(f, testOwner)
-	key := homeKey(t.Context(), from.keysOf(session))
+	keys := from.keysOf(session)
+	key := homeKey(t.Context(), keys)
 	from.request("DELETE", "/sessions/"+testKey.String()+"?logout=false", "")
 
 	to := from.takesOver(f)
@@ -165,14 +167,34 @@ func TestAnImportByItsKeyLearnsWhoseItIs(t *testing.T) {
 	}); code != http.StatusCreated {
 		t.Fatalf("the import answered %d %s", code, body)
 	}
-	if status := to.status(); status.OwnChat != "" {
-		t.Errorf("before it connects it reads %+v", status)
-	}
 	to.request("POST", "/sessions/"+testKey.String()+"/start", "")
 	eventually(t, "it connects", func() bool { return to.Get(testKey).state() == stateConnected })
-	to.restart()
-	if status := to.status(); status.OwnChat != "777000111" {
+	if status := to.status(); status.Phone != testPhone {
 		t.Errorf("it reads %+v", status)
+	}
+	to.request("DELETE", "/sessions/"+testKey.String()+"?logout=false", "")
+
+	const stranger = "5001"
+	wrong := from.takesOver(f)
+	code, body := wrong.importing(map[string]any{"address": stranger,
+		"auth": map[string]any{"session_sealed": wrong.sealed(testOwner, stranger, keys)},
+	})
+	if code != http.StatusUnprocessableEntity {
+		t.Errorf("keys that say they are another's answered %d %s", code, body)
+	}
+	if code, body := wrong.importing(map[string]any{"address": stranger,
+		"auth": map[string]any{"dc": key.dc, "auth_key_sealed": wrong.sealed(testOwner, stranger, key.key)},
+	}); code != http.StatusCreated {
+		t.Fatalf("the import answered %d %s", code, body)
+	}
+	calls := f.count("updates.getState") + f.count("updates.getDifference")
+	asked := f.count("users.getUsers")
+	wrong.request("POST", "/sessions/"+stranger+"@"+testOwner+"/start", "")
+	eventually(t, "Telegram says whose they are, twice", func() bool { return f.count("users.getUsers") > asked+1 })
+	held := wrong.Get(sessionKey{owner: testOwner, address: stranger})
+	if status := held.state(); status == stateConnected || held.phone() != "" || len(wrong.words(held)) != 0 ||
+		f.count("updates.getState")+f.count("updates.getDifference") != calls {
+		t.Errorf("another account's keys are served: %s", status)
 	}
 }
 
@@ -194,7 +216,7 @@ func TestWhatAnImportRefuses(t *testing.T) {
 		code   string
 	}{
 		"another owner's keys": {map[string]any{"auth": map[string]any{"dc": 2, "auth_key_sealed": b.sealed("beta", testAddress, key)}}, 422, "invalid"},
-		"another number's":     {map[string]any{"auth": map[string]any{"dc": 2, "auth_key_sealed": b.sealed(testOwner, "1", key)}}, 422, "invalid"},
+		"another account's":    {map[string]any{"auth": map[string]any{"dc": 2, "auth_key_sealed": b.sealed(testOwner, "1", key)}}, 422, "invalid"},
 		"keys in the clear":    {map[string]any{"auth": map[string]any{"dc": 2, "auth_key": key}}, 422, "invalid"},
 		"no keys":              {nil, 422, "invalid"},
 		"two":                  {map[string]any{"auth": map[string]any{"dc": 2, "auth_key_sealed": good["auth_key_sealed"], "session_sealed": good["auth_key_sealed"]}}, 422, "invalid"},
@@ -294,7 +316,7 @@ func TestAReleaseIsWholeOrNotAtAll(t *testing.T) {
 	}
 }
 
-// Its owner pairs the number again instead of starting an import: the new session
+// Its owner pairs the account again instead of starting an import: the new session
 // takes its place, started, and the imported key is not logged out, since its last
 // holder may be on it still. Catches a move given up that ends the session it was
 // to move.

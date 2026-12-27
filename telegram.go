@@ -131,7 +131,21 @@ func (s *Session) ownName() string {
 	return ""
 }
 
-// learnSelf keeps what Telegram says of the account itself.
-func (s *Session) learnSelf(self *tg.User) {
+// phone is the account's number in digits, "" while the session has not read it, or when
+// Telegram names none.
+func (s *Session) phone() string {
+	if self := s.self.Load(); self != nil {
+		return digits(self.Phone)
+	}
+	return ""
+}
+
+// learnSelf keeps what Telegram says of the account itself, and answers whether it is the
+// session's: an import may have brought another's keys.
+func (s *Session) learnSelf(self *tg.User) bool {
+	if userAddress(self.ID) != s.Address {
+		return false
+	}
 	s.self.Store(self)
+	return true
 }

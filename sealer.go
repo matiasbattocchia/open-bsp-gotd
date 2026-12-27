@@ -76,7 +76,7 @@ func newSealer(cfg SealerConfig) Sealer {
 }
 
 // sealAAD is what a session's sealed keys are bound to: its owner and its
-// number, `<owner>/<address>`. An address is digits, so the last slash splits.
+// account, `<owner>/<address>`. An address is digits, so the last slash splits.
 func sealAAD(owner, address string) []byte {
 	return []byte(owner + "/" + address)
 }

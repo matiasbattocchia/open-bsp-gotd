@@ -171,7 +171,7 @@ func (r *run) voters(ctx context.Context, at messageKey, poll tg.Poll, results t
 		if !whole && !poll.MultipleChoice { // the last few of each option, who picked no other
 			for _, one := range results.Results {
 				for _, peer := range one.RecentVoters {
-					if who := r.who(peer); said.by[who] == nil {
+					if who := peerAddress(peer); said.by[who] == nil {
 						said.add(who, one.Option, 0)
 					}
 				}
@@ -240,10 +240,10 @@ func (r *run) readVoters(ctx context.Context, at messageKey, said picks) (whole 
 		for _, vote := range page.Votes {
 			switch vote := vote.(type) {
 			case *tg.MessagePeerVote:
-				said.add(r.who(vote.Peer), vote.Option, vote.Date)
+				said.add(peerAddress(vote.Peer), vote.Option, vote.Date)
 			case *tg.MessagePeerVoteMultiple:
 				for _, option := range vote.Options {
-					said.add(r.who(vote.Peer), option, vote.Date)
+					said.add(peerAddress(vote.Peer), option, vote.Date)
 				}
 			}
 		}

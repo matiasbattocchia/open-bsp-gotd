@@ -17,22 +17,6 @@ import (
 // A message, as Telegram sends it, into the line the bridge delivers: CONTRACT.md's
 // Messages, Message fields, Buttons and Formatting, live and in history alike.
 
-// who is the address of whoever, or whatever chat, Telegram names: the account
-// itself is its own number.
-func (r *run) who(peer tg.PeerClass) string {
-	if user, ok := peer.(*tg.PeerUser); ok {
-		return r.person(user.UserID)
-	}
-	return peerAddress(peer)
-}
-
-func (r *run) person(id int64) string {
-	if id == r.session.userID.Load() {
-		return r.session.Address
-	}
-	return userAddress(id)
-}
-
 // nameOf is what the account calls somebody, or a chat's title, as far as the
 // bridge knows.
 func (r *run) nameOf(ctx context.Context, address string) string {
@@ -48,15 +32,15 @@ func (r *run) nameOf(ctx context.Context, address string) string {
 
 // member is somebody as a room line names them.
 func (r *run) member(ctx context.Context, id int64) groupMember {
-	address := r.person(id)
-	return groupMember{Address: address, Name: r.memberName(ctx, id)}
+	return groupMember{Address: userAddress(id), Name: r.memberName(ctx, id)}
 }
 
 func (r *run) memberName(ctx context.Context, id int64) string {
-	if user := r.users[id]; user != nil && id != r.session.userID.Load() {
+	address := userAddress(id)
+	if user := r.users[id]; user != nil && address != r.session.Address {
 		return personName(user)
 	}
-	return r.nameOf(ctx, r.person(id))
+	return r.nameOf(ctx, address)
 }
 
 // author names who wrote a line, on it.
@@ -112,11 +96,11 @@ func with(status, more map[string]any) map[string]any {
 // side of a direct chat, which Telegram leaves out.
 func (r *run) senderOf(out bool, from, peer tg.PeerClass) string {
 	chat := peerAddress(peer)
-	if out || chat == r.session.ownChat() {
+	if out || chat == r.session.Address {
 		return r.session.Address
 	}
 	if from != nil {
-		return r.who(from)
+		return peerAddress(from)
 	}
 	return chat
 }
@@ -321,7 +305,7 @@ func (r *run) envelope(ctx context.Context, chat string, msg *tg.Message, conten
 		content.Forwarded = true
 		from := &ForwardedFrom{Name: fwd.FromName, Date: stamp(unix(fwd.Date))}
 		if fwd.FromID != nil {
-			from.Address = r.who(fwd.FromID)
+			from.Address = peerAddress(fwd.FromID)
 			if name := r.nameOf(ctx, from.Address); name != "" {
 				from.Name = name
 			}
@@ -446,7 +430,7 @@ func (r *run) medium(ctx context.Context, chat string, id int, class tg.MessageM
 			card.Name.FirstName, card.Name.LastName = media.FirstName, media.LastName
 		}
 		if media.UserID != 0 {
-			card.Address = r.person(media.UserID)
+			card.Address = userAddress(media.UserID)
 		}
 		return part{content: dataPart("contacts", []ContactData{card}), medium: "contact"}
 
@@ -514,7 +498,7 @@ func placeOf(class tg.GeoPointClass) *LocationData {
 func (r *run) checklist(media *tg.MessageMediaToDo) ChecklistData {
 	done := make(map[int]string, len(media.Completions))
 	for _, tick := range media.Completions {
-		done[tick.ID] = r.who(tick.CompletedBy)
+		done[tick.ID] = peerAddress(tick.CompletedBy)
 	}
 	list := ChecklistData{Title: media.Todo.Title.Text, Items: []ChecklistItem{}}
 	for _, item := range media.Todo.List {

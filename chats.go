@@ -409,7 +409,7 @@ func (m *Manager) forgetIgnored(ctx context.Context, session *Session, rule *fil
 		if rec.lastActivity.IsZero() && rec.newest == 0 {
 			continue
 		}
-		if rule.admit(filterItem{chat: address, was: rec.movedFrom, number: session.numberOf(address), kind: rec.kind}) != refuseIgnored {
+		if rule.admit(filterItem{chat: address, was: rec.movedFrom, kind: rec.kind}) != refuseIgnored {
 			continue
 		}
 		rec.lastActivity, rec.newest = time.Time{}, 0
@@ -442,7 +442,7 @@ func (m *Manager) forgetIgnoredListed(ctx context.Context, session *Session, rul
 			if err != nil {
 				return err
 			}
-			if rule.admit(filterItem{chat: chat, was: known.movedFrom, number: session.numberOf(chat), kind: kind}) != refuseIgnored {
+			if rule.admit(filterItem{chat: chat, was: known.movedFrom, kind: kind}) != refuseIgnored {
 				continue
 			}
 			now, err := r.chatState(ctx, chat)

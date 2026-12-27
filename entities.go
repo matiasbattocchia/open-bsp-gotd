@@ -45,7 +45,7 @@ func (r *run) entity(class tg.MessageEntityClass) (TextEntity, bool) {
 	case *tg.MessageEntityBlockquote:
 		entity.Type, entity.Collapsed = "quote", is.Collapsed
 	case *tg.MessageEntityMentionName:
-		entity.Type, entity.Address = "mention", r.person(is.UserID)
+		entity.Type, entity.Address = "mention", userAddress(is.UserID)
 	case *tg.MessageEntityMention:
 		entity.Type = "mention"
 	case *tg.MessageEntityURL:
@@ -111,7 +111,7 @@ func (r *run) goesBy(ctx context.Context, handle string) (string, error) {
 	}
 	for id, user := range r.users {
 		if goesBy(handle, user.Username, user.Usernames) {
-			return r.person(id), nil
+			return userAddress(id), nil
 		}
 	}
 	return r.session.peers.goingBy(ctx, handle)

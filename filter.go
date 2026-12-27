@@ -32,8 +32,12 @@ const (
 // REVISION_MAX is the longest revision a writer may name, in bytes.
 const REVISION_MAX = 128
 
+// refSelf is how a rule names the account's own chat without its address, which a
+// pairing learns only as it completes.
+const refSelf = "self"
+
 // filterRule is a session's rule as its consumer wrote it, and the index the judge
-// reads it by: watch and ignore, each chat under its one spelling (chatKey).
+// reads it by: watch and ignore, each chat by its address.
 type filterRule struct {
 	Revision  string          `json:"revision"`
 	Mode      string          `json:"mode"`
@@ -55,7 +59,9 @@ var errInvalidRule = errors.New("invalid rule")
 
 // compile checks that the rule is one the judge can read, and indexes its lists. A
 // mode the judge does not know would admit or refuse by accident, so it is refused
-// at the door, as is an empty chat or a revision the echo could not carry back.
+// at the door, as is a revision the echo could not carry back, and a chat named by
+// anything but its address: the judge asks nobody whose an @handle or a number is,
+// so one would sit there and match nothing.
 func (r *filterRule) compile() error {
 	switch {
 	case r.Revision == "":
@@ -70,11 +76,11 @@ func (r *filterRule) compile() error {
 	index := func(list string, refs []string) (map[string]bool, error) {
 		keys := make(map[string]bool, len(refs))
 		for _, ref := range refs {
-			key := chatKey(ref)
-			if key == "" {
-				return nil, fmt.Errorf("%w: an empty chat in %s", errInvalidRule, list)
+			chat := strings.TrimSpace(ref)
+			if _, _, err := mapping.ParseChatAddress(chat); err != nil && chat != refSelf {
+				return nil, fmt.Errorf(`%w: %q in %s names no chat: a rule takes its address, as items and GET /chats write it, or "self" for the account's own chat, and no @handle or phone number`, errInvalidRule, ref, list)
 			}
-			keys[key] = true
+			keys[chat] = true
 		}
 		return keys, nil
 	}
@@ -94,29 +100,15 @@ func (r *filterRule) compile() error {
 	return nil
 }
 
-// chatKey is the one spelling a chat reference is matched under. Telegram's marked ids
-// have one already; the account's own number, which names its own chat, is written with
-// a + or without.
-func chatKey(ref string) string {
-	return strings.TrimPrefix(strings.TrimSpace(ref), "+")
-}
-
-// checkRefs refuses a rule that names a chat by what no item is matched under: a rule
-// judges by address and asks nobody whose an @handle or a number is, so one would sit
-// there and admit nothing. own is the account's number, "" while nobody knows it.
-func (r *filterRule) checkRefs(own string) error {
-	for list, refs := range map[string][]string{"watch": r.Watch, "ignore": r.Ignore} {
-		for _, ref := range refs {
-			number, phone := strings.CutPrefix(strings.TrimSpace(ref), "+")
-			if number == own || (phone && own == "" && number != "" && digitsOf(number) == number) {
-				continue
-			}
-			if _, _, err := mapping.ParseChatAddress(number); err != nil || phone {
-				return fmt.Errorf("%w: %q in %s names no chat by its address, as items and GET /chats write it: an @handle or a phone number is nobody a rule can match, but the account's own number", errInvalidRule, ref, list)
-			}
+// means has the index hold the account's address where the rule wrote `self`. It writes
+// the first time alone, before the judge has the rule (filterCache.hold).
+func (r *filterRule) means(self string) {
+	for _, chats := range []map[string]bool{r.watch, r.ignore} {
+		if chats[refSelf] {
+			delete(chats, refSelf)
+			chats[self] = true
 		}
 	}
-	return nil
 }
 
 // chatKind is what a chat is, which decides what of watch_only applies to it.
@@ -165,8 +157,6 @@ type filterItem struct {
 	// The chat's address, and the one it had before Telegram moved the group to a
 	// new id, "" for a chat that never moved.
 	chat, was string
-	// The account's number, of its own chat, which a rule may name by it.
-	number string
 	// A group's member count as last known; 0 when the bridge does not know it.
 	members int
 }
@@ -205,11 +195,9 @@ func (r *filterRule) admit(item filterItem) filterVerdict {
 	if r == nil {
 		return admitNoRule
 	}
-	chat := chatKey(item.chat)
-	for _, other := range []string{item.was, item.number} {
-		if other != "" && !r.ignore[chat] && !r.watch[chat] {
-			chat = chatKey(other)
-		}
+	chat := item.chat
+	if item.was != "" && !r.ignore[chat] && !r.watch[chat] {
+		chat = item.was
 	}
 	switch {
 	case item.line == lineAlways:
@@ -279,15 +267,6 @@ func (m *Manager) judge(ctx context.Context, session *Session, s sighting) (filt
 	return verdict, members, nil
 }
 
-// numberOf is the account's number for its own chat, which a rule may name by it, ""
-// for any other.
-func (s *Session) numberOf(chat string) string {
-	if chat != "" && chat == s.ownChat() {
-		return s.Address
-	}
-	return ""
-}
-
 func (m *Manager) judgeByRule(ctx context.Context, session *Session, s sighting) (filterVerdict, int, error) {
 	rule, err := m.store.Filter(ctx, session.key().String())
 	if err != nil {
@@ -300,7 +279,7 @@ func (m *Manager) judgeByRule(ctx context.Context, session *Session, s sighting)
 	if err != nil {
 		return refuseMode, 0, err
 	}
-	item := filterItem{line: s.line, kind: s.kind, chat: s.chat, was: known.movedFrom, number: session.numberOf(s.chat), members: s.members}
+	item := filterItem{line: s.line, kind: s.kind, chat: s.chat, was: known.movedFrom, members: s.members}
 	if item.members == 0 {
 		item.members = known.members
 	}
@@ -328,7 +307,7 @@ func (m *Manager) ignores(ctx context.Context, session *Session, chat string) (b
 	if err != nil {
 		return false, err
 	}
-	return rule.admit(filterItem{chat: chat, was: known.movedFrom, number: session.numberOf(chat)}) == refuseIgnored, nil
+	return rule.admit(filterItem{chat: chat, was: known.movedFrom}) == refuseIgnored, nil
 }
 
 // filterCache holds each session's rule as the store has it, read once: the judge
@@ -345,8 +324,17 @@ type filterCache struct {
 func (c *filterCache) set(key string, rule *filterRule) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.hold(key, rule)
+}
+
+// hold makes rule what the session key names is judged by. c.mu is held.
+func (c *filterCache) hold(key string, rule *filterRule) {
 	if c.rules == nil {
 		c.rules = make(map[string]*filterRule)
+	}
+	if rule != nil {
+		session, _ := parseSessionKey(key)
+		rule.means(session.address)
 	}
 	c.rules[key] = rule
 }
@@ -360,10 +348,7 @@ func (c *filterCache) settle(key string, read *filterRule) *filterRule {
 	if rule, ok := c.rules[key]; ok {
 		return rule
 	}
-	if c.rules == nil {
-		c.rules = make(map[string]*filterRule)
-	}
-	c.rules[key] = read
+	c.hold(key, read)
 	return read
 }
 
@@ -473,8 +458,8 @@ func (s *Store) holdFilter(key string, rule *filterRule) {
 	s.filters.set(key, rule)
 }
 
-// pairedRule settles the rule of a session its pairing completed (API.md, Pairing a
-// number again): the one the pairing named, when it named one; else the one kept,
+// pairedRule settles the rule of a session its pairing completed (API.md, Pairing an
+// account again): the one the pairing named, when it named one; else the one kept,
 // when the pairing took the place of a session its owner held; else none, so a rule
 // left under the key does not judge a pairing that named none.
 func (m *Manager) pairedRule(ctx context.Context, session *Session, first *filterRule, replaced bool) {
@@ -564,17 +549,13 @@ func (s *Server) handleWriteFilter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rule := &req.filterRule
-	err := rule.compile()
-	if err == nil {
-		err = rule.checkRefs(session.Address)
-	}
-	if err != nil {
+	if err := rule.compile(); err != nil {
 		apiError(w, http.StatusUnprocessableEntity, "invalid", err.Error(), nil)
 		return
 	}
 	manager := s.manager()
 	defer session.judges() // what is held may be judged by the new rule
-	err = manager.store.SaveFilter(r.Context(), session.key().String(), rule, req.IfRevision)
+	err := manager.store.SaveFilter(r.Context(), session.key().String(), rule, req.IfRevision)
 	switch {
 	case errors.Is(err, errRevisionConflict):
 		apiError(w, http.StatusConflict, "revision_conflict",

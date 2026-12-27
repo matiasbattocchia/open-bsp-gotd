@@ -66,8 +66,8 @@ func TestAPersonIsReadByIdHandleOrNumber(t *testing.T) {
 	if posted := b.says(session).Contacts; len(posted) != 4 || posted[0].Address != "5001" || posted[0].Extra["profile"] == nil {
 		t.Errorf("the feed says %s", jsonOf(t, posted))
 	}
-	for _, who := range []string{"self", "%2B" + testAddress} {
-		if code, body := b.read("/people/" + who); code != 200 || !strings.Contains(body, `"address":"5491155550100"`) || !strings.Contains(body, `"about":"me"`) {
+	for _, who := range []string{"self", testAddress} {
+		if code, body := b.read("/people/" + who); code != 200 || !strings.Contains(body, `"address":"777000111"`) || !strings.Contains(body, `"about":"me"`) {
 			t.Errorf("%s is %d %s", who, code, body)
 		}
 	}
@@ -247,8 +247,8 @@ func TestWhoIsInAChat(t *testing.T) {
 	})
 	at := stamp(unix(joined))
 	code, body := b.read("/chats/-4001/members")
-	want := `{"members":[{"address":"5001","name":"Bea Ruiz","role":"creator"},{"address":"5491155550100","name":"Ana Test","role":"admin","joined_at":"` + at +
-		`","invited_by":"5001"},{"address":"5002","name":"Carl","role":"member","joined_at":"` + at + `","invited_by":"5491155550100"}],"next_cursor":null,"complete":true,"hidden":false}`
+	want := `{"members":[{"address":"5001","name":"Bea Ruiz","role":"creator"},{"address":"777000111","name":"Ana Test","role":"admin","joined_at":"` + at +
+		`","invited_by":"5001"},{"address":"5002","name":"Carl","role":"member","joined_at":"` + at + `","invited_by":"777000111"}],"next_cursor":null,"complete":true,"hidden":false}`
 	if code != 200 || body != want {
 		t.Errorf("a group's members are %d\n%s\nnot\n%s", code, body, want)
 	}
@@ -279,7 +279,7 @@ func TestWhoIsInAChat(t *testing.T) {
 		}
 		query = "?limit=2&cursor=" + *page.NextCursor
 	}
-	if want := []string{"5001 creator", "5491155550100 member", "5002 member"}; !slices.Equal(seen, want) || page.Complete || page.Hidden {
+	if want := []string{"5001 creator", "777000111 member", "5002 member"}; !slices.Equal(seen, want) || page.Complete || page.Hidden {
 		t.Errorf("3 of a group's 300 members are %v, complete %v", seen, page.Complete)
 	}
 	when(f, func(*tg.ChannelsGetFullChannelRequest) (bin.Encoder, error) {

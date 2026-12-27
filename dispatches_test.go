@@ -115,7 +115,7 @@ func TestAKeyedDispatchIsSentOnce(t *testing.T) {
 	b.met(session)
 	f.takes(b, 70)
 	first := b.dispatch(session, "k1", saying(beaChat, text("See you at 5")))
-	if first.code != 200 || first.ID != "tgd.5491155550100.5001.70" || first.Status != "sent" || first.Chat != "" {
+	if first.code != 200 || first.ID != "tgd.777000111.5001.70" || first.Status != "sent" || first.Chat != "" {
 		t.Fatalf("the send answered %d %s", first.code, first.raw)
 	}
 	if req := last[*tg.MessagesSendMessageRequest](f); req.Message != "See you at 5" || req.RandomID != keyedRandomID(testKey.String(), "k1", b.now()) {
@@ -193,7 +193,7 @@ func TestASendCutShortIsFoundAgain(t *testing.T) {
 		return &tg.MessagesMessagesSlice{Count: 4, Messages: history, Users: users, Chats: chats}, nil
 	})
 	found := b.dispatch(session, "k1", body)
-	if found.code != 200 || found.ID != "tgd.5491155550100.5001.72" {
+	if found.code != 200 || found.ID != "tgd.777000111.5001.72" {
 		t.Errorf("sent again, it answered %d %s", found.code, found.raw)
 	}
 	if again := b.dispatch(session, "k1", body); again.raw != found.raw || f.count("messages.sendMessage") != 1 {
@@ -285,17 +285,16 @@ func TestNothingIsForwardedOutOfAnIgnoredChat(t *testing.T) {
 	forward := func(from string) string {
 		return saying(teamChat, fmt.Sprintf(`{"type":"text","text":"as it was","forwarded":true,"re_message_id":%q}`, external(from, 33)))
 	}
-	own := session.ownChat()
 	f.calls = nil
-	b.rule(session, `{"revision":"r1","mode":"none","watch":["-4001"],"ignore":["5001","5491155550100"]}`)
-	for _, from := range []string{beaChat, own} {
+	b.rule(session, `{"revision":"r1","mode":"none","watch":["-4001"],"ignore":["5001","self"]}`)
+	for _, from := range []string{beaChat, testAddress} {
 		refused := b.dispatch(session, "k-"+from, forward(from))
 		if refused.code != 409 || refused.Code != "outside_filter" || refused.Sent == nil || *refused.Sent || len(f.calls) != 0 {
 			t.Errorf("a forward out of %s, which is ignored, answered %d %s, by %d calls", from, refused.code, refused.raw, len(f.calls))
 		}
 	}
 	b.rule(session, `{"revision":"r2","mode":"none","watch":["-4001"]}`)
-	for _, from := range []string{beaChat, own} {
+	for _, from := range []string{beaChat, testAddress} {
 		if sent := b.dispatch(session, "k-"+from, forward(from)); sent.code != 200 || !slices.Equal(sent.LeftOut, []string{"text"}) {
 			t.Errorf("a forward out of %s, which is only not watched, answered %d %s", from, sent.code, sent.raw)
 		}
@@ -305,10 +304,9 @@ func TestNothingIsForwardedOutOfAnIgnoredChat(t *testing.T) {
 	}
 }
 
-// Nothing goes into a chat the rule refuses, however it is written. A chat is
-// watched as Telegram files it or as the consumer writes it, but a handle on watch
-// opens no chat on ignore. The address book is no chat. Catches a consumer writing
-// where it cannot read the answer.
+// Nothing goes into a chat the rule refuses, however it is written: the rule judges the
+// chat a handle names by its address. The address book is no chat. Catches a consumer
+// writing where it cannot read the answer.
 func TestNothingIsSentOutsideTheRule(t *testing.T) {
 	b := newBridge(t)
 	session, f := b.talking("acme")
@@ -329,12 +327,12 @@ func TestNothingIsSentOutsideTheRule(t *testing.T) {
 	if typing := b.dispatch(session, "", `{"type":"status","record":{"conversation_address":"5001","status":{"typing":"2026-12-17T10:00:00Z"}}}`); typing.code != 409 {
 		t.Errorf("a typing outside the rule answered %d", typing.code)
 	}
-	b.rule(session, `{"revision":"r1","mode":"none","watch":["@bea"]}`)
+	b.rule(session, `{"revision":"r1","mode":"none","watch":["5001"]}`)
 	watched := b.dispatch(session, "k1", saying("@bea", text("hi")))
-	if watched.code != 200 || watched.Chat != beaChat || watched.ID != "tgd.5491155550100.5001.70" {
-		t.Errorf("watched as written it answered %d %s", watched.code, watched.raw)
+	if watched.code != 200 || watched.Chat != beaChat || watched.ID != "tgd.777000111.5001.70" {
+		t.Errorf("watched it answered %d %s", watched.code, watched.raw)
 	}
-	b.rule(session, `{"revision":"r1","mode":"none","watch":["@bea"],"ignore":["5001"]}`)
+	b.rule(session, `{"revision":"r1","mode":"none","watch":["5001"],"ignore":["5001"]}`)
 	if ignored := b.dispatch(session, "k2", saying("@bea", text("hi"))); ignored.code != 409 {
 		t.Errorf("an ignored chat answered %d %s", ignored.code, ignored.raw)
 	}
@@ -367,7 +365,7 @@ func TestADispatchThatMeansNothingIsInvalid(t *testing.T) {
 		"a file with none": saying(beaChat, `{"type":"file","kind":"image"}`),
 		"an edit of none":  saying(beaChat, `{"type":"data","kind":"edit","text":"hi"}`),
 		"a revoke elsewhere": saying(beaChat,
-			`{"type":"data","kind":"revoke","re_message_id":"tgd.5491155550100.-4001.5"}`),
+			`{"type":"data","kind":"revoke","re_message_id":"tgd.777000111.-4001.5"}`),
 		"two cards":          saying(beaChat, `{"type":"data","kind":"contacts","data":[{"name":{}},{"name":{}}]}`),
 		"a contact of none":  `{"type":"contact","record":{"conversation_address":"5001"}}`,
 		"a group as contact": `{"type":"contact","record":{"conversation_address":"-4001"},"contact":{"name":"x"}}`,

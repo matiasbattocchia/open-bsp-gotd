@@ -71,7 +71,7 @@ func (r *run) plain(name string, value any, person, optional bool) any {
 		switch {
 		case value == 0 && optional:
 		case person:
-			return r.person(value)
+			return userAddress(value)
 		default:
 			return value
 		}
@@ -87,7 +87,7 @@ func (r *run) plain(name string, value any, person, optional bool) any {
 		if person && len(value) > 0 {
 			named := make([]string, len(value))
 			for i, id := range value {
-				named[i] = r.person(id)
+				named[i] = userAddress(id)
 			}
 			return named
 		}
@@ -104,12 +104,12 @@ func (r *run) plain(name string, value any, person, optional bool) any {
 	case []tg.PeerClass:
 		named := make([]string, len(value))
 		for i, peer := range value {
-			named[i] = r.who(peer)
+			named[i] = peerAddress(peer)
 		}
 		return named
 	// an interface that holds nothing matches none of these
 	case tg.PeerClass:
-		return r.who(value)
+		return peerAddress(value)
 	case tg.PollAnswerClass:
 		if answer, ok := value.(*tg.PollAnswer); ok {
 			return clean(answer.Text.Text)
