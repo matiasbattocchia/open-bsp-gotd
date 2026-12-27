@@ -9,8 +9,9 @@ maps its platform onto the items below, row by row.
 Contract 1 is what open-bsp-whatsmeow v0.3.0 serves. It stays, unchanged, for a
 consumer that does not ask for contract 2 ([Contract 1](#contract-1)).
 
-This copy is contract 2.1: what it adds to 2.0, which open-bsp-whatsmeow v0.4.0
-serves, is listed in [Since 2.0](#since-20).
+This copy is contract 2.2. What 2.1 adds to 2.0, which open-bsp-whatsmeow v0.4.0
+serves, is listed in [Since 2.0](#since-20), and what 2.2 adds to 2.1 in
+[Since 2.1](#since-21).
 
 ## Principles
 
@@ -61,8 +62,9 @@ the chat's own reference, and items never carry the `+`.
 ### The header
 
 Every response carries `Bridge-Contract`, the highest contract the bridge
-serves, as `<major>.<minor>`: `2.1` for this document, `2.0` for a bridge that
-serves all of it but what [Since 2.0](#since-20) adds. A minor version only
+serves, as `<major>.<minor>`: `2.2` for this document, `2.1` for a bridge that
+serves all of it but what [Since 2.1](#since-21) adds, `2.0` for one that serves
+neither that nor what [Since 2.0](#since-20) adds. A minor version only
 adds: new routes, fields, feeds, words and capability keys. A major version
 breaks.
 
@@ -124,14 +126,14 @@ open-bsp-gotd's:
 
 ```json
 {
-  "contract": "2.1",
+  "contract": "2.2",
   "platform": "telegram",
   "bridge": "open-bsp-gotd/0.1.0",
   "delivery": ["push", "pull"],
   "pairing": {"methods": ["qr", "phone"], "steps": ["code", "password"]},
   "window": {"default_hours": 12, "max_hours": 168},
   "filter": {"watch_only": ["broadcast", "min_members"], "followed_channels": "watched"},
-  "chats": {"list": "all", "join": ["link", "handle"]},
+  "chats": {"list": "all", "join": ["link", "handle"], "picture": true},
   "history": {"at_pairing": false, "read": "page", "request": "since"},
   "members": {"roles": ["creator", "admin", "member"], "joined_at": true, "invited_by": true, "paged": true},
   "people": {"kinds": ["id", "username", "phone"], "about": true, "picture_visibility": true},
@@ -152,6 +154,7 @@ open-bsp-gotd's:
 | `pairing.steps` | none | `code`, `password` | Telegram's login sends a code back, then an optional password |
 | `chats.list` | `seen`: every group, plus the other chats seen since pairing | `all`: the account's dialogs | WhatsApp keeps no chat list on the server |
 | `chats.join` | none | by invite link or `@handle` | |
+| `chats.picture` | not declared at 2.1; yes | yes | `GET …/chats/{chat}/picture` ([Chats](#chats)) |
 | `filter.followed_channels` | not declared | `watched` | A channel the account follows and does not run is delivered only when the rule's `watch` names it, whatever the mode and with no rule too ([How a rule judges](#how-a-rule-judges)). On WhatsApp the bridge drops what comes of it, and nothing of it is ever delivered |
 | `history.read` | none | `page`: synchronous pages | WhatsApp history lives on the phone |
 | `history.request` | `before_message`: through the phone, best effort | `since`: from the server, complete | |
@@ -500,7 +503,7 @@ would answer, as soon as something is owed:
 ```http
 POST <webhook_url>
 Authorization: Bearer <token>
-Bridge-Contract: 2.1
+Bridge-Contract: 2.2
 Content-Type: application/json
 ```
 
@@ -946,6 +949,7 @@ Reads the consumer drives, under `/sessions/{session}`:
 | `GET /people/{peer}/picture` | Their picture's bytes | `people` |
 | `GET /chats` | The chat list | `chats.list` |
 | `GET /chats/{chat}` | One chat's facts | |
+| `GET /chats/{chat}/picture` | A group's or a channel's picture's bytes | `chats.picture` |
 | `GET /chats/{chat}/members` | Its members | `members` |
 | `GET /chats/{chat}/messages` | History, a page at a time | `history.read` |
 | `POST /chats/{chat}/history` | History, through the stream | `history.request` |
@@ -1003,8 +1007,9 @@ picture's bytes, with `Picture-Id`, or `404 {code: "no_picture"}`.
 `GET /sessions/{session}/chats`:
 
 ```json
-{"chats": [{"address": "-4123456789", "kind": "group", "name": "Suppliers", "username": "suppliers", "members": 14,
-            "admin": false, "muted": false, "archived": false, "last_activity": "2026-12-17T10:02:11Z"}],
+{"chats": [{"address": "-4123456789", "kind": "group", "name": "Suppliers", "username": "suppliers",
+            "picture_id": "1734411283", "members": 14, "admin": false, "muted": false, "archived": false,
+            "last_activity": "2026-12-17T10:02:11Z"}],
  "next_cursor": null}
 ```
 
@@ -1015,15 +1020,25 @@ out). The list is ordered by address, which no traffic moves, so a chat
 active between two pages' reads is neither skipped nor answered twice.
 
 `GET /sessions/{session}/chats/{chat}` answers one chat's facts: `address`,
-`kind`, `name`, `members`, `admin`, and `username`, `broadcast` or `community`
-where the platform has them.
+`kind`, `name`, `members`, `admin`, and `username`, `picture_id`, `broadcast` or
+`community` where the platform has them.
+
+In the list and in these facts, `picture_id` is the picture of a group or a channel as
+the bridge last heard: another id is another picture, and `""` is none. Absent, it says
+nothing: the bridge has not heard yet, or, on WhatsApp, the id comes with the picture
+alone. That it changed is said by a room line, `picture: "set"` or `"removed"`.
+
+`GET /sessions/{session}/chats/{chat}/picture?size=small|large` (`chats.picture`)
+answers the picture of a group or a channel as a person's is answered: its bytes, with
+`Picture-Id`, or `404 {code: "no_picture"}`. A direct chat's is the person's
+([People](#people)), and asked for here is `422 invalid`.
 
 ### Members
 
 `GET /sessions/{session}/chats/{chat}/members`:
 
 ```json
-{"members": [{"address": "5491100000200", "name": "Ana Pérez", "role": "admin",
+{"members": [{"address": "5491100000200", "name": "Ana Pérez", "bot": false, "role": "admin",
               "joined_at": "2026-03-02T14:11:09Z", "invited_by": "5491100000300"}],
  "next_cursor": null, "complete": true, "hidden": false}
 ```
@@ -1031,6 +1046,10 @@ where the platform has them.
 `role` is `creator`, `admin` or `member`. `joined_at` and `invited_by` come
 where `members` says so. `complete: false` says the platform answered part of
 the list; `hidden: true` says it hides the list from this account.
+
+`bot` says whether the member is a bot, and absent it says nothing. Telegram tells it of
+everybody it names. WhatsApp tells it of its own assistant alone, `true`: a business
+that answers by itself looks there like anybody else.
 
 ### History
 
@@ -1349,6 +1368,7 @@ What a consumer such as a CRM runs per session, and the call each loop makes:
 | Rule | When its scope changes or the echoed `filter_revision` differs; at its start; on `connected`; on a group's upgrade; before a history request | `PUT …/filter` |
 | Candidates | Each `chat_seen` entry; the full list on the user's command | none (the feed); `GET …/chats` |
 | Members | Periodically, per group | `GET …/chats/{chat}/members` |
+| Chats' pictures | A chat newly watched; another `picture_id`; a room line's `picture` | `GET …/chats/{chat}/picture` |
 | People | A new person, a changed picture | `GET …/people/{peer}`, `…/picture` |
 | Own profile | On the `profile` word | `GET …/people/self` |
 | History | A chat newly watched; a `gap` | `GET …/messages` or `POST …/history` |
@@ -1520,6 +1540,17 @@ contract 2 when it chooses:
   which ignores what it does not know.
 
 A bridge born on contract 2 serves only contract 2.
+
+## Since 2.1
+
+What contract 2.2 adds to 2.1, which open-bsp-whatsmeow v0.5.0 serves. A consumer of
+2.1 goes on working, and is wrong about nothing for not knowing them.
+
+| | WhatsApp | Telegram |
+|---|---|---|
+| `GET …/chats/{chat}/picture`, and the key `chats.picture` ([Chats](#chats)) | yes | yes |
+| `picture_id` on a chat ([Chats](#chats)) | absent: the id comes with the picture alone | on every group and channel the bridge has heard of |
+| `bot` on a member ([Members](#members)) | `true` on its own assistant, else absent | on everybody Telegram names |
 
 ## Since 2.0
 

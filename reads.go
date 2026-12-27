@@ -168,33 +168,113 @@ func (s *Server) handlePersonPicture(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	size := r.URL.Query().Get("size")
-	if size != "" && size != "small" && size != "large" {
-		apiError(w, http.StatusBadRequest, "", fmt.Sprintf("size %q is small or large", size), nil)
+	large, ok := pictureSize(w, r)
+	if !ok {
 		return
 	}
 	address, ok := s.handlePeer(w, r, session)
 	if !ok {
 		return
 	}
-	manager := s.manager()
-	user, err := manager.readUser(r.Context(), session, address)
+	user, err := s.manager().readUser(r.Context(), session, address)
 	if err != nil {
 		callRefused(w, err)
 		return
 	}
-	photo, shown := user.Photo.(*tg.UserProfilePhoto)
-	if !shown {
+	id := int64(0)
+	if photo, shown := user.Photo.(*tg.UserProfilePhoto); shown {
+		id = photo.PhotoID
+	}
+	s.servePicture(w, r, session, address, id, large)
+}
+
+// handleChatPicture is GET /sessions/{session}/chats/{chat}/picture: a group's or a
+// channel's, as a person's.
+func (s *Server) handleChatPicture(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.readSession(w, r)
+	if !ok {
+		return
+	}
+	large, ok := pictureSize(w, r)
+	if !ok {
+		return
+	}
+	chat, ok := s.chatOf(w, r, session)
+	if !ok {
+		return
+	}
+	if positive(chat) {
+		apiError(w, http.StatusUnprocessableEntity, "invalid", chat+" is a person: their picture is /people/"+chat+"/picture", nil)
+		return
+	}
+	id, err := s.manager().readChatPhoto(r.Context(), session, chat)
+	if err != nil {
+		chatRefused(w, chat, err)
+		return
+	}
+	s.servePicture(w, r, session, chat, id, large)
+}
+
+// pictureSize reads ?size=, small unless it says large.
+func pictureSize(w http.ResponseWriter, r *http.Request) (large, ok bool) {
+	switch size := r.URL.Query().Get("size"); size {
+	case "", "small":
+		return false, true
+	case "large":
+		return true, true
+	default:
+		apiError(w, http.StatusBadRequest, "", fmt.Sprintf("size %q is small or large", size), nil)
+		return false, false
+	}
+}
+
+// servePicture answers the bytes of a person's or a chat's picture, by its id, 0 for one
+// that has none.
+func (s *Server) servePicture(w http.ResponseWriter, r *http.Request, session *Session, of string, id int64, large bool) {
+	if id == 0 {
 		apiError(w, http.StatusNotFound, "no_picture", "no picture the account may see", nil)
 		return
 	}
-	d := &download{m: manager, session: session, source: mediumSource{
-		Kind: sourceProfile, ID: photo.PhotoID, Peer: address, Big: size == "large",
-	}}
+	d := &download{m: s.manager(), session: session, source: mediumSource{Kind: sourceProfile, ID: id, Peer: of, Big: large}}
 	d.serve(w, r, 0, MEDIA_MAX, func() {
 		w.Header().Set("Content-Type", "image/jpeg")
-		w.Header().Set("Picture-Id", strconv.FormatInt(photo.PhotoID, 10))
+		w.Header().Set("Picture-Id", strconv.FormatInt(id, 10))
 	})
+}
+
+// readChatPhoto asks Telegram for the picture a group or a channel has now, 0 for none.
+func (m *Manager) readChatPhoto(ctx context.Context, session *Session, chat string) (int64, error) {
+	api, err := session.api()
+	if err != nil {
+		return 0, err
+	}
+	kind, id, err := mapping.ParseChatAddress(chat)
+	if err != nil {
+		return 0, err
+	}
+	var answer tg.MessagesChatsClass
+	if err := m.limited(ctx, session, familyChats, func(ctx context.Context) (err error) {
+		if kind == mapping.Chat {
+			answer, err = api.MessagesGetChats(ctx, []int64{id})
+			return err
+		}
+		channel, err := session.peers.channel(ctx, chat)
+		if err != nil {
+			return err
+		}
+		answer, err = api.ChannelsGetChannels(ctx, []tg.InputChannelClass{channel})
+		return err
+	}); err != nil {
+		return 0, err
+	}
+	for _, class := range answer.GetChats() {
+		if address, _, ok := chatPeer(class); ok && address == chat {
+			if photo, said := chatPhoto(class); said {
+				return photo, nil
+			}
+		}
+	}
+	return 0, errUnknownPeer // it shows the account nothing of it
 }
 
 // readUser asks Telegram for a person as they now stand.
@@ -362,10 +442,12 @@ func namesMatch(words []string, name string) bool {
 	return len(words) > 0
 }
 
-// memberAnswer is one member of a chat.
+// memberAnswer is one member of a chat. Bot is nil when Telegram did not say who the
+// member is.
 type memberAnswer struct {
 	Address   string `json:"address"`
 	Name      string `json:"name,omitempty"`
+	Bot       *bool  `json:"bot,omitempty"`
 	Role      string `json:"role"`
 	JoinedAt  string `json:"joined_at,omitempty"`
 	InvitedBy string `json:"invited_by,omitempty"`
@@ -437,7 +519,7 @@ func (m *Manager) membersOf(ctx context.Context, session *Session, chat string, 
 	page := &membersPage{Members: []memberAnswer{}, Complete: true}
 	r := m.newRun(session, nil, nil)
 	add := func(who int64, role string, joined int, by int64) {
-		one := memberAnswer{Address: userAddress(who), Name: r.memberName(ctx, who), Role: role}
+		one := memberAnswer{Address: userAddress(who), Name: r.memberName(ctx, who), Bot: r.memberBot(ctx, who), Role: role}
 		if joined != 0 {
 			one.JoinedAt = stamp(unix(joined))
 		}

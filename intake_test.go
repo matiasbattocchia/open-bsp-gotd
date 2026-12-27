@@ -22,7 +22,7 @@ var (
 	me   = &tg.User{ID: testUser, AccessHash: 1, Self: true, FirstName: "Ana", LastName: "Test"}
 
 	team  = &tg.Chat{ID: 4001, Title: "Team", ParticipantsCount: 4, Photo: &tg.ChatPhotoEmpty{}}
-	forum = &tg.Channel{ID: 7001, AccessHash: 71, Title: "Forum", Megagroup: true, Photo: &tg.ChatPhotoEmpty{}}
+	forum = &tg.Channel{ID: 7001, AccessHash: 71, Title: "Forum", Megagroup: true, Photo: &tg.ChatPhoto{PhotoID: 78, DCID: 2}}
 	news  = &tg.Channel{ID: 8001, AccessHash: 81, Title: "News", Broadcast: true, Creator: true, Photo: &tg.ChatPhotoEmpty{}}
 )
 

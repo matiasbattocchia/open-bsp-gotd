@@ -113,6 +113,103 @@ func TestAPictureIsItsBytes(t *testing.T) {
 	}
 }
 
+// A chat's picture is a person's way: its bytes, by the id Telegram gives now, and
+// no_picture for a chat without one. Catches a picture asked for by the id once kept, and
+// a chat the account is out of taken for one with no picture.
+func TestAChatsPictureIsItsBytes(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	withPicture := *team
+	withPicture.Photo = &tg.ChatPhoto{PhotoID: 77, DCID: 2}
+	var group tg.ChatClass = &withPicture
+	when(f, func(req *tg.MessagesGetChatsRequest) (bin.Encoder, error) {
+		if !slices.Equal(req.ID, []int64{team.ID}) {
+			t.Errorf("Telegram is asked for %v", req.ID)
+		}
+		return &tg.MessagesChats{Chats: []tg.ChatClass{group}}, nil
+	})
+	when(f, func(req *tg.ChannelsGetChannelsRequest) (bin.Encoder, error) {
+		_, chats := everybody()
+		if req.ID[0].(*tg.InputChannel).ChannelID == news.ID {
+			return &tg.MessagesChats{Chats: chats[2:]}, nil
+		}
+		return &tg.MessagesChats{Chats: chats[1:2]}, nil
+	})
+	when(f, func(req *tg.UploadGetFileRequest) (bin.Encoder, error) {
+		at, of := req.Location.(*tg.InputPeerPhotoFileLocation), ""
+		switch peer := at.Peer.(type) {
+		case *tg.InputPeerChat:
+			of = fmt.Sprint("group ", peer.ChatID)
+		case *tg.InputPeerChannel:
+			of = fmt.Sprint("channel ", peer.ChannelID, " ", peer.AccessHash)
+		}
+		return &tg.UploadFile{Type: &tg.StorageFileJpeg{}, Bytes: fmt.Append(nil, of, ": ", at.PhotoID, " ", at.Big)}, nil
+	})
+	for path, want := range map[string][2]string{
+		"-4001/picture":                   {"group 4001: 77 false", "77"},
+		"-4001/picture?size=small":        {"group 4001: 77 false", "77"},
+		forumChat + "/picture?size=large": {"channel 7001 71: 78 true", "78"},
+	} {
+		resp, body := b.request("GET", "/sessions/"+testKey.String()+"/chats/"+path, "")
+		if resp.StatusCode != 200 || string(body) != want[0] || resp.Header.Get("Picture-Id") != want[1] || resp.Header.Get("Content-Type") != "image/jpeg" {
+			t.Errorf("%s is %d %s %v", path, resp.StatusCode, body, resp.Header)
+		}
+	}
+	asked := f.count("messages.getChats")
+	for path, want := range map[string]string{
+		newsChat + "/picture":     `404 "code":"no_picture"`,
+		"-4999/picture":           `404 "code":"unknown_chat"`,
+		"5002/picture":            `422 "code":"invalid"`,
+		"-4001/picture?size=huge": `400 `,
+	} {
+		code, body := b.read("/chats/" + path)
+		if status, says, _ := strings.Cut(want, " "); fmt.Sprint(code) != status || !strings.Contains(body, says) {
+			t.Errorf("%s is %d %s, not %s", path, code, body, want)
+		}
+	}
+	if n := f.count("messages.getChats"); n != asked {
+		t.Errorf("Telegram was asked %d times for what is refused before it", n-asked)
+	}
+	group = &tg.ChatForbidden{ID: team.ID, Title: team.Title}
+	if code, body := b.read("/chats/-4001/picture"); code != 404 || !strings.Contains(body, "unknown_chat") {
+		t.Errorf("a group the account is out of is %d %s", code, body)
+	}
+}
+
+// A chat's picture_id is the picture it has as of the last that named it: another one, one
+// taken off, and what says nothing of it. Catches a consumer that never fetches the new
+// picture, or takes a glimpse of a chat for its picture being taken off.
+func TestAChatsPictureIDMovesWithIt(t *testing.T) {
+	b := newBridge(t)
+	session, _ := b.talking("acme")
+	b.met(session)
+	has := func(want string) {
+		t.Helper()
+		if code, body := b.read("/chats/" + forumChat); code != 200 || strings.Contains(body, "picture_id") != (want != "") || !strings.Contains(body, want) {
+			t.Errorf("the chat is %d %s, not with %s", code, body, want)
+		}
+	}
+	id := 40
+	says := func(photo tg.ChatPhotoClass, glimpse bool, action tg.MessageActionClass) {
+		t.Helper()
+		id++
+		now := *forum
+		now.Photo, now.Min = photo, glimpse
+		users, _ := everybody()
+		msg := &tg.MessageService{ID: id, PeerID: &tg.PeerChannel{ChannelID: forum.ID}, Date: b.date(), Action: action}
+		msg.SetFromID(&tg.PeerUser{UserID: bea.ID})
+		b.names(session, users, []tg.ChatClass{&now}, &tg.UpdateNewChannelMessage{Message: msg, Pts: id, PtsCount: 1})
+	}
+	has("")
+	says(&tg.ChatPhoto{PhotoID: 79}, false, &tg.MessageActionChatEditPhoto{Photo: &tg.PhotoEmpty{}})
+	has(`"picture_id":"79"`)
+	says(&tg.ChatPhotoEmpty{}, true, &tg.MessageActionPinMessage{})
+	has(`"picture_id":"79"`)
+	says(&tg.ChatPhotoEmpty{}, false, &tg.MessageActionChatDeletePhoto{})
+	has(`"picture_id":""`)
+}
+
 // The address book is searched by any words of a name, accents aside, or by the
 // digits of a number, which the answer does not carry, or by a public handle; it is read
 // once in a while, and again after a write. Catches a lookup that dumps the book, or leaks
@@ -190,8 +287,8 @@ func TestTheChatListIsEveryChat(t *testing.T) {
 	b.hears(session, message(b.wrote(9, &tg.PeerUser{UserID: carl.ID}, 0, "hi")))
 	at := stamp(b.now())
 	code, body := b.read("/chats?limit=3")
-	want := `{"chats":[{"address":"-1000000007001","kind":"group","name":"Forum","admin":false,"muted":false,"archived":false,"last_activity":"` + at + `"},` +
-		`{"address":"-4001","kind":"group","name":"Team","members":4,"admin":false,"muted":false,"archived":false},` +
+	want := `{"chats":[{"address":"-1000000007001","kind":"group","name":"Forum","picture_id":"78","admin":false,"muted":false,"archived":false,"last_activity":"` + at + `"},` +
+		`{"address":"-4001","kind":"group","name":"Team","picture_id":"","members":4,"admin":false,"muted":false,"archived":false},` +
 		`{"address":"5001","kind":"direct","name":"Bea Ruiz","admin":false,"muted":true,"archived":false,"last_activity":"` + at + `"}],"next_cursor":`
 	if code != 200 || !strings.HasPrefix(body, want) {
 		t.Fatalf("the list is %d\n%s\nnot\n%s", code, body, want)
@@ -212,7 +309,8 @@ func TestTheChatListIsEveryChat(t *testing.T) {
 		t.Errorf("the list was read in %d calls", n)
 	}
 	for chat, want := range map[string]string{
-		"-4001":          `{"address":"-4001","kind":"group","name":"Team","members":4,"admin":false}`,
+		"-4001":          `{"address":"-4001","kind":"group","name":"Team","members":4,"admin":false,"picture_id":""}`,
+		"-1000000007001": `{"address":"-1000000007001","kind":"group","name":"Forum","members":300,"admin":false,"picture_id":"78"}`,
 		"-1000000008001": `{"address":"-1000000008001","kind":"channel","name":"News","members":300,"admin":false,"broadcast":true}`,
 		"5001":           `{"address":"5001","kind":"direct","name":"Bea Ruiz"}`,
 	} {
@@ -230,7 +328,8 @@ func TestTheChatListIsEveryChat(t *testing.T) {
 
 // Who is in a chat, with their role, when they came and by whom; a large group in
 // pages, one that lists less than it counts said to be incomplete, one that hides
-// its members said so. Catches somebody taken to have left because the list was cut.
+// its members said so. Catches somebody taken to have left because the list was cut, and
+// one nobody said is a bot, or is not, said to be either.
 func TestWhoIsInAChat(t *testing.T) {
 	b := newBridge(t)
 	session, f := b.talking("acme")
@@ -242,13 +341,15 @@ func TestWhoIsInAChat(t *testing.T) {
 			ChatID: req.ChatID, Participants: []tg.ChatParticipantClass{
 				&tg.ChatParticipantCreator{UserID: bea.ID}, &tg.ChatParticipantAdmin{UserID: testUser, InviterID: bea.ID, Date: joined},
 				&tg.ChatParticipant{UserID: carl.ID, InviterID: testUser, Date: joined},
+				&tg.ChatParticipant{UserID: bot.ID}, &tg.ChatParticipant{UserID: 5999}, // whom the answer does not name
 			},
 		}}}, nil
 	})
 	at := stamp(unix(joined))
 	code, body := b.read("/chats/-4001/members")
-	want := `{"members":[{"address":"5001","name":"Bea Ruiz","role":"creator"},{"address":"777000111","name":"Ana Test","role":"admin","joined_at":"` + at +
-		`","invited_by":"5001"},{"address":"5002","name":"Carl","role":"member","joined_at":"` + at + `","invited_by":"777000111"}],"next_cursor":null,"complete":true,"hidden":false}`
+	want := `{"members":[{"address":"5001","name":"Bea Ruiz","bot":false,"role":"creator"},{"address":"777000111","name":"Ana Test","bot":false,"role":"admin","joined_at":"` + at +
+		`","invited_by":"5001"},{"address":"5002","name":"Carl","bot":false,"role":"member","joined_at":"` + at + `","invited_by":"777000111"},` +
+		`{"address":"5003","name":"Helper","bot":true,"role":"member"},{"address":"5999","role":"member"}],"next_cursor":null,"complete":true,"hidden":false}`
 	if code != 200 || body != want {
 		t.Errorf("a group's members are %d\n%s\nnot\n%s", code, body, want)
 	}
@@ -363,7 +464,7 @@ func TestAChatIsMadeOrJoined(t *testing.T) {
 		}, nil
 	})
 	code, body := b.writes("POST", "/chats", `{"name":" Plans ","members":["@bea","5002"]}`)
-	if code != 200 || !strings.HasPrefix(body, `{"address":"-4100","kind":"group","name":"Plans","members":2,"admin":true,"not_added":[{"address":"5002","message":`) {
+	if code != 200 || !strings.HasPrefix(body, `{"address":"-4100","kind":"group","name":"Plans","members":2,"admin":true,"picture_id":"","not_added":[{"address":"5002","message":`) {
 		t.Errorf("a group made is %d %s", code, body)
 	}
 	if req := last[*tg.MessagesCreateChatRequest](f); req.Title != "Plans" || len(req.Users) != 2 {
@@ -416,11 +517,11 @@ func TestAChatIsMadeOrJoined(t *testing.T) {
 	})
 	when(f, func(*tg.ChannelsJoinChannelRequest) (bin.Encoder, error) { return in(chats[2]), nil })
 	for body, want := range map[string]string{
-		`{"link":"https://t.me/+new"}`:        `200 {"address":"-1000000007001","kind":"group","name":"Forum","admin":false}`,
-		`{"link":"t.me/joinchat/in"}`:         `200 {"address":"-4001","kind":"group","name":"Team","members":4,"admin":false}`,
+		`{"link":"https://t.me/+new"}`:        `200 {"address":"-1000000007001","kind":"group","name":"Forum","admin":false,"picture_id":"78"}`,
+		`{"link":"t.me/joinchat/in"}`:         `200 {"address":"-4001","kind":"group","name":"Team","members":4,"admin":false,"picture_id":""}`,
 		`{"link":"tg://join?invite=ask"}`:     `202 {"asked":true}`,
-		`{"handle":"@News"}`:                  `200 {"address":"-1000000008001","kind":"channel","name":"News","admin":true,"broadcast":true}`,
-		`{"link":"https://t.me/news"}`:        `200 {"address":"-1000000008001","kind":"channel","name":"News","admin":true,"broadcast":true}`,
+		`{"handle":"@News"}`:                  `200 {"address":"-1000000008001","kind":"channel","name":"News","admin":true,"broadcast":true,"picture_id":""}`,
+		`{"link":"https://t.me/news"}`:        `200 {"address":"-1000000008001","kind":"channel","name":"News","admin":true,"broadcast":true,"picture_id":""}`,
 		`{"link":"https://t.me/+gone"}`:       `404 {"code":"unknown_chat"`,
 		`{"link":"https://example.com/+new"}`: `422 {"code":"invalid"`,
 		`{"handle":"@bea"}`:                   `422 {"code":"invalid"`,

@@ -21,7 +21,7 @@ import (
 	"github.com/gotd/td/tgerr"
 )
 
-// Server answers the bridge's consumers: API.md, contract 2.1, bearer
+// Server answers the bridge's consumers: API.md, contract 2.2, bearer
 // BRIDGE_TOKEN on every call.
 type Server struct {
 	cfg *Config
@@ -77,6 +77,7 @@ func (s *Server) routes() http.Handler {
 		"POST /sessions/{session}/chats":                  s.handleChatCreate,
 		"POST /sessions/{session}/chats/join":             s.handleChatJoin,
 		"GET /sessions/{session}/chats/{chat}":            s.handleChat,
+		"GET /sessions/{session}/chats/{chat}/picture":    s.handleChatPicture,
 		"PATCH /sessions/{session}/chats/{chat}":          s.handleChatRename,
 		"DELETE /sessions/{session}/chats/{chat}":         s.handleChatLeave,
 		"GET /sessions/{session}/chats/{chat}/members":    s.handleMembers,

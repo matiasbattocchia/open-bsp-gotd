@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -41,6 +42,8 @@ type chatState struct {
 	// The community it belongs to, by Telegram's id, whose name is kept under a key of
 	// its own (communityKey).
 	Community int64 `json:"community,omitempty"`
+	// Its picture, by Telegram's id, "" for one that has none, nil while nothing said.
+	Picture *string `json:"picture,omitempty"`
 	// The account is not in it any more.
 	Left bool `json:"left,omitempty"`
 	// It was in the account's chat list when that was last read, and when it last had
@@ -200,18 +203,52 @@ func (r *run) handleOf(ctx context.Context, chat string) (string, error) {
 	return known.username, err
 }
 
-// hear takes in what an update says of a chat by naming it: how many are in it,
-// and the account's place there.
+// chatPhoto is the picture Telegram says a chat has, by its id, 0 for none; said is false
+// when what it answers of the chat says nothing of it.
+func chatPhoto(class tg.ChatClass) (id int64, said bool) {
+	var photo tg.ChatPhotoClass
+	switch chat := class.(type) {
+	case *tg.Chat:
+		photo = chat.Photo
+	case *tg.Channel:
+		if !chat.Min {
+			photo = chat.Photo
+		}
+	}
+	if shown, ok := photo.(*tg.ChatPhoto); ok {
+		id = shown.PhotoID
+	}
+	return id, photo != nil
+}
+
+// pictureID is chatPhoto as a consumer is told it: "" for none, nil for nothing said.
+func pictureID(class tg.ChatClass) *string {
+	id, said := chatPhoto(class)
+	if !said {
+		return nil
+	}
+	picture := ""
+	if id != 0 {
+		picture = strconv.FormatInt(id, 10)
+	}
+	return &picture
+}
+
+// hear takes in what an update says of a chat by naming it: how many are in it, its
+// picture, and the account's place there.
 func (r *run) hear(ctx context.Context, chat string) (chatState, error) {
 	state, err := r.chatState(ctx, chat)
 	if err != nil {
 		return state, err
 	}
-	next := state
+	next, moved := state, false
 	title := func(now string) {
 		if next.Title == "" { // from there on a rename's own line moves it
 			next.Title = now
 		}
+	}
+	if picture := pictureID(r.chats[chat]); picture != nil && (state.Picture == nil || *state.Picture != *picture) {
+		next.Picture, moved = picture, true
 	}
 	switch said := r.chats[chat].(type) {
 	case *tg.Chat:
@@ -229,7 +266,7 @@ func (r *run) hear(ctx context.Context, chat string) (chatState, error) {
 			next.Members = said.ParticipantsCount
 		}
 	}
-	if !r.history && (next.Members != state.Members || next.Admin != state.Admin || next.Title != state.Title || next.Community != state.Community) {
+	if !r.history && (moved || next.Members != state.Members || next.Admin != state.Admin || next.Title != state.Title || next.Community != state.Community) {
 		r.change(chat, next)
 	}
 	return next, nil

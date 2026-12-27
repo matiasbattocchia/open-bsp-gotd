@@ -43,6 +43,22 @@ func (r *run) memberName(ctx context.Context, id int64) string {
 	return r.nameOf(ctx, address)
 }
 
+// memberBot is whether somebody is a bot, nil when Telegram never said who they are.
+func (r *run) memberBot(ctx context.Context, id int64) *bool {
+	if user := r.users[id]; user != nil {
+		return &user.Bot
+	}
+	known, met, err := r.session.peers.get(ctx, userAddress(id))
+	if err != nil {
+		r.m.log.Warn("a member is not read", "session", r.session.key(), "error", err)
+	}
+	if !met {
+		return nil
+	}
+	bot := known.kind == peerBot
+	return &bot
+}
+
 // author names who wrote a line, on it.
 func (r *run) author(ctx context.Context, line *WebhookMessage, address string) {
 	line.SenderAddress = address

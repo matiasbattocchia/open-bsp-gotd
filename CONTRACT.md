@@ -2,7 +2,7 @@
 
 What the bridge delivers to its consumers, and what each Telegram update
 becomes on the way. What the bridge takes from them (`/sessions`, the filter,
-`/pull`, the reads, `/dispatch`) is [API.md](API.md), bridge contract 2.1,
+`/pull`, the reads, `/dispatch`) is [API.md](API.md), bridge contract 2.2,
 shared with open-bsp-whatsmeow; this document is Telegram's own part of it.
 
 The tables below are the reference. A change to what the bridge sends changes
@@ -589,7 +589,7 @@ a cell says what is Telegram's own.
 | `window` | 12 hours by default, 168 at most | the operator's `WINDOW_HOURS`, `WINDOW_MAX_HOURS` |
 | `filter.watch_only` | `broadcast`, `min_members` | a channel is known by its flag; a group's size rides its update |
 | `filter.followed_channels` | `watched` | [Channels the account follows](#channels-the-account-follows) |
-| `chats` | list `all`; join by `link`, `handle` | Telegram keeps every chat on its servers |
+| `chats` | list `all`; join by `link`, `handle`; `picture` | Telegram keeps every chat on its servers, and names its picture whenever it names the chat |
 | `history` | `read: page`, `request: since`; none at pairing | Telegram serves history at any time |
 | `members` | roles `creator`, `admin`, `member`; `joined_at`, `invited_by`; paged | Telegram says when and by whom a member joined |
 | `people` | kinds `id`, `username`, `phone`; `about`; `picture_visibility` | Telegram flags a picture as the account's own, or as one shown to contacts |

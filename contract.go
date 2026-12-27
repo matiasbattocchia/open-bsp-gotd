@@ -8,14 +8,14 @@ import (
 	"strings"
 )
 
-// The bridge serves contract 2.1 (API.md), and only contract 2: a bridge born
+// The bridge serves contract 2.2 (API.md), and only contract 2: a bridge born
 // on contract 2 serves no contract 1. Every response says the contract served;
 // a request may name the major it speaks with the same header, and one naming
 // another is refused before anything reads it.
 const (
 	contractHeader = "Bridge-Contract"
 	// What every response says: the highest contract the bridge serves.
-	contractServed = "2.1"
+	contractServed = "2.2"
 	// What GET /capabilities' bridge says, the same in a binary, an image or a
 	// go build. A release's tag must name it (.github/workflows/release.yml).
 	bridgeVersion = "0.1.0-dev"
@@ -131,7 +131,7 @@ func (s *Server) capabilities() map[string]any {
 		"pairing":  map[string][]string{"methods": {"qr", "phone"}, "steps": {"code", "password"}},
 		"window":   map[string]int{"default_hours": s.cfg.WindowHours, "max_hours": s.cfg.WindowMaxHours},
 		"filter":   map[string]any{"watch_only": []string{"broadcast", "min_members"}, "followed_channels": "watched"},
-		"chats":    map[string]any{"list": "all", "join": []string{"link", "handle"}},
+		"chats":    map[string]any{"list": "all", "join": []string{"link", "handle"}, "picture": true},
 		"history":  map[string]any{"at_pairing": false, "read": "page", "request": "since"},
 		"members": map[string]any{
 			"roles": []string{roleCreator, roleAdmin, roleMember}, "joined_at": true, "invited_by": true, "paged": true,

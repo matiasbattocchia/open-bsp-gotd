@@ -16,7 +16,7 @@ differently is declared, never forked.
 
 The contract comes first, then the code. What is here:
 
-- [API.md](API.md): bridge contract 2.1, the HTTP API both bridges serve.
+- [API.md](API.md): bridge contract 2.2, the HTTP API both bridges serve.
 - [CONTRACT.md](CONTRACT.md): what each Telegram update becomes on the wire,
   row by row.
 - The bridge's frame: `GET /capabilities`, the hold on its store (below), the
@@ -140,7 +140,7 @@ out with that build (`DELETE /sessions/{session}`), and start with a new store.
 
 ## HTTP API
 
-[API.md](API.md), bridge contract 2.1, shared with open-bsp-whatsmeow:
+[API.md](API.md), bridge contract 2.2, shared with open-bsp-whatsmeow:
 sessions keyed by owner and account, the stream filter and `chat_seen`, pull
 with acknowledgement, the read family, idempotent sends, gaps, sealing, moving
 a session between holders, and the capabilities (`GET /capabilities`) that say
