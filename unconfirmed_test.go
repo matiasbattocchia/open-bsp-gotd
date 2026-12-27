@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -45,11 +46,11 @@ func TestAnAnswerThatIsLostIsNotARefusal(t *testing.T) {
 	})
 	b.pass(3 * time.Second)
 	var again dispatched
-	eventually(t, "the line is up again", func() bool {
+	eventually(t, "the line is up again", func() bool { // it may drop again halfway through a send
 		again = b.dispatch(session, "k1", saying(beaChat, text("See you at 5")))
-		return again.Code != "not_connected"
+		return again.Code != "not_connected" && again.Code != "unconfirmed"
 	})
-	if again.code != 200 || again.ID != external(beaChat, 73) || len(ids) != 2 || ids[0] != ids[1] {
+	if again.code != 200 || again.ID != external(beaChat, 73) || len(ids) < 2 || len(slices.Compact(slices.Clone(ids))) != 1 {
 		t.Errorf("sent again under its key, as %v, it answers %d %s", ids, again.code, again.raw)
 	}
 }
