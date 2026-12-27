@@ -365,7 +365,7 @@ func (m *Manager) expireHeld(ctx context.Context, session *Session) error {
 	if err != nil || lost.count == 0 {
 		return err
 	}
-	if err := m.outbox.Say(ctx, session, session.word("gap", lost.extra(gapWindow)), func(ctx context.Context, tx *sql.Tx) error {
+	if err := m.stream.Say(ctx, session, session.word("gap", lost.extra(gapWindow)), func(ctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `delete from bridge_held where session = $1 and held_at < $2`, key, cutoff)
 		return err
 	}); err != nil {

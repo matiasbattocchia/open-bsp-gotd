@@ -53,7 +53,7 @@ func (m *Manager) ended(ctx context.Context, session *Session, cause error) {
 	by.Reason, _ = extra["reason"].(string)
 	said, _ := json.Marshal(by)
 	if err := m.persist(ctx, "word", func(ctx context.Context) error {
-		return m.outbox.Say(ctx, session, session.word(event, extra), func(ctx context.Context, tx *sql.Tx) error {
+		return m.stream.Say(ctx, session, session.word(event, extra), func(ctx context.Context, tx *sql.Tx) error {
 			_, err := tx.ExecContext(ctx, `update bridge_sessions set ended = $1 where session = $2`, string(said), session.key().String())
 			return err
 		})

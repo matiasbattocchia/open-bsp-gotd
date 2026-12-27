@@ -19,7 +19,7 @@ func TestBatchesAndWordsAreOneStream(t *testing.T) {
 	b := newBridge(t)
 	session := b.pair(testOwner)
 	b.deliver(session, messageBatch("777000222", "before"))
-	if err := b.outbox.Say(b.ctx, session, session.word("logged_out", map[string]any{"cause": "revoked"})); err != nil {
+	if err := b.stream.Say(b.ctx, session, session.word("logged_out", map[string]any{"cause": "revoked"})); err != nil {
 		t.Fatal(err)
 	}
 	items := b.items(session)
@@ -120,7 +120,7 @@ func TestAnItemIsWrittenWithWhatGoesWithIt(t *testing.T) {
 	session := b.pair(testOwner)
 	entry, _ := batchEntry(session.key(), messageBatch("777000222", "a"), StreamMedium{ID: randomID(), MimeType: "image/jpeg"})
 	broken := errors.New("the disk is full")
-	err := b.outbox.Append(b.ctx, session, []streamEntry{entry}, func(context.Context, *sql.Tx) error { return broken })
+	err := b.stream.Append(b.ctx, session, []streamEntry{entry}, func(context.Context, *sql.Tx) error { return broken })
 	if !errors.Is(err, broken) {
 		t.Fatalf("Append = %v", err)
 	}

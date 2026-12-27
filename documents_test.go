@@ -110,7 +110,7 @@ func TestADocumentIsWhole(t *testing.T) {
 		t.Fatalf("its edits are %s", jsonOf(t, edits))
 	}
 	edits[0].Rich.files(func(file *FilePayload) {
-		if medium, err := b.stream.Medium(b.ctx, session.key().String(), strings.TrimPrefix(file.URI, keptPrefix)); err != nil || medium == nil {
+		if medium, err := b.stream.Medium(b.ctx, session.key().String(), strings.TrimPrefix(file.URI, mediumPrefix)); err != nil || medium == nil {
 			t.Errorf("an edit's file %q opens nothing: %v", file.URI, err)
 		}
 	})
@@ -163,27 +163,5 @@ func TestADocumentSentInPartIsReadWhole(t *testing.T) {
 	}
 	if cut := said[1].Content; !cut.Rich.Truncated || cut.Text != "Día" || !strings.Contains(string(cut.Data), `"Later"`) {
 		t.Errorf("one whose rest is not handed over reads %s", jsonOf(t, cut))
-	}
-}
-
-// A push session's document hands over each of its media, and goes on without the one
-// it cannot have. Catches a uri no receiver can open.
-func TestADocumentsMediaAreHandedOver(t *testing.T) {
-	b := newBridge(t)
-	r := newReceiver(t, takesAll)
-	session, f := b.pushing(r)
-	when(f, func(req *tg.UploadGetFileRequest) (bin.Encoder, error) {
-		if _, ok := req.Location.(*tg.InputPhotoFileLocation); ok {
-			return &tg.UploadFile{Type: &tg.StorageFileJpeg{}, Bytes: []byte("jpeg")}, nil
-		}
-		return nil, tgerr.New(400, "FILE_ID_INVALID")
-	})
-	b.hears(session, message(b.aReport(5, "new")))
-	b.owesNothing()
-	line := r.batch(external(teamChat, 5)).Messages[0]
-	var uris []string
-	line.Content.Rich.files(func(file *FilePayload) { uris = append(uris, file.URI) })
-	if !strings.HasPrefix(line.Content.File.URI, "internal://media/") || !slices.Equal(uris, []string{line.Content.File.URI, ""}) || line.Status["errors"] == nil {
-		t.Errorf("it is posted with %q: %s", uris, jsonOf(t, line))
 	}
 }

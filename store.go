@@ -401,11 +401,15 @@ func (s *Store) createTables(ctx context.Context) error {
 			window_hours integer not null default 0,
 			stopped      boolean not null default false,
 			claimed      boolean not null default false,
-			delivery     text not null,
-			webhook_url  text not null default '',
 			ended        text not null default ''
 		)`,
-		// Each session's items and the media they name, until its consumer reads
+		// Where the streams the bridge posts go (push.go), by session: a stream outlives
+		// its session's row.
+		`create table if not exists bridge_pushes (
+			session text primary key,
+			url     text not null
+		)`,
+		// Each session's items and the media they name, until its consumer takes
 		// them (stream.go). An item's id is its place in the stream, and neither
 		// engine hands an id out twice, so a cursor never passes an item unseen.
 		`create table if not exists bridge_stream (
@@ -433,38 +437,6 @@ func (s *Store) createTables(ctx context.Context) error {
 			stored_at bigint not null
 		)`,
 		`create index if not exists bridge_stream_media_item on bridge_stream_media (session, item)`,
-		// What each push session's receiver is owed (outbox.go), batches and words, oldest
-		// first, each with the history request it is of, and the media they name that it was
-		// not handed yet: each is its row's
-		// (item), written and deleted with it, and holds where Telegram has the bytes, and
-		// the bytes themselves while the receiver cannot take them.
-		`create table if not exists bridge_outbox (
-			id          ` + identity + `,
-			session     text not null,
-			webhook_url text not null default '',
-			kind        text not null,
-			payload     text not null,
-			request     text not null default '',
-			queued_at   bigint not null
-		)`,
-		`create index if not exists bridge_outbox_session on bridge_outbox (session, id)`,
-		`create table if not exists bridge_outbox_media (
-			id        text primary key,
-			item      bigint not null,
-			folder    text not null default '',
-			mime_type text not null,
-			name      text not null default '',
-			size      bigint not null default 0,
-			source    text not null,
-			keep      boolean not null default false
-		)`,
-		`create index if not exists bridge_outbox_media_item on bridge_outbox_media (item)`,
-		`create table if not exists bridge_outbox_parts (
-			medium text not null,
-			n      integer not null,
-			data   ` + bytes + ` not null,
-			primary key (medium, n)
-		)`,
 		// Each session's rule (filter.go): the revision its writer named, the rule
 		// as JSON, and when it was written.
 		`create table if not exists bridge_filters (
@@ -594,14 +566,12 @@ func (s *Store) createTables(ctx context.Context) error {
 			primary key (session, chat, id)
 		)`,
 		`create index if not exists bridge_poll_votes_at on bridge_poll_votes (at)`,
-		// Whose profile each session read, when, the picture they had, and the uri it was
-		// said with (profiles.go).
+		// Whose profile each session read, when, and the picture they had (profiles.go).
 		`create table if not exists bridge_profiles (
 			session    text not null,
 			person     text not null,
 			read_at    bigint not null,
 			picture_id text not null default '',
-			picture    text not null default '',
 			primary key (session, person)
 		)`,
 		// The history requests running (historyrequest.go), one a chat: what each asks

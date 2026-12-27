@@ -32,8 +32,7 @@ type dispatchRequest struct {
 		Content             MessageContent `json:"content"`
 		Status              map[string]any `json:"status"`
 	} `json:"record"`
-	// Where the bytes of a file part are fetched from. A session that pulls has no
-	// receiver to resolve a relative one against: it is absolute.
+	// Where the bytes of a file part are fetched from, an absolute http address.
 	MediaURL string `json:"media_url"`
 	// The address-book write, for type "contact": the chat is the person, Name what
 	// they are saved as (empty saves them as they call themselves), and Remove takes

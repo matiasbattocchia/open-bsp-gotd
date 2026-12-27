@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -179,7 +178,7 @@ func TestFilesBeingSentFitInMemory(t *testing.T) {
 	}))
 	defer storage.Close()
 
-	other := b.register(sessionRow{key: sessionKey{owner: "other", address: testAddress}, delivery: deliveryPull})
+	other := b.register(sessionRow{key: sessionKey{owner: "other", address: testAddress}})
 	one, err := b.sendRoom.take(b.ctx, other, FILE_MAX)
 	if err != nil {
 		t.Fatal(err)
@@ -238,65 +237,6 @@ func TestAPartThatNeverComesIsLetGo(t *testing.T) {
 	b.hears(session, message(b.withFile(5, inTeam(), 4, "new")))
 	if resp, body := b.request("GET", b.fileIn(session), ""); resp.StatusCode != 503 {
 		t.Errorf("it answers %d %s", resp.StatusCode, body)
-	}
-}
-
-// offsets are the parts Telegram was asked for, each by its place in the file.
-func (f *fakeTelegram) offsets() (parts []int64) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, req := range f.asked {
-		if part, ok := req.(*tg.UploadGetFileRequest); ok {
-			parts = append(parts, part.Offset/MEDIA_PART)
-		}
-	}
-	return parts
-}
-
-// A file its receiver would not take is kept a part at a time, and one cut halfway goes
-// on from the part it was at: a flood costs no part twice. A picture, whose size nobody
-// says, crosses whole however many parts it has. Nothing is left of either once it is
-// handed over. Catches a large file that never crosses for a rate it keeps hitting.
-func TestAFileIsKeptAPartAtATime(t *testing.T) {
-	b := newBridge(t)
-	r := newReceiver(t, down)
-	session, f := b.pushing(r)
-	b.limits.now = b.now
-	data := bytes.Repeat([]byte("0123456789abcdef"), MEDIA_PART/16*2+5)
-	f.holdsFile(data, "new")
-	hands, reads := f.answers["upload.getFile"], 0
-	f.answers["upload.getFile"] = func(req bin.Object, key string) (bin.Encoder, error) {
-		if reads++; reads == 6 { // the second time the last part is asked for
-			return nil, tgerr.New(420, "FLOOD_WAIT_60")
-		}
-		return hands(req, key)
-	}
-	b.hears(session, message(b.withFile(5, inTeam(), len(data), "new")))
-	eventually(t, "it is read, and read again until the flood", func() bool { return b.limits.flooded(session.Address, familyMedia) > 0 })
-	b.pass(2 * time.Minute)
-	eventually(t, "the rest is read", func() bool { return len(f.offsets()) == 7 })
-	r.answers(takesAll)
-	b.owesNothing()
-	if got := f.offsets(); !slices.Equal(got, []int64{0, 1, 2, 0, 1, 2, 2}) {
-		t.Errorf("Telegram is asked for the parts %v", got)
-	}
-	if file := r.batch(external(teamChat, 5)).Messages[0].Content.File; file == nil || file.URI != fmt.Sprintf("internal://media/%d/plan.pdf", len(data)) {
-		t.Errorf("the file is named %+v", file)
-	}
-
-	when(f, func(req *tg.UploadGetFileRequest) (bin.Encoder, error) {
-		return &tg.UploadFile{Type: &tg.StorageFileJpeg{}, Bytes: data[req.Offset:min(int(req.Offset)+MEDIA_PART, len(data))]}, nil
-	})
-	picture := StreamMedium{ID: randomID(), MimeType: "image/jpeg", Name: "5001.jpg", Source: mediumSource{Kind: sourceProfile, ID: 900, Peer: beaChat}}
-	b.met(session)
-	b.deliver(session, WebhookBatch{Contacts: []WebhookContact{{Address: beaChat, Extra: map[string]any{"profile": ProfileData{Picture: picture.uri()}}}}}, picture)
-	b.owesNothing()
-	if posted := r.bodies["contact:"+beaChat]; !strings.Contains(posted, fmt.Sprintf("internal://media/%d/5001.jpg", len(data))) {
-		t.Errorf("the picture is posted as %s", posted)
-	}
-	var parts int
-	if err := b.store.DB.QueryRow(`select count(*) from bridge_outbox_parts`).Scan(&parts); err != nil || parts != 0 {
-		t.Errorf("%d parts are left: %v", parts, err)
 	}
 }
 

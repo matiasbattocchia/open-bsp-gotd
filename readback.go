@@ -96,7 +96,7 @@ func (m *Manager) letReadBackGo(ctx context.Context, session *Session, owed read
 	if lost.from.IsZero() {
 		lost.from = lost.to
 	}
-	return m.outbox.Say(ctx, session, session.word("gap", lost.extra(gapTooLong)), settledReadBack(session.key().String(), owed))
+	return m.stream.Say(ctx, session, session.word("gap", lost.extra(gapTooLong)), settledReadBack(session.key().String(), owed))
 }
 
 // settledReadBack ends a chat's read-back, unless Telegram cut its catch-up again
@@ -123,7 +123,7 @@ func (m *Manager) readChatBack(ctx context.Context, session *Session, owed readB
 		return err
 	}
 	if !verdict.admits() {
-		return m.outbox.Append(ctx, session, nil, settledReadBack(key, owed))
+		return m.stream.Append(ctx, session, nil, settledReadBack(key, owed))
 	}
 	letGo := func(cause error) error { return m.letReadBackGo(ctx, session, owed, cause) }
 
@@ -151,7 +151,7 @@ func (m *Manager) readChatBack(ctx context.Context, session *Session, owed readB
 		owed.after = owed.until - READ_BACK_MAX
 		lost := loss{from: owed.since, to: m.now()}
 		lost.chat(owed.chat)
-		if err := m.outbox.Say(ctx, session, session.word("gap", lost.extra(gapTooLong)), movedReadBack(key, owed.chat, owed.after)); err != nil {
+		if err := m.stream.Say(ctx, session, session.word("gap", lost.extra(gapTooLong)), movedReadBack(key, owed.chat, owed.after)); err != nil {
 			return err
 		}
 	}
@@ -179,7 +179,7 @@ func (m *Manager) readChatBack(ctx context.Context, session *Session, owed readB
 		owed.after = next
 	}
 	m.log.Info("a chat is read back", "session", session.key(), "chat", owed.chat, "through", owed.until)
-	return m.outbox.Append(ctx, session, nil, settledReadBack(key, owed))
+	return m.stream.Append(ctx, session, nil, settledReadBack(key, owed))
 }
 
 // landReadBack writes a page of what was missed, but for what came live meanwhile.

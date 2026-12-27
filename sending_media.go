@@ -139,33 +139,17 @@ func (o *sending) file(ctx context.Context) (sent, error) {
 	return done, err
 }
 
-// receiverOf is where a session's items are posted, "" for one that pulls.
-func (m *Manager) receiverOf(session *Session) string {
-	if session.pulls() {
-		return ""
-	}
-	return m.outbox.openbsp.at(session.WebhookURL).Base()
+// moving is a body that says each time some of it is asked for, and each time it is
+// there.
+type moving struct {
+	io.Reader
+	moved func()
 }
 
-// mediaAddress is where a dispatch's file is fetched from. A relative media_url is the
-// receiver's, whose session it is, at base. What is wrong with one is said without the
-// address (withoutLink).
-func mediaAddress(base, raw string) (string, error) {
-	at, err := url.Parse(raw)
-	if err != nil {
-		return "", invalid("media_url: %v", withoutLink(err))
-	}
-	if !at.IsAbs() {
-		receiver, err := url.Parse(base)
-		if base == "" || err != nil {
-			return "", invalid("media_url is relative, and a session that pulls has no receiver to resolve it against")
-		}
-		at = receiver.ResolveReference(at)
-	}
-	if at.Scheme != "https" && at.Scheme != "http" {
-		return "", invalid("media_url is no http address")
-	}
-	return at.String(), nil
+func (r moving) Read(into []byte) (int, error) {
+	r.moved()
+	defer r.moved()
+	return r.Reader.Read(into)
 }
 
 // withoutLink is err without the address it quotes. A link is signed: whoever reads it in
@@ -183,13 +167,12 @@ func withoutLink(err error) error {
 // storage answers, never while waiting for it, and the storage has STORAGE_STALL to send
 // some more.
 func (o *sending) fetch(ctx context.Context) (data []byte, release func(), err error) {
-	from, err := mediaAddress(o.m.receiverOf(o.session), o.mediaURL)
-	if err != nil {
-		return nil, nil, err
+	if !isHTTP(o.mediaURL) {
+		return nil, nil, invalid("media_url is no http or https address")
 	}
 	fetching, moved, done := watched(ctx, STORAGE_STALL)
 	defer done()
-	req, err := http.NewRequestWithContext(fetching, http.MethodGet, from, nil)
+	req, err := http.NewRequestWithContext(fetching, http.MethodGet, o.mediaURL, nil)
 	if err != nil {
 		return nil, nil, invalid("media_url: %v", withoutLink(err))
 	}

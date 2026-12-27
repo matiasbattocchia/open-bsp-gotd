@@ -6,14 +6,12 @@ import (
 )
 
 // A gap is the word that says items were lost (API.md, Gaps): for good, past the
-// window (cause "window"), refused by a push session's receiver ("refused"), never
-// written at intake ("intake"), or cut out of Telegram's own catch-up and not read back
-// ("too_long"). It is written where the
-// loss is found, in the session's own order, so a consumer hears it among its
-// items and re-reads the chats it names through history.
+// window (cause "window"), never written at intake ("intake"), or cut out of Telegram's
+// own catch-up and not read back ("too_long"). It is written where the loss is found, in
+// the session's own order, so a consumer hears it among its items and re-reads the chats
+// it names through history.
 const (
 	gapWindow  = "window"
-	gapRefused = "refused"
 	gapIntake  = "intake"
 	gapTooLong = "too_long"
 )

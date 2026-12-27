@@ -73,7 +73,7 @@ func (c *catchUp) sayCut(ctx context.Context) error {
 // store takes.
 func (m *Manager) sayGap(ctx context.Context, session *Session, cause string, lost loss, with ...storeWrite) error {
 	return m.persist(ctx, "gap", func(ctx context.Context) error {
-		return m.outbox.Say(ctx, session, session.word("gap", lost.extra(cause)), with...)
+		return m.stream.Say(ctx, session, session.word("gap", lost.extra(cause)), with...)
 	})
 }
 

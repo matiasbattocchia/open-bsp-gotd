@@ -178,7 +178,7 @@ func (m *Manager) Import(ctx context.Context, ask importRequest) (*Session, erro
 	}
 	row := sessionRow{
 		key: key, agentID: ask.AgentID, device: hex.EncodeToString(data.AuthKeyID), windowHours: ask.WindowHours,
-		stopped: true, claimed: data.UserID == 0, delivery: ask.Delivery, webhookURL: ask.WebhookURL,
+		stopped: true, claimed: data.UserID == 0, webhookURL: ask.WebhookURL,
 	}
 
 	m.pairing.Lock() // a pairing of the account, or another import of it, comes before or after
@@ -219,6 +219,7 @@ func (m *Manager) Import(ctx context.Context, ask importRequest) (*Session, erro
 	}); err != nil {
 		return nil, err
 	}
+	m.pushTo(key.String(), row.webhookURL) // what an earlier session of the account left in the stream
 	m.log.Info("a session is imported, and waits to be started", "session", key)
 	return m.register(row), nil
 }
@@ -329,8 +330,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "", "owner is required, and address, the account's user id", nil)
 		return
 	}
-	var ok bool
-	if ask.Delivery, ok = s.takesSession(w, ask.WindowHours, ask.Filter, ask.Delivery, ask.WebhookURL); !ok {
+	if !s.takesSession(w, ask.WindowHours, ask.Filter, ask.Delivery, ask.WebhookURL) {
 		return
 	}
 	if err := ask.State.check(); err != nil {

@@ -103,7 +103,7 @@ func takeStrays(do func()) []string {
 }
 
 // What a test did not wire is refused and noted: a Manager built by hand that pairs, a
-// sealer built by hand, a file's link and a receiver out of this machine, by address or
+// sealer built by hand, a file's link and a consumer out of this machine, by address or
 // by name. Catches the guard itself going missing.
 func TestNothingUnwiredLeavesThisMachine(t *testing.T) {
 	cfg := &Config{BridgeToken: "t", AppID: 1, AppHash: strings.Repeat("0", 32)}
@@ -123,10 +123,8 @@ func TestNothingUnwiredLeavesThisMachine(t *testing.T) {
 	if len(to) == 0 || to[0] != "Cloud KMS" {
 		t.Errorf("a sealer went to %q", to)
 	}
-	receiver := NewOpenBSP(cfg)
 	for want, client := range map[string]*http.Client{
-		"192.0.2.1:80": http.DefaultClient, "receiver.example:443": http.DefaultClient,
-		"192.0.2.2:80": receiver.http, "192.0.2.3:80": receiver.mediaHTTP,
+		"192.0.2.1:80": http.DefaultClient, "consumer.example:443": http.DefaultClient, "192.0.2.2:80": pushHTTP,
 	} {
 		scheme := "http://"
 		if strings.HasSuffix(want, ":443") {

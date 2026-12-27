@@ -33,13 +33,11 @@ type Session struct {
 	// It was imported and not started: nothing dials with its keys (moving.go).
 	stopped atomic.Bool
 
-	// How its items travel, deliveryPush or deliveryPull, and the receiver a push
-	// session's pairing named, "" for the bridge's own (OPENBSP_URL).
-	Delivery   string
+	// Where the bridge posts its stream (push.go), "" for one its consumer pulls.
 	WebhookURL string
 
 	// The session's delivery window in hours, 0 the bridge's. Its row keeps it
-	// too, which is what the stream and the outbox read.
+	// too, which is what the stream reads.
 	windowHours atomic.Int32
 
 	// The chats it has seen, admitted or refused (chats.go).
@@ -117,20 +115,17 @@ func (s *Session) key() sessionKey {
 	return sessionKey{owner: s.Owner, address: s.Address}
 }
 
-// How a session's items travel: posted to a receiver (Outbox), or read by a consumer
-// that takes no connections (Stream).
+// How a session's stream reaches its consumer: posted by the bridge, or read.
 const (
 	deliveryPush = "push"
 	deliveryPull = "pull"
 )
 
-func (s *Session) pulls() bool {
-	return s.Delivery == deliveryPull
-}
-
-// sameConsumer answers whether what o says reaches whoever hears s.
-func (s *Session) sameConsumer(o *Session) bool {
-	return s.Owner == o.Owner && s.Delivery == o.Delivery && s.WebhookURL == o.WebhookURL
+func (s *Session) delivery() string {
+	if s.WebhookURL == "" {
+		return deliveryPull
+	}
+	return deliveryPush
 }
 
 // word is a lifecycle word about the session.
@@ -160,7 +155,7 @@ type Manager struct {
 	cfg    *Config
 	store  *Store
 	stream *Stream
-	outbox *Outbox
+	pushes pushes
 	log    *slog.Logger
 
 	mu       sync.RWMutex
@@ -223,8 +218,6 @@ func NewManager(cfg *Config, store *Store, log *slog.Logger) *Manager {
 	}
 	m.finished = sync.NewCond(&m.mu)
 	m.stream.ending = life.Done()
-	m.outbox = NewOutbox(m.stream, NewOpenBSP(cfg), log.With("part", "outbox"))
-	m.outbox.open = m.openMedium
 	m.readGroupSize = m.sizeForRule
 	return m
 }
@@ -259,7 +252,7 @@ func randomID() string {
 
 // Start registers every session the store holds and resumes them, but the imported
 // ones nobody started. What an earlier process still owes stays in the stream, read
-// from where the consumer was, or in the outbox, whose lanes go on posting it.
+// from where the consumer was, or posted on.
 func (m *Manager) Start(ctx context.Context) error {
 	claimed, err := m.store.Claimed(ctx)
 	if err != nil {
@@ -271,17 +264,13 @@ func (m *Manager) Start(ctx context.Context) error {
 		return fmt.Errorf("load the sessions: %w", err)
 	}
 	for _, row := range rows {
-		if row.delivery != deliveryPull && row.webhookURL == "" && m.outbox.openbsp.Base() == "" {
-			m.log.Error("a push session named no receiver, and OPENBSP_URL is unset: not held", "session", row.key)
-			continue
-		}
 		if session := m.register(row); !row.stopped {
 			m.run(session, m.jitter())
 		}
 	}
 	m.stream.Start(ctx)
-	if err := m.outbox.Start(ctx); err != nil {
-		return fmt.Errorf("resume the outbox: %w", err)
+	if err := m.startPushes(ctx); err != nil {
+		return fmt.Errorf("resume the streams posted: %w", err)
 	}
 	go m.writeChatsBehind(ctx)
 	go m.sweepIndex(ctx)
@@ -290,9 +279,9 @@ func (m *Manager) Start(ctx context.Context) error {
 }
 
 // Stop lets what may not be cut finish (finish), closes every session's client and waits
-// until each is, writes what is still held in memory, and says to each consumer that its
+// until each is, writes what is still held in memory, and says in each stream that its
 // link is down. The store may be let go after it, and not before: whoever holds it next
-// opens the same keys, and posts what is still owed.
+// opens the same keys, and posts what is still owed, that word among it.
 func (m *Manager) Stop() {
 	m.stop()
 	defer time.AfterFunc(SHUTDOWN_WAIT, m.enough).Stop()
@@ -305,7 +294,7 @@ func (m *Manager) Stop() {
 	for _, session := range m.Sessions("") {
 		session.halt()
 		if word := session.link.due(); word != "" {
-			if err := m.outbox.Say(ctx, session, session.word(word, nil)); err != nil {
+			if err := m.stream.Say(ctx, session, session.word(word, nil)); err != nil {
 				m.log.Error("a word is not written", "session", session.key(), "word", word, "error", err)
 			}
 		}
@@ -313,7 +302,7 @@ func (m *Manager) Stop() {
 			m.log.Error("writing the chats a session saw", "session", session.key(), "error", err)
 		}
 	}
-	m.outbox.Close()
+	m.stopPushes()
 }
 
 // register makes the session a row names one the bridge holds.
@@ -333,7 +322,6 @@ func (m *Manager) newSession(row sessionRow) *Session {
 		AgentID: row.agentID,
 		Device:  row.device,
 
-		Delivery:   row.delivery,
 		WebhookURL: row.webhookURL,
 
 		owed:     make(chan struct{}, 1),
@@ -420,7 +408,7 @@ func (m *Manager) statusOf(ctx context.Context, session *Session) (SessionStatus
 		Address:      session.Address,
 		Phone:        session.phone(),
 		AgentID:      session.AgentID,
-		Delivery:     session.Delivery,
+		Delivery:     session.delivery(),
 		State:        state,
 		Connected:    up,
 		LoggedIn:     up,
@@ -448,8 +436,8 @@ func (m *Manager) SetWindow(ctx context.Context, session *Session, hours int) er
 // forget drops everything the bridge keeps about a session that ended: the live
 // entry, so a dispatch into it is answered "unknown", which it now is; its row
 // and its keys, so a start looks for it no more; its rule, the chats it has seen,
-// and its rows in every other table. Its stream stays, or its rows in the outbox:
-// they are what its consumer is still owed, the word of its end among it.
+// and its rows in every other table. Its stream stays, and where it is posted: it is
+// what its consumer is still owed, the word of its end among it.
 //
 // It drops them by key, so its caller holds m.pairing: a pairing of the account that ends
 // meanwhile would lose what it has just kept.
@@ -469,24 +457,26 @@ type sessionRow struct {
 	device      string
 	windowHours int
 	stopped     bool
-	claimed     bool // its address is its import's word, and not Telegram's yet
-	delivery    string
-	webhookURL  string
+	claimed     bool   // its address is its import's word, and not Telegram's yet
+	webhookURL  string // where its stream is posted, "" for one that is pulled
 	// What ended it, when Telegram did (endedBy); "" for a session the bridge holds.
 	ended string
 }
 
-// SaveSession keeps a session's row.
+// SaveSession keeps a session's row, and where its stream is posted from here on.
 func (s *Store) SaveSession(ctx context.Context, db execer, row sessionRow) error {
 	_, err := db.ExecContext(ctx, `
-		insert into bridge_sessions (session, owner, address, agent_id, device, window_hours, stopped, claimed, delivery, webhook_url, ended)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		insert into bridge_sessions (session, owner, address, agent_id, device, window_hours, stopped, claimed, ended)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		on conflict (session) do update set
 			agent_id = excluded.agent_id, device = excluded.device,
 			window_hours = excluded.window_hours, stopped = excluded.stopped, claimed = excluded.claimed,
-			delivery = excluded.delivery, webhook_url = excluded.webhook_url, ended = excluded.ended`,
+			ended = excluded.ended`,
 		row.key.String(), row.key.owner, row.key.address, row.agentID, row.device, row.windowHours, row.stopped, row.claimed,
-		row.delivery, row.webhookURL, row.ended)
+		row.ended)
+	if err == nil {
+		err = savePush(ctx, db, row.key.String(), row.webhookURL)
+	}
 	if err != nil {
 		return fmt.Errorf("keep session %s: %w", row.key, err)
 	}
@@ -518,8 +508,8 @@ func (s *Store) session(ctx context.Context, key sessionKey) (*sessionRow, error
 
 func (s *Store) sessionRows(ctx context.Context, which string, args ...any) ([]sessionRow, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		select owner, address, agent_id, device, window_hours, stopped, claimed, delivery, webhook_url, ended
-		from bridge_sessions `+which, args...)
+		select owner, address, agent_id, device, window_hours, stopped, claimed, coalesce(url, ''), ended
+		from bridge_sessions left join bridge_pushes using (session) `+which, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -528,7 +518,7 @@ func (s *Store) sessionRows(ctx context.Context, which string, args ...any) ([]s
 	for rows.Next() {
 		var row sessionRow
 		if err := rows.Scan(&row.key.owner, &row.key.address, &row.agentID, &row.device, &row.windowHours, &row.stopped,
-			&row.claimed, &row.delivery, &row.webhookURL, &row.ended); err != nil {
+			&row.claimed, &row.webhookURL, &row.ended); err != nil {
 			return nil, err
 		}
 		found = append(found, row)

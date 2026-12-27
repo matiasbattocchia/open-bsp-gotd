@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"mime"
 	"net/http"
 	"strconv"
@@ -41,8 +40,6 @@ var (
 	STALL = time.Minute
 	// STORAGE_STALL is how long the storage a file is sent from may send nothing of it.
 	STORAGE_STALL = 20 * time.Second
-	// UPLOAD_STALL is how long a receiver may take nothing of a file it is offered.
-	UPLOAD_STALL = 30 * time.Second
 	// READ_STALL is how long a consumer may take nothing of a file it asked for.
 	READ_STALL = 10 * time.Second
 )
@@ -202,47 +199,6 @@ func (d *download) rest(ctx context.Context, part []byte, most int64) ([]byte, e
 		return nil, tooLarge(len(data))
 	}
 	return data, nil
-}
-
-// DOWNLOAD_LIMIT is how long Telegram may take over a file's parts, all of them, in one
-// try of a lane's: one that crawls moves all the while, and would hold up what is behind
-// it for as long as it crawls.
-var DOWNLOAD_LIMIT = 15 * time.Minute
-
-// errCrawled is a file that did not come within DOWNLOAD_LIMIT.
-var errCrawled = fmt.Errorf("it comes too slowly: %w", context.DeadlineExceeded)
-
-// fileReader reads a download as it comes, for a file too large to hold, within
-// DOWNLOAD_LIMIT of Telegram's time: what whoever takes it takes is not counted.
-type fileReader struct {
-	ctx   context.Context
-	d     *download
-	part  []byte
-	spent time.Duration
-}
-
-// more reads the next part.
-func (r *fileReader) more() (err error) {
-	ctx, cancel := context.WithTimeoutCause(r.ctx, DOWNLOAD_LIMIT-r.spent, errCrawled)
-	defer cancel()
-	begun := time.Now()
-	r.part, err = r.d.next(ctx)
-	r.spent += time.Since(begun)
-	return err
-}
-
-func (r *fileReader) Read(into []byte) (int, error) {
-	for len(r.part) == 0 {
-		if r.d.done {
-			return 0, io.EOF
-		}
-		if err := r.more(); err != nil {
-			return 0, err
-		}
-	}
-	n := copy(into, r.part)
-	r.part = r.part[n:]
-	return n, nil
 }
 
 // tooLarge is a medium over what the consumer takes, by what is known of its size.

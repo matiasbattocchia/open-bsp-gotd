@@ -136,9 +136,7 @@ func (s *Server) handlePerson(w http.ResponseWriter, r *http.Request) {
 			if self != nil {
 				session.learnSelf(self)
 			}
-			if profile.Picture = pictureAnswered(session, profile.Picture); profile.Picture != "" {
-				err = manager.stream.KeepMedia(r.Context(), session.key().String(), media)
-			}
+			err = manager.stream.KeepMedia(r.Context(), session.key().String(), media)
 		}
 	} else {
 		profile, err = manager.postProfile(r.Context(), session, address)

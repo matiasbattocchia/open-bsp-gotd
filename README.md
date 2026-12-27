@@ -21,9 +21,9 @@ The contract comes first, then the code. What is here:
   row by row.
 - The bridge's frame: `GET /capabilities`, the hold on its store (below), the
   sealer, and the sealed storage gotd keeps each session in.
-- What a session keeps, whatever the platform: its stream, read and acknowledged
-  with `/pull`, or its outbox, posted to its receiver; its window and the gaps
-  past it, its filter, and the chats it has seen.
+- What a session keeps, whatever the platform: its stream, which its consumer pulls
+  or the bridge posts to it; its window and the gaps past it, its filter, and the
+  chats it has seen.
 - The Telegram session itself: paired by phone or by QR, connected and kept so,
   resumed from its place in Telegram's updates, and its end said in words.
 - What its updates say: messages and their media's names, edits, deletes,
@@ -56,15 +56,15 @@ with it.
   Postgres, 10 seconds more if the first was killed or lost its connection), which
   it does on `SIGTERM`. A deploy stops the old process before the new one
   serves.
-- **Push or pull, per session.** A pairing asks for one. A pull session keeps a
-  stream, which its consumer reads and acknowledges. A push session keeps an
-  outbox: each item is written there first and posted to its receiver by a lane of
-  the session's own, its media before it, and retried until the receiver takes it
-  or the session's window ends. Both are in the store, so a restart loses neither.
-- **Files do not fill the memory.** A file received crosses to whoever reads it, or
-  to its session's receiver, a part of 512 KB at a time. One being sent is held
-  whole, 100 MB at most, and all of them at once 256 MB, the small apart from the
-  large, so none waits for a large one. Under a memory limit, give the bridge 1 GB.
+- **One stream per session, pulled or posted.** Each item is written to the store
+  first, and stays until the consumer acknowledges it or the session's window ends,
+  so a restart loses none. The pairing says who starts the conversation: the consumer
+  asks for the stream, or a lane of the session's own posts it to the `webhook_url`
+  named there, in order, one post at a time.
+- **Files do not fill the memory.** A file received crosses to whoever reads it, a
+  part of 512 KB at a time. One being sent is held whole, 100 MB at most, and all of
+  them at once 256 MB, the small apart from the large, so none waits for a large one.
+  Under a memory limit, give the bridge 1 GB.
 - **Sealed sessions.** With `SEALER` set, each session's keys are sealed at
   rest, and keys that do not open are never taken for a missing session: a
   session whose keys do not open is locked, never logged out, its keys never
@@ -76,13 +76,12 @@ with it.
 | Env | Required | Description |
 | --- | --- | --- |
 | `DATABASE_URL` | yes | The store; the engine follows the scheme. `file:…` / `sqlite:…`: embedded SQLite, no server to run; put the file on a persistent volume, it holds the sessions. `postgres://…`: the `gotd` schema (`search_path` appended if absent); the hold is a session's advisory lock, so connect directly or through a pooler in session mode, never transaction mode |
-| `BRIDGE_TOKEN` | yes | Shared bearer token, both ways: every call to the bridge carries it, and the bridge's posts to a push session's receiver do |
-| `OPENBSP_URL` | no | The receiver of every push session whose pairing names no `webhook_url` of its own: the URL its items are posted under. Unset, each push pairing names one |
+| `BRIDGE_TOKEN` | yes | Shared bearer token, both ways: every call to the bridge carries it, and so do the bridge's posts |
 | `TELEGRAM_APP_ID`, `TELEGRAM_APP_HASH` | yes | The operator's Telegram application (my.telegram.org): its number and its 32 hex digits. Every session runs under it |
 | `LISTEN_ADDR` | no | Default `:$PORT` (PaaS convention) or `127.0.0.1:8082`, one port above open-bsp-whatsmeow's so both run on one machine. `unix:<path>` listens on a Unix socket only the bridge's own user may open |
 | `EXIT_WITH_STDIN` | no | Set: the bridge exits when its stdin closes, so a parent holding the other end takes it along |
 | `LOG_LEVEL` | no | `DEBUG`, `INFO` (default), `WARN` or `ERROR` |
-| `WINDOW_HOURS` | no | How long an item unread, or not posted yet, stays owed, for a session that asks no `window_hours` of its own. Default `12` |
+| `WINDOW_HOURS` | no | How long an item nobody acknowledges stays owed, for a session that asks no `window_hours` of its own. Default `12` |
 | `WINDOW_MAX_HOURS` | no | The longest window a session may ask. Default `168` |
 | `DEVICE_NAME` | no | What the account's list of active sessions calls the bridge. Default `OpenBSP` |
 | `TELEGRAM_TEST_DC` | no | `1`, `2` or `3`: every session runs on Telegram's test servers, dialled first at that data center |

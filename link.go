@@ -366,7 +366,7 @@ func (m *Manager) unlock(ctx context.Context, held *Session) bool {
 		m.log.Error("a session is locked: its keys do not open", "session", held.key(), "again_in", m.keysEvery(), "error", err)
 		if !held.link.locked.Swap(true) {
 			word := held.word(wordDisconnected, map[string]any{"cause": "keys_unavailable"})
-			if m.persist(ctx, "word", func(ctx context.Context) error { return m.outbox.Say(ctx, held, word) }) != nil {
+			if m.persist(ctx, "word", func(ctx context.Context) error { return m.stream.Say(ctx, held, word) }) != nil {
 				return false
 			}
 			held.link.noteSaid(wordDisconnected)
@@ -388,7 +388,7 @@ func (m *Manager) sayLink(ctx context.Context, session *Session) {
 		for word := session.link.due(); word != ""; word = session.link.due() {
 			m.log.Info("a session's link", "session", session.key(), "state", word)
 			if m.persist(ctx, "word", func(ctx context.Context) error {
-				return m.outbox.Say(ctx, session, session.word(word, nil))
+				return m.stream.Say(ctx, session, session.word(word, nil))
 			}) != nil {
 				return
 			}
@@ -551,7 +551,7 @@ func (m *Manager) froze(session *Session, state telegram.FreezeState) {
 	}
 	m.log.Warn("an account's freeze changed", "session", session.key(), "frozen", state.Frozen(), "until", state.Until)
 	_ = m.persist(m.life, "word", func(ctx context.Context) error {
-		return m.outbox.Say(ctx, session, session.word(word, nil))
+		return m.stream.Say(ctx, session, session.word(word, nil))
 	})
 }
 
