@@ -460,10 +460,11 @@ func (s *brittleSealer) Seal(ctx context.Context, plain, aad []byte) ([]byte, er
 	return s.Sealer.Seal(ctx, plain, aad)
 }
 
-// A sealer out of reach costs a pairing itself and nothing else: it fails, saying why, the
-// account is signed out of what nobody could keep, the session it had goes on, and
-// other pairings, imports and starts are not held up. A session that is connected dials
-// again on the keys its row has. Catches a bridge that stops for its KMS.
+// A sealer out of reach costs a pairing itself and nothing else: it fails, saying why,
+// with no code asked for; or, once one was, the account is signed out of what nobody could
+// keep. The session it had goes on, and other pairings, imports and starts are not held up.
+// A session that is connected dials again on the keys its row has. Catches a bridge that
+// stops for its KMS, and a login whose keys nobody has.
 func TestASealerOutOfReachHoldsNothingUp(t *testing.T) {
 	b, f := newWiredBridge(t)
 	b.sealer = &fileSealer{path: writeKey(t, t.TempDir(), "key")}
@@ -472,10 +473,18 @@ func TestASealerOutOfReachHoldsNothingUp(t *testing.T) {
 	b.store.sealer = sealer
 	when(f, func(*tg.AuthLogOutRequest) (bin.Encoder, error) { return &tg.AuthLoggedOut{}, nil })
 	session := b.signIn(f, "acme")
-	sealer.broken.Store(true)
+	const ask = `{"delivery":"pull","owner":"acme","phone_number":"5491155550100"}`
 
+	sealer.broken.Store(true)
+	codes := f.count("auth.sendCode")
+	if _, state, _ := b.step("POST", "/sessions", ask); state.Reason != "rejected" || f.count("auth.sendCode") != codes {
+		t.Errorf("a pairing whose keys cannot be kept says %+v, and asks for %d codes", state, f.count("auth.sendCode")-codes)
+	}
+
+	sealer.broken.Store(false)
 	f.takesCode("12345", false)
-	_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491155550100"}`)
+	_, state, _ := b.step("POST", "/sessions", ask)
+	sealer.broken.Store(true)
 	b.step("POST", "/sessions/pending/"+state.Pairing, `{"code":"12345"}`)
 	if b.pairing.TryLock() {
 		b.pairing.Unlock()

@@ -1385,8 +1385,8 @@ operator chooses it:
   minutes. Its stream, rule and window are read and written as ever. It is
   never logged out, its keys never replaced: connecting without them would
   cost the session. Only its owner pairing the account again ends it, as any
-  pairing again does, and the bridge then forgets its device, which cannot be
-  logged out without its keys.
+  pairing again does. Its device cannot be logged out without its keys: open-bsp-gotd
+  does it at the first start that opens them, and open-bsp-whatsmeow forgets it.
 
 ### One process per store
 

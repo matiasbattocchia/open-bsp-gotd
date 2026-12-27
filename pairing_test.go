@@ -365,6 +365,7 @@ type scan struct {
 	mu   sync.Mutex
 	key  string // the pairing's
 	done bool
+	told bool // the pairing was answered whose account it is
 	// What the pairing is answered once its code is scanned, the account when nil.
 	answer bin.Encoder
 	// Somebody scans the first code right after the pairing was given the second.
@@ -384,6 +385,7 @@ func (f *fakeTelegram) takesScans(lives time.Duration) *scan {
 		case s.done && s.answer != nil:
 			return s.answer, nil
 		case s.done:
+			s.told = true
 			return &tg.AuthLoginTokenSuccess{Authorization: &tg.AuthAuthorization{User: f.account}}, nil
 		case s.late && s.shown[key]:
 			f.admit(key)
@@ -414,6 +416,12 @@ func (f *fakeTelegram) scans(s *scan, told bool) {
 	}
 }
 
+func (s *scan) toldWhose() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.told
+}
+
 func (s *scan) loggedOut() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -427,12 +435,16 @@ func TestAStopLeavesNoLoginUnheld(t *testing.T) {
 	t.Run("signed in", func(t *testing.T) {
 		b, f := newWiredBridge(t)
 		code := f.takesScans(30 * time.Second)
-		if _, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme"}`); state.QRCode == "" {
+		_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme"}`)
+		if state.QRCode == "" {
 			t.Fatalf("answered %+v", state)
 		}
+		pending := b.Pending(state.Pairing)
 		asked, once := make(chan struct{}), sync.Once{}
 		when(f, func(*tg.UsersGetUsersRequest) (bin.Encoder, error) {
-			once.Do(func() { close(asked) })
+			if code.toldWhose() { // gotd asks too, as its line comes up
+				once.Do(func() { close(asked) })
+			}
 			return lineDrops{}, nil
 		})
 		f.scans(code, true)
@@ -443,7 +455,8 @@ func TestAStopLeavesNoLoginUnheld(t *testing.T) {
 			})
 		})
 		if b.Get(testKey) == nil {
-			t.Fatalf("no session is kept (logged out: %v)", code.loggedOut())
+			state, _ = pending.read()
+			t.Fatalf("no session is kept (logged out: %v): %+v", code.loggedOut(), state)
 		}
 		eventually(t, "it connects", func() bool { return b.Get(testKey).state() == stateConnected })
 		if code.loggedOut() {
@@ -466,6 +479,112 @@ func TestAStopLeavesNoLoginUnheld(t *testing.T) {
 		}
 		b.open()
 	})
+}
+
+// dies ends the process as a kill does: nothing it was doing reaches Telegram or the store
+// any more.
+func (b *bridge) dies() {
+	b.enough()
+	b.restart()
+}
+
+// A login that no session holds is logged out by the next start when this one could not: of
+// a pairing whose process was killed before it was kept, once its code can be scanned no
+// more, or of a session another pairing took the place of. The one a session holds is let
+// be. Catches a device in the account's list that nobody holds, whatever becomes of the
+// process that made it.
+func TestTheNextStartEndsTheLoginsNobodyHolds(t *testing.T) {
+	b, f := newWiredBridge(t)
+	b.sealer = &fileSealer{path: writeKey(t, t.TempDir(), "key")}
+	b.restart()
+	left := func() (rows int) {
+		if err := b.store.DB.QueryRow(`select count(*) from bridge_unheld`).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	code := f.takesScans(3 * time.Second)
+	if _, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme"}`); state.QRCode == "" {
+		t.Fatalf("answered %+v", state)
+	}
+	b.dies()
+	f.scans(code, false) // while the code can be
+	eventually(t, "whoever scanned it is logged out", code.loggedOut)
+	eventually(t, "it is not to be again", func() bool { return left() == 0 })
+
+	first := b.signIn(f, "acme")
+	var refused atomic.Bool
+	refused.Store(true)
+	out := make(chan string, 9)
+	whenBy(f, func(_ *tg.AuthLogOutRequest, key string) (bin.Encoder, error) {
+		if refused.Load() {
+			return nil, tgerr.New(500, "RPC_CALL_FAIL")
+		}
+		f.end(key)
+		out <- key
+		return &tg.AuthLoggedOut{}, nil
+	})
+	asked := f.count("auth.logOut")
+	b.signIn(f, "acme")
+	eventually(t, "the old login is asked to end", func() bool { return f.count("auth.logOut") > asked })
+	b.dies()
+	eventually(t, "and at the next start", func() bool { return f.count("auth.logOut") > asked+1 })
+	refused.Store(false)
+	b.restart()
+	if key := <-out; key != first.Device {
+		t.Errorf("logged out %s, not %s", key, first.Device)
+	}
+	eventually(t, "none is left", func() bool { return left() == 0 })
+	b.restart()
+	eventually(t, "the session is connected", func() bool { return b.Get(testKey).state() == stateConnected })
+	if len(out) != 0 {
+		t.Errorf("%s is logged out too", <-out)
+	}
+}
+
+// A stop closes its sessions and says so while a logout waits for Telegram, and waits for
+// that no longer than SHUTDOWN_WAIT: the next start logs it out. Catches a stop that a
+// Telegram out of reach holds up, killed before it has said a word.
+func TestAStopClosesItsSessionsWhileALogoutWaits(t *testing.T) {
+	b, f := newWiredBridge(t)
+	first := b.signIn(f, "acme")
+	when(f, func(*tg.AuthLogOutRequest) (bin.Encoder, error) { return lineDrops{}, nil })
+	session := b.signIn(f, "acme")
+	eventually(t, "the old login is asked to end", func() bool { return f.count("auth.logOut") > 0 })
+
+	stopped, began := make(chan struct{}), time.Now()
+	go func() {
+		defer close(stopped)
+		b.Stop()
+	}()
+	eventually(t, "the session says its link is down", func() bool {
+		said := b.said(session)
+		return said[len(said)-1] == "disconnected"
+	})
+	select {
+	case <-stopped:
+		t.Error("the stop did not wait for the logout")
+	default:
+	}
+	if took := time.Since(began); took > SHUTDOWN_WAIT/2 {
+		t.Errorf("the session is closed after %s", took)
+	}
+	<-stopped
+	if took := time.Since(began); took > SHUTDOWN_WAIT+5*time.Second {
+		t.Errorf("the stop took %s", took)
+	}
+	if said := b.said(session); len(said) != 3 {
+		t.Errorf("the stream says %v", said)
+	}
+	out := make(chan string, 9)
+	whenBy(f, func(_ *tg.AuthLogOutRequest, key string) (bin.Encoder, error) {
+		out <- key
+		return &tg.AuthLoggedOut{}, nil
+	})
+	b.restart()
+	if key := <-out; key != first.Device {
+		t.Errorf("the next start logs out %s, not %s", key, first.Device)
+	}
 }
 
 // A code scanned in time counts, though the pairing's time ended before it heard of it; and

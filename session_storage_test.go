@@ -130,7 +130,8 @@ func TestAnUnchangedSaveWritesNothing(t *testing.T) {
 
 // A sealer set on a store that has sessions seals them at the next start, and
 // they load as before; `bridge unseal` writes them back in the clear, and keeps
-// sealed, counted, a session whose keys do not open.
+// sealed, counted, a session whose keys do not open. The same goes for the logins no
+// session holds, each by its own keys.
 func TestASealerSetLaterSealsAndUnsealWritesBack(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "gotd.db")
@@ -140,13 +141,35 @@ func TestASealerSetLaterSealsAndUnsealWritesBack(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// two logins acme's account had, which no session holds
+	for _, device := range []string{"d1", "d2"} {
+		if err := clear.keepUnheld(ctx, clear.DB, unheldLogin{
+			device: device, bound: sessionKey{owner: "acme", address: "777000111"}, data: []byte("keys of " + device),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	clear.Close()
 
 	sealer := &fileSealer{path: writeKey(t, t.TempDir(), "key")}
 	store := sqliteStore(t, path, sealerFile, sealer)
-	if sealed, err := store.SealClear(ctx); err != nil || sealed != 2 {
+	if sealed, err := store.SealClear(ctx); err != nil || sealed != 4 {
 		t.Fatalf("SealClear: %d %v", sealed, err)
 	}
+	logins := func(kind string) {
+		t.Helper()
+		for _, device := range []string{"d1", "d2"} {
+			login, err := store.unheld(ctx, device)
+			if err != nil || login == nil || login.kind != kind {
+				t.Fatalf("the login %s: %+v %v", device, login, err)
+			}
+			data, err := store.open(ctx, login.kind, login.data, sealAAD(login.bound.owner, login.bound.address))
+			if err != nil || string(data) != "keys of "+device {
+				t.Errorf("the login %s, %q: %q %v", device, kind, data, err)
+			}
+		}
+	}
+	logins(sealerFile)
 	if kind, data, _ := authRowOf(t, store, "777000111@acme"); kind != sealerFile || string(data) == "keys of acme" {
 		t.Errorf("acme's row after the start: %q %q", kind, data)
 	}
@@ -160,9 +183,10 @@ func TestASealerSetLaterSealsAndUnsealWritesBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	opened, kept, err := store.Unseal(ctx)
-	if err != nil || opened != 1 || kept != 1 {
+	if err != nil || opened != 3 || kept != 1 {
 		t.Errorf("Unseal: %d opened, %d kept, %v", opened, kept, err)
 	}
+	logins("")
 	if kind, data, _ := authRowOf(t, store, "777000111@acme"); kind != "" || string(data) != "keys of acme" {
 		t.Errorf("acme's row after unseal: %q %q", kind, data)
 	}

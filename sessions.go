@@ -251,8 +251,9 @@ func randomID() string {
 }
 
 // Start registers every session the store holds and resumes them, but the imported
-// ones nobody started. What an earlier process still owes stays in the stream, read
-// from where the consumer was, or posted on.
+// ones nobody started, and logs out the logins an earlier process left with no session
+// (unheld.go). What that one still owes stays in the stream, read from where the consumer
+// was, or posted on.
 func (m *Manager) Start(ctx context.Context) error {
 	claimed, err := m.store.Claimed(ctx)
 	if err != nil {
@@ -263,10 +264,17 @@ func (m *Manager) Start(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("load the sessions: %w", err)
 	}
+	unheld, err := m.store.Unheld(ctx)
+	if err != nil {
+		return fmt.Errorf("load the logins to end: %w", err)
+	}
 	for _, row := range rows {
 		if session := m.register(row); !row.stopped {
 			m.run(session, m.jitter())
 		}
+	}
+	for _, device := range unheld {
+		m.endUnheld(device)
 	}
 	m.stream.Start(ctx)
 	if err := m.startPushes(ctx); err != nil {
@@ -278,31 +286,43 @@ func (m *Manager) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop lets what may not be cut finish (finish), closes every session's client and waits
-// until each is, writes what is still held in memory, and says in each stream that its
-// link is down. The store may be let go after it, and not before: whoever holds it next
-// opens the same keys, and posts what is still owed, that word among it.
+// Stop closes every session, while what may not be cut finishes (finish), and gives all of
+// it SHUTDOWN_WAIT: what it cuts then, the next start does (unheld.go). The store may be
+// let go after it, and not before: whoever holds it next opens the same keys, and posts
+// what is still owed.
 func (m *Manager) Stop() {
 	m.stop()
 	defer time.AfterFunc(SHUTDOWN_WAIT, m.enough).Stop()
+	m.closeSessions()
 	m.mu.Lock()
 	for m.unfinished > 0 {
 		m.finished.Wait()
 	}
 	m.mu.Unlock()
-	ctx := context.Background()
-	for _, session := range m.Sessions("") {
-		session.halt()
-		if word := session.link.due(); word != "" {
-			if err := m.stream.Say(ctx, session, session.word(word, nil)); err != nil {
-				m.log.Error("a word is not written", "session", session.key(), "word", word, "error", err)
-			}
-		}
-		if err := m.writeChats(ctx, session); err != nil {
-			m.log.Error("writing the chats a session saw", "session", session.key(), "error", err)
-		}
-	}
+	m.closeSessions() // one that a pairing finished meanwhile
 	m.stopPushes()
+}
+
+// closeSessions closes every session's client, all at once, and waits until each is; says
+// in each stream that its link is down, and writes what is still held in memory.
+func (m *Manager) closeSessions() {
+	var closing sync.WaitGroup
+	for _, session := range m.Sessions("") {
+		closing.Go(func() {
+			session.halt()
+			if word := session.link.due(); word != "" {
+				if err := m.stream.Say(m.late, session, session.word(word, nil)); err != nil {
+					m.log.Error("a word is not written", "session", session.key(), "word", word, "error", err)
+				} else {
+					session.link.noteSaid(word)
+				}
+			}
+			if err := m.writeChats(m.late, session); err != nil {
+				m.log.Error("writing the chats a session saw", "session", session.key(), "error", err)
+			}
+		})
+	}
+	closing.Wait()
 }
 
 // register makes the session a row names one the bridge holds.
@@ -440,11 +460,11 @@ func (m *Manager) SetWindow(ctx context.Context, session *Session, hours int) er
 // what its consumer is still owed, the word of its end among it.
 //
 // It drops them by key, so its caller holds m.pairing: a pairing of the account that ends
-// meanwhile would lose what it has just kept.
-func (m *Manager) forget(ctx context.Context, session *Session) error {
+// meanwhile would lose what it has just kept. What first writes goes with its row, at once.
+func (m *Manager) forget(ctx context.Context, session *Session, first ...storeWrite) error {
 	m.letGo(session)
 	return errors.Join(
-		m.store.ForgetSession(ctx, session.key()),
+		m.store.ForgetSession(ctx, session.key(), first...),
 		m.store.ForgetFilter(ctx, session.key().String()),
 		m.forgetChats(ctx, session),
 	)
@@ -534,10 +554,16 @@ func (s *Store) SaveWindow(ctx context.Context, key sessionKey, hours int) error
 }
 
 // ForgetSession drops a session's row, its keys, and its rows in each table that
-// ends with it (sessionTables), at once.
-func (s *Store) ForgetSession(ctx context.Context, key sessionKey) error {
-	drop := s.dropSession(key)
-	return s.write(ctx, func(tx *sql.Tx) error { return drop(ctx, tx) })
+// ends with it (sessionTables), at once, and with it what first writes.
+func (s *Store) ForgetSession(ctx context.Context, key sessionKey, first ...storeWrite) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		for _, do := range append(slices.Clone(first), s.dropSession(key)) {
+			if err := do(ctx, tx); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // dropSession is ForgetSession inside a write of its caller's.

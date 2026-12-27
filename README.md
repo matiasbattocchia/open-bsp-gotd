@@ -61,6 +61,14 @@ with it.
   so a restart loses none. The pairing says who starts the conversation: the consumer
   asks for the stream, or a lane of the session's own posts it to the `webhook_url`
   named there, in order, one post at a time.
+- **A stop takes 10 seconds at most.** On `SIGTERM` the bridge closes every session at
+  once and writes `disconnected` in its stream, which its consumer hears once the
+  bridge is back; meanwhile the calls it has finish, a session whose code was just
+  scanned is saved, and a login that is to end is logged out. Give it 30 seconds
+  before killing it (Docker gives 10 unless told otherwise). One that is killed loses
+  nothing it had written; a send under way is left unsure, and a code scanned at that
+  very moment pairs nothing: the next start logs its device out, as it does any whose
+  logout did not end.
 - **Files do not fill the memory.** A file received crosses to whoever reads it, a
   part of 512 KB at a time. One being sent is held whole, 100 MB at most, and all of
   them at once 256 MB, the small apart from the large, so none waits for a large one.

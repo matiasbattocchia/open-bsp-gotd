@@ -605,9 +605,8 @@ func (m *Manager) Logout(ctx context.Context, session *Session) error {
 }
 
 // logOut logs an authorization out by its keys alone, once the client that held
-// them is closed: a session another pairing took the place of, or a pairing that
-// could not be kept. One Telegram cannot be reached for stays in the account's list
-// until it lapses, or the person ends it.
+// them is closed. Keys that nobody signed in with, or that wait for a password still, are
+// no login.
 func (m *Manager) logOut(ctx context.Context, keys []byte) error {
 	held := &session.StorageMemory{}
 	if err := held.StoreSession(ctx, keys); err != nil {
@@ -616,7 +615,7 @@ func (m *Manager) logOut(ctx context.Context, keys []byte) error {
 	client := m.newClient(held, func(opts *telegram.Options) { opts.NoUpdates = true })
 	return client.Run(ctx, func(ctx context.Context) error {
 		_, err := client.API().AuthLogOut(ctx)
-		if telegram.IsAuthLost(err) {
+		if telegram.IsAuthLost(err) || tgerr.Is(err, "SESSION_PASSWORD_NEEDED") {
 			return nil
 		}
 		return err

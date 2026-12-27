@@ -408,6 +408,16 @@ func (s *Store) createTables(ctx context.Context) error {
 			claimed      boolean not null default false,
 			ended        text not null default ''
 		)`,
+		// The logins the bridge made that no session holds, and is to log out (unheld.go),
+		// by their key's id: their keys, as bridge_auth has a session's, and until when, in
+		// seconds, somebody may yet sign in with them.
+		`create table if not exists bridge_unheld (
+			device  text primary key,
+			session text not null,
+			sealer  text not null default '',
+			data    ` + bytes + ` not null,
+			lapses  bigint not null default 0
+		)`,
 		// Where the streams the bridge posts go (push.go), by session: a stream outlives
 		// its session's row.
 		`create table if not exists bridge_pushes (

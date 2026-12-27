@@ -239,7 +239,7 @@ func (s *Store) SealClear(ctx context.Context) (sealed int, err error) {
 	if s.sealer == nil {
 		return 0, nil
 	}
-	rows, err := s.authRows(ctx, `select session, data from bridge_auth where sealer = ''`)
+	rows, err := s.keyRows(ctx, `sealer = ''`)
 	if err != nil {
 		return 0, err
 	}
@@ -253,12 +253,11 @@ func (s *Store) SealClear(ctx context.Context) (sealed int, err error) {
 			s.log.Warn("a session's keys stay in the clear until the next start", "session", row.session, "error", err)
 			continue
 		}
-		result, err := s.DB.ExecContext(ctx,
-			`update bridge_auth set sealer = $1, data = $2 where session = $3 and sealer = ''`, kind, data, row.session)
+		changed, err := s.rewrite(ctx, row, kind, data)
 		if err != nil {
 			return sealed, fmt.Errorf("seal session %s: %w", row.session, err)
 		}
-		if n, _ := result.RowsAffected(); n == 1 {
+		if changed {
 			sealed++
 		}
 	}
@@ -269,7 +268,7 @@ func (s *Store) SealClear(ctx context.Context) (sealed int, err error) {
 // removed (`bridge unseal`). A session whose keys do not open stays sealed and
 // is counted in kept.
 func (s *Store) Unseal(ctx context.Context) (opened, kept int, err error) {
-	rows, err := s.authRows(ctx, `select session, sealer, data from bridge_auth where sealer <> ''`)
+	rows, err := s.keyRows(ctx, `sealer <> ''`)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -285,9 +284,7 @@ func (s *Store) Unseal(ctx context.Context) (opened, kept int, err error) {
 			kept++
 			continue
 		}
-		if _, err := s.DB.ExecContext(ctx,
-			`update bridge_auth set sealer = '', data = $1 where session = $2 and sealer = $3`,
-			clear, row.session, row.kind); err != nil {
+		if _, err := s.rewrite(ctx, row, "", clear); err != nil {
 			return opened, kept, fmt.Errorf("unseal session %s: %w", row.session, err)
 		}
 		opened++
@@ -295,35 +292,46 @@ func (s *Store) Unseal(ctx context.Context) (opened, kept int, err error) {
 	return opened, kept, nil
 }
 
-type authRow struct {
-	session, kind string
-	data          []byte
+// keyTables are the tables that hold keys, each with the column that names a row of it:
+// the sessions', and those of the logins no session holds (unheld.go).
+var keyTables = []struct{ name, id string }{{"bridge_auth", "session"}, {"bridge_unheld", "device"}}
+
+// keyRow is a row of one of them. Its session is what its keys are sealed for.
+type keyRow struct {
+	table, id           string
+	name, session, kind string
+	data                []byte
 }
 
-// authRows reads bridge_auth rows by query, which selects session and data, and
-// sealer between them when it names three columns.
-func (s *Store) authRows(ctx context.Context, query string) ([]authRow, error) {
-	rows, err := s.DB.QueryContext(ctx, query)
-	if err != nil {
-		return nil, fmt.Errorf("read sessions: %w", err)
-	}
-	defer rows.Close()
-	columns, err := rows.Columns()
-	if err != nil {
-		return nil, err
-	}
-	var out []authRow
-	for rows.Next() {
-		var row authRow
-		if len(columns) == 3 {
-			err = rows.Scan(&row.session, &row.kind, &row.data)
-		} else {
-			err = rows.Scan(&row.session, &row.data)
-		}
+// keyRows reads the rows of every table that holds keys, those which says.
+func (s *Store) keyRows(ctx context.Context, which string) (found []keyRow, err error) {
+	for _, table := range keyTables {
+		rows, err := s.DB.QueryContext(ctx, `select `+table.id+`, session, sealer, data from `+table.name+` where `+which)
 		if err != nil {
+			return nil, fmt.Errorf("read sessions: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			row := keyRow{table: table.name, id: table.id}
+			if err := rows.Scan(&row.name, &row.session, &row.kind, &row.data); err != nil {
+				return nil, err
+			}
+			found = append(found, row)
+		}
+		if err := rows.Err(); err != nil {
 			return nil, err
 		}
-		out = append(out, row)
 	}
-	return out, rows.Err()
+	return found, nil
+}
+
+// rewrite puts a row's keys as they are to be, unless it changed since it was read.
+func (s *Store) rewrite(ctx context.Context, row keyRow, kind string, data []byte) (changed bool, err error) {
+	result, err := s.DB.ExecContext(ctx,
+		`update `+row.table+` set sealer = $1, data = $2 where `+row.id+` = $3 and sealer = $4`, kind, data, row.name, row.kind)
+	if err != nil {
+		return false, err
+	}
+	n, _ := result.RowsAffected()
+	return n == 1, nil
 }

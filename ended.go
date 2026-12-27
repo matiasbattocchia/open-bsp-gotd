@@ -150,11 +150,10 @@ func (m *Manager) Revive(ctx context.Context, key sessionKey) (*Session, error) 
 	return session, nil
 }
 
-// Discard forgets a session Telegram ended, keys and all, and logs its authorization out
-// in case Telegram knows it after all. With keep, the keys are another holder's to use,
-// and nothing is logged out; nor is an import Telegram never said is the account's, whose
-// keys may be somebody else's login. Without, keys that cannot be read are kept, and so is
-// the session: dropped, nobody could log it out.
+// Discard forgets a session Telegram ended, keys and all, and logs its login out
+// (leaveUnheld) in case Telegram knows it after all. With keep, the keys are another
+// holder's to use, and nothing is logged out. Without, keys that cannot be read are kept,
+// and so is the session, as a locked one is that is deleted.
 func (m *Manager) Discard(ctx context.Context, key sessionKey, keep bool) error {
 	m.pairing.Lock()
 	defer m.pairing.Unlock()
@@ -165,16 +164,20 @@ func (m *Manager) Discard(ctx context.Context, key sessionKey, keep bool) error 
 	if row == nil || m.Get(key) != nil {
 		return errSessionGone
 	}
-	keep = keep || row.claimed
-	keys, err := m.store.Session(key.owner, key.address).LoadSession(ctx)
-	if err != nil && !keep && !errors.Is(err, session.ErrNotFound) {
+	if _, err := m.store.Session(key.owner, key.address).LoadSession(ctx); err != nil && !keep && !errors.Is(err, session.ErrNotFound) {
 		return err
 	}
-	if err := m.forget(ctx, m.newSession(*row)); err != nil {
+	var left string
+	if err := m.forget(ctx, m.newSession(*row), func(ctx context.Context, tx *sql.Tx) (err error) {
+		if !keep {
+			left, err = m.store.leaveUnheld(ctx, tx, key)
+		}
+		return err
+	}); err != nil {
 		return err
 	}
-	if keys != nil && !keep {
-		m.finish(func() { m.unlink(key.owner, keys) })
+	if left != "" {
+		m.endUnheld(left)
 	}
 	return nil
 }
