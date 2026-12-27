@@ -401,7 +401,9 @@ Its owner settles it:
 - `POST /sessions/{session}/start` tries it again on the keys it had, from where it
   was, its rule with it. It connects, or the platform ends it again.
 - `DELETE /sessions/{session}` forgets it, keys and all, and logs it out in case the
-  platform knows it after all.
+  platform knows it after all. An import whose keys were
+  [another account's](#moving-a-session-import-start-release) is not logged out: that
+  login is not the session's.
 - Pairing the account again starts over, as for one the bridge never held.
 
 open-bsp-gotd keeps them. open-bsp-whatsmeow cannot: its library drops a device's
@@ -1439,11 +1441,12 @@ moves between holders without pairing again.
   session starts from the moment it is started, and what was said between the two
   is not delivered.
 - `address` is the account's, as its pairing would answer it; `window_hours`,
-  `filter` and `agent_id` are a pairing's. Whose an `auth_key` is, the platform says
-  when the session first connects, since its last holder may be on it until then.
+  `filter` and `agent_id` are a pairing's. Whose the keys are, the platform says
+  when the session first connects, since its last holder may be on them until then.
   Another account's end the session there, with nothing of that account read:
-  `logged_out`, `cause: "unlinked"`. Release it (`?logout=false`) and import it
-  under its own address.
+  `logged_out`, `cause: "unlinked"`. Delete it and import it under its own address.
+  Until the platform has said that the keys are the account's, the bridge logs nothing
+  out with them, whether the session is deleted or the account is paired over it.
 - An imported session starts `stopped`, and stays so across the bridge's own
   restarts. The consumer stops its own copy first, then calls `POST
   /sessions/{session}/start`, which answers the session; `connected` follows, and

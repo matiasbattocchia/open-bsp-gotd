@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -152,10 +153,11 @@ func TestASessionMovesFromOneHolderToAnother(t *testing.T) {
 
 // An auth key and its data center are a session. Whose account it is comes with the first
 // connection: keys of another than the import said end the session there, nothing of that
-// account read, and its owner settles it as any that ended. Keys that say whose they are
-// are refused at the door. Catches one account's messages delivered as another's, a session
-// dialled for ever that nobody is told of, and the number somebody took for the account's
-// address in the log (TestMain).
+// account read, and its owner settles it: released or deleted, the login is the other
+// account's, and is not logged out. Keys that say whose they are are refused at the door.
+// Catches one account's messages delivered as another's, a login ended that was never the
+// session's, a session dialled for ever that nobody is told of, and the number somebody
+// took for the account's address in the log (TestMain).
 func TestAnImportServesTheAccountItNames(t *testing.T) {
 	from, f := newWiredBridge(t)
 	session := from.signIn(f, testOwner)
@@ -211,11 +213,24 @@ func TestAnImportServesTheAccountItNames(t *testing.T) {
 		t.Errorf("its release answered %d %s", resp.StatusCode, body)
 	}
 	starts()
-	when(f, func(*tg.AuthLogOutRequest) (bin.Encoder, error) { return &tg.AuthLoggedOut{}, nil })
+	whenBy(f, func(_ *tg.AuthLogOutRequest, key string) (bin.Encoder, error) {
+		f.end(key)
+		return &tg.AuthLoggedOut{}, nil
+	})
 	if resp, body := wrong.request("DELETE", path, ""); resp.StatusCode != http.StatusOK {
 		t.Errorf("its delete answered %d %s", resp.StatusCode, body)
 	}
-	eventually(t, "it is logged out", func() bool { return f.count("auth.logOut") == 1 })
+	wrong.restart() // whatever the delete began is over
+	if n := f.count("auth.logOut"); n != 0 {
+		t.Errorf("another account's login was logged out %d times", n)
+	}
+	if code, body := wrong.importing(map[string]any{
+		"auth": map[string]any{"dc": key.dc, "auth_key_sealed": wrong.sealed(testOwner, testAddress, key.key)},
+	}); code != http.StatusCreated {
+		t.Fatalf("the import under its own address answered %d %s", code, body)
+	}
+	wrong.request("POST", "/sessions/"+testKey.String()+"/start", "")
+	eventually(t, "it connects", func() bool { return wrong.Get(testKey).state() == stateConnected })
 }
 
 // An import that cannot be right is refused, naming why, and leaves nothing: no
@@ -360,5 +375,37 @@ func TestPairingOverAnImportLeavesItsLastHolderAlone(t *testing.T) {
 	}
 	if state := from.Get(testKey).state(); state != stateConnected {
 		t.Errorf("the last holder's is %s", state)
+	}
+}
+
+// Pairing an account over an import that turned out to be somebody else's logs nothing out:
+// the login is not the account's. Catches the owner putting a wrong import right, and
+// another account being logged out for it.
+func TestPairingOverAnotherAccountsImportLeavesItsLogin(t *testing.T) {
+	from, f := newWiredBridge(t)
+	key := homeKey(t.Context(), from.keysOf(from.signIn(f, testOwner)))
+	from.request("DELETE", "/sessions/"+testKey.String()+"?logout=false", "")
+	var others atomic.Bool
+	others.Store(true)
+	when(f, func(*tg.UsersGetUsersRequest) (bin.Encoder, error) {
+		if others.Load() {
+			users, _ := everybody()
+			return &tg.UserClassVector{Elems: users[:1]}, nil
+		}
+		return &tg.UserClassVector{Elems: []tg.UserClass{f.account}}, nil
+	})
+	to := from.takesOver(f)
+	if code, body := to.importing(map[string]any{
+		"auth": map[string]any{"dc": key.dc, "auth_key_sealed": to.sealed(testOwner, testAddress, key.key)},
+	}); code != http.StatusCreated {
+		t.Fatalf("the import answered %d %s", code, body)
+	}
+	to.request("POST", "/sessions/"+testKey.String()+"/start", "")
+	eventually(t, "it ends", func() bool { return to.Get(testKey) == nil })
+	others.Store(false)
+	to.signIn(f, testOwner)
+	to.restart() // whatever the pairing began is over
+	if n := f.count("auth.logOut"); n != 0 {
+		t.Errorf("another account's login was logged out %d times", n)
 	}
 }

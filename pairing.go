@@ -817,24 +817,25 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 		m.finish(func() { m.unlink(row.key.owner, keys) })
 		return &pairingFailed{reason: failRejected, message: fmt.Sprintf("the account signed in, and the session could not be kept: it is signed out again: %v", err)}
 	}
-	if old != nil {
-		if !old.stopped.Load() { // an import nobody started is its last holder's still
-			oldKeys, _ = old.keys.LoadSession(ctx) // a locked session's cannot be logged out
+	// The login it takes the place of, one that Telegram ended too, since it may know it
+	// after all. An import's is its last holder's until Telegram has said that it is the
+	// account's, and a locked session's cannot be logged out.
+	if err := m.persist(keeping, "read of the session it replaces", func(ctx context.Context) error {
+		was, err := m.store.session(ctx, row.key)
+		if was != nil && !was.claimed {
+			oldKeys, _ = m.store.Session(row.key.owner, row.key.address).LoadSession(ctx)
 		}
+		return err
+	}); err != nil {
+		return undo(err)
+	}
+	if old != nil {
 		if err := m.persist(keeping, "chats", func(ctx context.Context) error { return m.writeChats(ctx, old) }); err != nil {
 			return undo(err)
 		}
 		if row.windowHours == 0 { // it keeps its window unless the pairing asked another
 			row.windowHours = int(old.windowHours.Load())
 		}
-	} else if err := m.persist(keeping, "read of an ended session", func(ctx context.Context) error {
-		ended, _, err := m.store.endedRow(ctx, row.key)
-		if ended != nil { // Telegram said it knows its key no more, and may
-			oldKeys, _ = m.store.Session(row.key.owner, row.key.address).LoadSession(ctx)
-		}
-		return err
-	}); err != nil {
-		return undo(err)
 	}
 
 	session := m.newSession(row)
@@ -879,7 +880,7 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 	m.log.Info("a session is paired", "session", row.key, "replaced", replaced)
 
 	if replaced && oldKeys == nil {
-		m.log.Warn("a replaced session is not logged out, its keys closed or never started here: the account lists it until it lapses", "session", row.key)
+		m.log.Warn("a replaced session is not logged out, its keys closed or not known to be the account's: the account lists it until it lapses", "session", row.key)
 	}
 	if oldKeys != nil {
 		m.finish(func() { m.unlink(row.key.owner, oldKeys) })

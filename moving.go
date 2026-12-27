@@ -167,8 +167,8 @@ func (m *Manager) Import(ctx context.Context, ask importRequest) (*Session, erro
 	if err != nil {
 		return nil, err
 	}
-	// Whose a bare auth key is, Telegram says, and is not asked here: its last holder may be
-	// on it yet. The session's first connection asks (itsAccount).
+	// Whose the keys are, Telegram says, and is not asked here: their last holder may be on
+	// them yet. The session's first connection asks (itsAccount).
 	if data.UserID != 0 && userAddress(data.UserID) != key.address {
 		return nil, &badImport{"auth holds the keys of another account than address names"}
 	}
@@ -178,7 +178,7 @@ func (m *Manager) Import(ctx context.Context, ask importRequest) (*Session, erro
 	}
 	row := sessionRow{
 		key: key, agentID: ask.AgentID, device: hex.EncodeToString(data.AuthKeyID), windowHours: ask.WindowHours,
-		stopped: true, claimed: data.UserID == 0, webhookURL: ask.WebhookURL,
+		stopped: true, claimed: true, webhookURL: ask.WebhookURL,
 	}
 
 	m.pairing.Lock() // a pairing of the account, or another import of it, comes before or after
@@ -194,9 +194,7 @@ func (m *Manager) Import(ctx context.Context, ask importRequest) (*Session, erro
 	if others > 0 {
 		return nil, errKeyHeld
 	}
-	if row.claimed {
-		hushed.add(key.address)
-	}
+	hushed.add(key.address)
 	// The rule first: a session held without the rule its consumer gave would let
 	// everything through.
 	if ask.Filter != nil {
