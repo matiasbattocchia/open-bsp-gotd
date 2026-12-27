@@ -567,7 +567,10 @@ is first heard of: a line with its `name` and no change comes before its first
 message since the bridge started. A change the contract has no field for is
 `unknown: ["<the platform's name for it>"]`; where the platform says more, `service`
 holds it, `{type, …}` in the platform's own words, and `message` the message it
-speaks of.
+speaks of. `view` is the account's own view of the chat, which nobody else in it has: a
+mute, a pin in its list of chats, a mark of unread, a label. It says what moved, both
+ways (`{"muted": false}`). What it leaves out, and a line with no `view`, mean that the
+server has nothing to say about it: a consumer keeps what it knew.
 
 A message is sent whole. What it answers, quotes, forwards or offers rides as
 fields of its content:
