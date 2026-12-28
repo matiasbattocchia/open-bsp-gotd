@@ -274,6 +274,14 @@ func TestAFileGoesOutAsItsKind(t *testing.T) {
 	if down := send("image", "image/jpeg", "/down", ""); down.code != 503 || down.Code != "unavailable" {
 		t.Errorf("a storage that is down answered %d %s", down.code, down.raw)
 	}
+	part := f.answers["upload.saveFilePart"]
+	for _, err := range []error{tgerr.New(500, "RPC_CALL_FAIL"), tgerr.New(400, "FILE_PARTS_INVALID")} {
+		when(f, func(*tg.UploadSaveFilePartRequest) (bin.Encoder, error) { return nil, err })
+		if lost := send("image", "image/jpeg", "/photo.jpg", ""); lost.code != 503 || lost.Code != "unavailable" {
+			t.Errorf("a file Telegram does not take, %v, answered %d %s", err, lost.code, lost.raw)
+		}
+	}
+	f.answers["upload.saveFilePart"] = part
 	if large := send("document", "application/pdf", "/doc.pdf", `,"size":100000001`); large.code != 422 {
 		t.Errorf("a file too large answered %d %s", large.code, large.raw)
 	}

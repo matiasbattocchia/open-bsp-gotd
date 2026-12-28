@@ -201,7 +201,7 @@ func (m *Manager) under(
 		err := call(ctx)
 		wait, flood := floodWait(err)
 		if !flood {
-			return err
+			return session.link.whose(err)
 		}
 		held := family
 		if tgerr.Is(err, "SLOWMODE_WAIT") {

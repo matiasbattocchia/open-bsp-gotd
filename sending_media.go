@@ -237,7 +237,7 @@ func (o *sending) upload(ctx context.Context, file outgoingFile) (tg.InputMediaC
 		held, err = uploader.NewUploader(o.api).WithProgress(uploaded(moved)).FromBytes(ctx, name, file.data)
 		return whyEnded(ctx, err)
 	}); err != nil {
-		if refusedForGood(err) {
+		if refusedForGood(err) || errors.Is(err, errUpstream) {
 			return nil, unavailable("upload to Telegram: %v", err)
 		}
 		return nil, err

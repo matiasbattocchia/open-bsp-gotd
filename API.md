@@ -205,6 +205,7 @@ sent nothing. `capability` comes with `501`.
 | 429 | `rate_limited` | Wait `Retry-After` seconds; nothing was sent |
 | 501 | `unsupported` | The capability named is not this bridge's |
 | 503 | `not_connected` | The session has no link right now; nothing was sent |
+| 503 | `upstream` | The session has its link, and the platform failed on this call or left it unanswered. It says nothing of other calls; nothing was sent. It may go through if asked again, and one that goes on failing may be let go |
 | 503 | `keys_unavailable` | The session's keys do not open ([Sealing](#sealing)) |
 | 503 | `filter_unavailable` | The session's rule is kept but cannot be read, so a send or a history request cannot be judged; nothing was done ([How a rule judges](#how-a-rule-judges)) |
 | 503 | `standby` | Another process holds the store ([One process per store](#one-process-per-store)) |
@@ -1006,6 +1007,9 @@ Conventions:
 - **A session with no link** answers `503 not_connected` to what needs the
   platform. One whose keys do not open answers `503 keys_unavailable` to every
   read, those the bridge could answer from what it keeps too.
+- **A call the platform fails on**, or leaves unanswered, while the session has its link
+  is `503 upstream`. A link that dropped unnoticed gives a few of them before
+  `not_connected`, so give a thing time before letting it go.
 - **Reads keep nothing.** A read answers what the consumer asked for, filter or
   not, and stores nothing in the stream but the profile a person's read posts
   on the contacts feed ([People](#people)). Only a history *request* is intake,
@@ -1345,7 +1349,7 @@ bridge out of reach, which leaves it as unsure.
 unknown_session`, or `unknown_peer` for a chat the bridge cannot address (on
 Telegram, one the account never met); `409 outside_filter`, `in_flight` or, for a session named by
 its address alone, `ambiguous_session`; `422 invalid`, `refused` or
-`key_reused`; `429 rate_limited`; `503 not_connected`, `keys_unavailable`,
+`key_reused`; `429 rate_limited`; `503 not_connected`, `upstream`, `keys_unavailable`,
 `filter_unavailable` or `unavailable` (a medium that could not be fetched or
 uploaded, or that found no room among those being sent); `501 unsupported`
 (`dispatch.sends`) while the platform lets the account read and not write. Every
@@ -1637,6 +1641,7 @@ What contract 2.2 adds to 2.1, which open-bsp-whatsmeow v0.5.0 serves. A consume
 | `delivery`, `webhook_url` and `limit` in a `PATCH` ([Changing a session](#changing-a-session)) | yes | yes. At 2.1 they are ignored: it answers `200`, and the answer has no `limit` |
 | `paired_at` on a session ([A session](#a-session)) | yes | yes |
 | The headers of a file, whatever its sender wrote as its type and name ([Media](#media)) | always readable. At 2.1 they are the sender's words, which a client may refuse with the whole answer | the same |
+| `503 upstream` ([Errors](#errors)) | yes. At 2.1 it is `503 not_connected` too, and `connected` in `GET /sessions/{session}` tells the two apart | the same |
 | A start refused behind a pooler in transaction mode ([One process per store](#one-process-per-store)) | yes, with the lock on Postgres itself. At 2.1 there is none: stop the old process before the new one starts | yes. At 2.1 the bridge starts there, with a lock that holds nothing |
 
 ## Since 2.0

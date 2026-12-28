@@ -85,6 +85,26 @@ type link struct {
 // errNotConnected is a call into a session that has no link right now.
 var errNotConnected = errors.New("the session is not connected")
 
+// errUpstream is a call that Telegram failed on, or left unanswered, on a session that
+// has its link: it says nothing of the session, nor of any other call.
+var errUpstream = errors.New("Telegram did not do it")
+
+// whose says whose fault a call to Telegram that failed is, when that clears by itself:
+// the link's, errNotConnected, if it is down by now, else Telegram's, errUpstream. Any
+// other failure is as it came, a change that may have been made (unconfirmed) among them.
+func (l *link) whose(err error) error {
+	var unsure *unconfirmed
+	if err == nil || !transient(err) || errors.Is(err, errNotConnected) || errors.As(err, &unsure) {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.up {
+		return fmt.Errorf("%w: %w", errNotConnected, err)
+	}
+	return fmt.Errorf("%w: %w", errUpstream, err)
+}
+
 // api is Telegram for a call on the session's behalf: errStopped before it is
 // started, errKeysUnavailable while its keys do not open, errNotConnected while it
 // has no link.
@@ -587,7 +607,7 @@ func (m *Manager) Logout(ctx context.Context, session *Session) error {
 		return err // never logged out without its keys
 	}
 	if _, err := api.AuthLogOut(ctx); err != nil && !telegram.IsAuthLost(err) {
-		return fmt.Errorf("log out: %w", err)
+		return fmt.Errorf("log out: %w", session.link.whose(err))
 	}
 	m.pairing.Lock()
 	defer m.pairing.Unlock()

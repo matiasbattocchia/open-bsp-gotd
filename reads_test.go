@@ -749,10 +749,69 @@ func TestAChatIsChanged(t *testing.T) {
 	}
 }
 
+// A call that Telegram fails on, or leaves unanswered, says so while the session is
+// connected, and that the session is not once the link went with the call: whatever is
+// asked for, a send's own look-up included, which sent nothing. Catches a consumer that
+// takes one chat that fails for a session that is down, and waits for it for ever, and
+// one that gives a chat up for a line that dropped.
+func TestACallTelegramFailsOnIsToldFromALinkThatIsDown(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	b.hears(session, message(b.withFile(5, inTeam(), 4, "new")))
+	file := strings.TrimPrefix(b.fileIn(session), "/sessions/"+session.key().String())
+	drops, failure := false, error(nil)
+	fails := func() (bin.Encoder, error) {
+		if drops {
+			session.link.down()
+		}
+		return nil, failure
+	}
+	when(f, func(*tg.AccountGetNotifySettingsRequest) (bin.Encoder, error) { return fails() })
+	when(f, func(*tg.MessagesGetHistoryRequest) (bin.Encoder, error) { return fails() })
+	when(f, func(*tg.UploadGetFileRequest) (bin.Encoder, error) { return fails() })
+	when(f, func(*tg.ContactsResolveUsernameRequest) (bin.Encoder, error) { return fails() })
+	when(f, func(*tg.AuthLogOutRequest) (bin.Encoder, error) { return fails() })
+	asks := map[string]func() (int, string){
+		"the chats": func() (int, string) { return b.read("/chats") },
+		"a history": func() (int, string) { return b.read("/chats/" + teamChat + "/messages") },
+		"a file":    func() (int, string) { return b.read(file) },
+		"a person":  func() (int, string) { return b.read("/people/@somebody") },
+		"a send": func() (int, string) {
+			sent := b.dispatch(session, "", saying("@somebody", text("hi")))
+			return sent.code, sent.raw
+		},
+		"a logout": func() (int, string) { return b.writes("DELETE", "", "") },
+	}
+	for name, ask := range asks {
+		for why, err := range map[string]error{
+			"too busy": tgerr.New(500, "RPC_CALL_FAIL"), "timed out": tgerr.New(-503, "Timeout"), "unanswered": context.DeadlineExceeded,
+		} {
+			for _, drops = range []bool{false, true} {
+				failure = err
+				session.link.mu.Lock()
+				session.link.up = true
+				session.link.mu.Unlock()
+				want := `"code":"upstream"`
+				if drops {
+					want = `"code":"not_connected"`
+				}
+				code, body := ask()
+				if code != 503 || !strings.Contains(body, want) || (name == "a send") != strings.Contains(body, `"sent":false`) {
+					t.Errorf("%s, %s, the link gone %t, answered %d %s", name, why, drops, code, body)
+				}
+				if _, stands := b.read(""); strings.Contains(stands, `"connected":true`) == drops {
+					t.Errorf("the link gone %t, the session is %s", drops, stands)
+				}
+			}
+		}
+	}
+}
+
 // A call that waits for Telegram is told what holds it: the first read of the chat list
-// its rate, whoever is reading it, and a call Telegram is too busy for that the link is
-// at fault. A session whose keys do not open answers nothing of its chats. Catches a
-// consumer that hangs, and one that takes a passing fault for a refusal.
+// its rate, whoever is reading it. A session whose keys do not open answers nothing of
+// its chats. Catches a consumer that hangs, and one that takes a passing fault for a
+// refusal.
 func TestAReadThatCannotBeMadeSaysWhy(t *testing.T) {
 	b := newBridge(t)
 	session, f := b.talking("acme")
@@ -773,14 +832,6 @@ func TestAReadThatCannotBeMadeSaysWhy(t *testing.T) {
 	session.listing.Lock() // as the bridge's own read, which waits it out
 	answered("one beside the bridge's own", "/chats", 429, "rate_limited")
 	session.listing.Unlock()
-
-	b.pass(301 * 1e9)
-	for name, err := range map[string]error{
-		"too busy": tgerr.New(500, "RPC_CALL_FAIL"), "timed out": tgerr.New(-503, "Timeout"), "cut": context.DeadlineExceeded,
-	} {
-		when(f, func(*tg.MessagesGetDialogsRequest) (bin.Encoder, error) { return nil, err })
-		answered(name, "/chats", 503, "not_connected")
-	}
 
 	session.link.locked.Store(true)
 	answered("a locked session's list", "/chats", 503, "keys_unavailable")

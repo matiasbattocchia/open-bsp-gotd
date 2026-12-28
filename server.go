@@ -223,8 +223,8 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) (*Session, bool
 // callRefused answers a call the bridge could not make of Telegram, by why: no
 // link, keys that do not open, a rate, nobody the account can address, or what
 // Telegram said. What clears on its own is 503, for the consumer to try again: the
-// link, a timeout, Telegram saying it is busy; anything else is 422, since the same
-// call fails the same way.
+// link, or, with the link up, no answer or Telegram saying it is busy (link.whose);
+// anything else is 422, since the same call fails the same way.
 func callRefused(w http.ResponseWriter, err error) {
 	refuse(w, err, nil)
 }
@@ -250,8 +250,8 @@ func refuse(w http.ResponseWriter, err error, extra map[string]any) {
 		frozen(w, extra)
 	case refusedForGood(err):
 		apiError(w, http.StatusUnprocessableEntity, "refused", err.Error(), extra)
-	case transient(err):
-		apiError(w, http.StatusServiceUnavailable, "not_connected", err.Error(), extra)
+	case errors.Is(err, errUpstream):
+		apiError(w, http.StatusServiceUnavailable, "upstream", err.Error(), extra)
 	default: // the bridge's own store
 		apiError(w, http.StatusServiceUnavailable, "", err.Error(), extra)
 	}
