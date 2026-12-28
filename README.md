@@ -135,6 +135,9 @@ A release will carry a static binary per platform, `bridge-<os>-<arch>` for
 `ghcr.io/matiasbattocchia/open-bsp-gotd:<tag>`, for `linux/amd64` and
 `linux/arm64`. None is published yet.
 
+A store made by a build from before the first release does not open. Sign its accounts
+out with that build (`DELETE /sessions/{session}`), and start with a new store.
+
 ## HTTP API
 
 [API.md](API.md), bridge contract 2.1, shared with open-bsp-whatsmeow:

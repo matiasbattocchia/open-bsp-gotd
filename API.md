@@ -275,10 +275,10 @@ one owner holds the account, and answer `409 ambiguous_session` once two do.
 | `paired` | `address`, `phone`, `session`, `replaced` (true when it replaced the owner's earlier session) | Pull, or wait for the first post |
 | `error` | `reason`, `error` (text) | Start again |
 
-`GET /sessions/pending/{pairing}` answers the current state. A pairing that has
-not finished in 10 minutes is `error`, `reason: "timeout"`. `paired` and `error` are
-final: a code scanned in time counts, and one scanned after an `error` leaves no device
-on the account.
+`GET /sessions/pending/{pairing}` answers the current state. A pairing shows its code, or
+asks for one, for 10 minutes, and what came by then has about a minute more to finish:
+one that has not is `error`, `reason: "timeout"`. `paired` and `error` are final: a code
+scanned in time counts, and one scanned after an `error` leaves no device on the account.
 
 Where the platform sends a code (`pairing.steps` has `code`), a number has one pairing
 open at a time, since a number that is sent many codes is soon sent none. A `POST
@@ -312,14 +312,14 @@ logged.
 
 | `reason` | Platform | |
 |---|---|---|
-| `timeout` | both | 10 minutes passed, or the platform closed the pairing |
+| `timeout` | both | Its time passed, or the platform closed the pairing |
 | `phone_invalid` | both | The number is not one the platform knows |
 | `code_expired` | Telegram | Resend, or start again |
 | `email_code_unsupported` | Telegram | Telegram sent the code to the account's login email, which the bridge does not take |
 | `email_setup_required` | Telegram | Telegram asks this account to set a login email first; the bridge does not do that |
 | `payment_required` | Telegram | Telegram would only send the code by paid SMS |
 | `code_type_unsupported` | Telegram | A delivery a server cannot receive (Firebase SMS) |
-| `flood` | Telegram | `retry_after` says when a code can be asked again. Until then every pairing of the number, or by QR when it was one by QR, answers the same, and the platform is not asked |
+| `flood` | Telegram | `retry_after` says when a code can be asked again. Until then another pairing of the number, or by QR when it was one by QR, answers the same, and the platform is not asked. One whose code was scanned goes on |
 | `banned` | both | |
 | `rejected` | both | Anything else the platform refused, its words in `error`; also a pairing the bridge could not finish, or could not save, its store or its sealer out of reach, which it unlinks: a session the account had goes on |
 
@@ -474,9 +474,10 @@ id, or drops it: once acknowledged, it does not come again.
   answered (the session was moved here, or the bridge's store was put back to an
   earlier day) acknowledges nothing either: the read starts at the oldest item owed,
   and a consumer goes on from the cursors of what it is answered.
-- Items come oldest first, at most `limit` (default 20, at most 100). An item's
-  `cursor` acknowledges through it; the answer's `cursor` is the last item's, or
-  `after` when none came, and is the next `after`.
+- Items come oldest first, at most `limit` (default 20, at most 100) and under 16 MB
+  together: what would pass that waits for the next read, and an item larger than that
+  by itself comes alone. An item's `cursor` acknowledges through it; the answer's
+  `cursor` is the last item's, or `after` when none came, and is the next `after`.
 - With nothing owed the read waits up to `wait` seconds (default and most 30; `0`
   answers at once), and answers as soon as an item lands.
 - `session` is the session's name, and `filter_revision` its rule's revision as
@@ -530,9 +531,10 @@ Content-Type: application/json
   was taken, or gave up on one still being read. They have the same cursors, ids and
   `uri`s, and newer items may follow them. A consumer that keeps each file as it
   fetches it does not fetch it again, so the next post goes faster.
-- **A post can be large.** A batch of history holds up to 200 messages, and one after
-  an outage all that WhatsApp kept meanwhile, so a consumer, and any proxy before it,
-  takes bodies of 16 MB.
+- **A post can be large.** A batch of history holds up to 200 messages, and what
+  WhatsApp kept over an outage comes in batches of up to 500 lines, so a consumer, and
+  any proxy before it, takes bodies of 16 MB. A post is larger only when one item is,
+  by itself.
 
 ### Items
 
@@ -1395,15 +1397,18 @@ A Telegram session used by two processes at once is revoked for good
 before it opens any session, and holds it for its life: a Postgres advisory
 lock, or a lock file beside SQLite. A second process waits, answering
 `503 standby` to everything until it holds the lock. A deploy therefore stops
-the old process before the new one serves; the consumer sees `disconnected`,
-a few seconds of `503`, then `connected`. On Postgres a process that ended without
-letting the store go (it was killed, or its connection dropped) is given 10 seconds
-more, since it may be running still: it takes at most 6 to notice, and stops. One that
-was frozen for longer than that (its machine paused, its container stopped) stops the
-moment it wakes, without asking.
+the old process before the new one serves; the consumer's calls fail for a few
+seconds, then it hears the `disconnected` the old one wrote as it stopped, and
+`connected`. On Postgres a process that ended without letting the store go (it was
+killed, or its connection dropped) is given 10 seconds more, since it may be running
+still: it takes at most 6 to notice, and stops. One that was frozen for longer than
+that (its machine paused, its container stopped) stops the moment it wakes, without
+asking.
 
-open-bsp-whatsmeow tolerates the overlap: the old process hears WhatsApp's
-`StreamReplaced`, and `replaced` is said only if it outlives a two-minute grace.
+open-bsp-whatsmeow holds a SQLite store the same way, and a second process listens
+only once it has the lock. On Postgres it takes none and tolerates the overlap: the old
+process hears WhatsApp's `StreamReplaced`, and `replaced` is said only if it outlives a
+two-minute grace.
 
 Sessions start with a few seconds of jitter each, so a restart does not burst
 the platform.
@@ -1473,7 +1478,7 @@ delivered, and `timestamp`, when it was said.
 | Word | `extra` | WhatsApp | Telegram |
 |---|---|---|---|
 | `connected` | `device` on a pairing, none on a reconnect | yes (`device_jid` too, contract 1) | yes |
-| `disconnected` | `cause` when it is not a dropped link: `keys_unavailable` | The socket dropped, and whatsmeow redials; or the bridge stopped | The connection dropped, and gotd redials; or the bridge stopped |
+| `disconnected` | `cause` when it is not a dropped link: `keys_unavailable` | The socket dropped, and whatsmeow redials; or the bridge stopped, heard once it is back | The connection dropped, and gotd redials; or the bridge stopped, heard once it is back |
 | `logged_out` | `cause`; `reason`, the platform's own code, if it said one | `unlinked` (from the phone, or its device is gone from the store), `replaced` (to contract 1's receiver alone: the owner paired the account again, delivered elsewhere) | `revoked` (`AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`), `expired` (`SESSION_EXPIRED`), `duplicated` (`AUTH_KEY_DUPLICATED`), `deleted` (`USER_DEACTIVATED`), `unlinked` (its keys are gone from the store, or are another account's than its import said) |
 | `temporary_ban` | `code`, `expire` (seconds) | yes | none |
 | `banned` | | none | `USER_DEACTIVATED_BAN` |
