@@ -662,13 +662,14 @@ func (m *Manager) signInByQR(ctx, asking context.Context, pending *PendingSessio
 			}
 		}
 	}))
-	qr := qrlogin.NewQR(links, m.cfg.AppID, m.cfg.AppHash, qrlogin.Options{Migrate: pending.client.MigrateTo})
+	codes := telegramClock{Clock: m.machine, client: pending.client}
+	qr := qrlogin.NewQR(links, m.cfg.AppID, m.cfg.AppHash, qrlogin.Options{Clock: codes, Migrate: pending.client.MigrateTo})
 	answer, err := qr.Auth(ctx, scanned, func(ctx context.Context, link qrlogin.Token) error {
 		if asking.Err() != nil {
 			return errLapsed
 		}
 		// Whoever scans it is signed in there and then, before the bridge hears of it.
-		if err := m.showing(ctx, pending, link.Expires()); err != nil {
+		if err := m.showing(ctx, pending, codes.here(link.Expires())); err != nil {
 			return err
 		}
 		pending.signedIn = true

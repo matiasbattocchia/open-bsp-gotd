@@ -25,8 +25,8 @@ type unheldLogin struct {
 	bound sessionKey
 	kind  string
 	data  []byte
-	// Until when somebody may yet sign in with it: by then a code it shows can be scanned
-	// no more.
+	// Until when, by the machine's clock, somebody may yet sign in with it: by then a code
+	// it shows can be scanned no more.
 	lapses time.Time
 }
 
@@ -137,9 +137,10 @@ func (p *PendingSession) homeKeys(ctx context.Context) ([]byte, error) {
 	}
 }
 
-// showing writes until when the code the pairing is about to show can be scanned.
+// showing writes until when the code the pairing is about to show can be scanned, to the
+// second after, since the store keeps whole ones.
 func (m *Manager) showing(ctx context.Context, pending *PendingSession, lapses time.Time) error {
-	pending.login.lapses = lapses
+	pending.login.lapses = lapses.Add(time.Second)
 	return m.store.keepUnheld(ctx, m.store.DB, pending.login)
 }
 
@@ -162,7 +163,7 @@ func (m *Manager) unlink(device string) error {
 	if err != nil || login == nil {
 		return err
 	}
-	_ = sleep(m.life, time.Until(login.lapses))
+	_ = sleep(m.life, login.lapses.Sub(m.machine.Now()))
 	ctx, cancel := context.WithTimeout(m.late, UNLINK_WAIT)
 	defer cancel()
 	keys, err := m.store.open(ctx, login.kind, login.data, sealAAD(login.bound.owner, login.bound.address))
@@ -172,7 +173,7 @@ func (m *Manager) unlink(device string) error {
 	if err := m.logOut(ctx, keys); err != nil {
 		return err
 	}
-	if time.Now().Before(login.lapses) { // stopping: whoever scans its code yet is the next start's to log out
+	if m.machine.Now().Before(login.lapses) { // stopping: whoever scans its code yet is the next start's to log out
 		return nil
 	}
 	return m.store.dropUnheld(ctx, m.store.DB, device)

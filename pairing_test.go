@@ -488,6 +488,117 @@ func (b *bridge) dies() {
 	b.restart()
 }
 
+// unheld is the devices to log out, as the store has them.
+func (b *bridge) unheld() (devices []string) {
+	b.t.Helper()
+	rows, err := b.store.DB.Query(`select device from bridge_unheld`)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var device string
+		if err := rows.Scan(&device); err != nil {
+			b.t.Fatal(err)
+		}
+		devices = append(devices, device)
+	}
+	return devices
+}
+
+// Until when a code can be scanned is Telegram's to say, whatever the machine's clock is:
+// a login is not forgotten while its code still can be, nor waited for long after, and a
+// code is shown for as long as it lives. Catches a device in the account's list that nobody
+// holds, of a machine whose clock is ahead, and a new code every second there.
+func TestACodeLapsesByTelegramsClock(t *testing.T) {
+	for name, off := range map[string]time.Duration{"ahead": time.Hour, "behind": -time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			b, f := newWiredBridge(t)
+			b.off, b.sealer = off, &fileSealer{path: writeKey(t, t.TempDir(), "key")}
+			b.restart()
+			code := f.takesScans(8 * time.Second)
+			if _, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme"}`); state.QRCode == "" {
+				t.Fatalf("answered %+v", state)
+			}
+			time.Sleep(1500 * time.Millisecond)
+			if codes := f.count("auth.exportLoginToken"); codes != 1 {
+				t.Errorf("%d codes are shown while the first lives", codes)
+			}
+			b.dies()
+			time.Sleep(1500 * time.Millisecond) // whoever forgets it too early, does
+			f.scans(code, false)
+			eventually(t, "whoever scanned it is logged out", func() bool { return !f.knows(code.key) })
+			eventually(t, "none is left", func() bool { return len(b.unheld()) == 0 })
+		})
+	}
+}
+
+// An account that lives at another data center is signed in there: the pairing goes after it
+// with a key of that one's, which is the login to log out from then on, and the session's in
+// the end. Catches a session that opens at the data center it was paired through, and a
+// device nobody holds that is asked to log out where Telegram does not know it.
+func TestAScanFromAnotherDataCenter(t *testing.T) {
+	pairs := func(t *testing.T, answer func(b *bridge, f *fakeTelegram, key string) bin.Encoder) (*bridge, *fakeTelegram, string) {
+		t.Parallel()
+		f := newFakeTelegram(t)
+		f.serve(4)
+		b := newBridge(t)
+		b.wire(f)
+		scanned := f.livesAt(4)
+		whenBy(f, func(req *tg.AuthImportLoginTokenRequest, key string) (bin.Encoder, error) {
+			if string(req.Token) != "moved" {
+				return nil, tgerr.New(400, "AUTH_TOKEN_INVALID")
+			}
+			if left := b.unheld(); len(left) != 1 || left[0] != key {
+				t.Errorf("to log out are %v as %s signs in", left, key)
+			}
+			f.admit(key)
+			return answer(b, f, key), nil
+		})
+		whenBy(f, func(_ *tg.AuthLogOutRequest, key string) (bin.Encoder, error) {
+			f.end(key)
+			return &tg.AuthLoggedOut{}, nil
+		})
+		_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme"}`)
+		if state.QRCode == "" {
+			t.Fatalf("answered %+v", state)
+		}
+		scanned()
+		return b, f, "/sessions/pending/" + state.Pairing
+	}
+	t.Run("is a session there", func(t *testing.T) {
+		var home string
+		b, f, path := pairs(t, func(_ *bridge, f *fakeTelegram, key string) bin.Encoder {
+			home = key
+			return &tg.AuthLoginTokenSuccess{Authorization: &tg.AuthAuthorization{User: f.account}}
+		})
+		eventually(t, "it is paired", func() bool {
+			_, state, _ := b.step("GET", path, "")
+			return state.Status == pairPaired
+		})
+		eventually(t, "it connects", func() bool { return b.Get(testKey).state() == stateConnected })
+		session := b.Get(testKey)
+		if key := homeKey(b.ctx, b.keysOf(session)); session.Device != home || hexOf(key.id) != home || key.dc != 4 {
+			t.Errorf("the session is %s, on key %s of data center %d, not %s", session.Device, hexOf(key.id), key.dc, home)
+		}
+		eventually(t, "none is left", func() bool { return len(b.unheld()) == 0 })
+		if !f.knows(home) {
+			t.Error("the session is logged out")
+		}
+	})
+	t.Run("is logged out there", func(t *testing.T) {
+		signed := make(chan string, 1)
+		b, f, _ := pairs(t, func(_ *bridge, _ *fakeTelegram, key string) bin.Encoder {
+			signed <- key
+			return lineDrops{}
+		})
+		home := <-signed
+		b.dies()
+		eventually(t, "the login is ended", func() bool { return !f.knows(home) })
+		eventually(t, "none is left", func() bool { return len(b.unheld()) == 0 })
+	})
+}
+
 // A login that no session holds is logged out by the next start when this one could not: of
 // a pairing whose process was killed before it was kept, once its code can be scanned no
 // more, or of a session another pairing took the place of. The one a session holds is let
@@ -497,12 +608,6 @@ func TestTheNextStartEndsTheLoginsNobodyHolds(t *testing.T) {
 	b, f := newWiredBridge(t)
 	b.sealer = &fileSealer{path: writeKey(t, t.TempDir(), "key")}
 	b.restart()
-	left := func() (rows int) {
-		if err := b.store.DB.QueryRow(`select count(*) from bridge_unheld`).Scan(&rows); err != nil {
-			t.Fatal(err)
-		}
-		return rows
-	}
 	code := f.takesScans(3 * time.Second)
 	if _, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme"}`); state.QRCode == "" {
 		t.Fatalf("answered %+v", state)
@@ -510,7 +615,7 @@ func TestTheNextStartEndsTheLoginsNobodyHolds(t *testing.T) {
 	b.dies()
 	f.scans(code, false) // while the code can be
 	eventually(t, "whoever scanned it is logged out", code.loggedOut)
-	eventually(t, "it is not to be again", func() bool { return left() == 0 })
+	eventually(t, "it is not to be again", func() bool { return len(b.unheld()) == 0 })
 
 	first := b.signIn(f, "acme")
 	var refused atomic.Bool
@@ -535,7 +640,7 @@ func TestTheNextStartEndsTheLoginsNobodyHolds(t *testing.T) {
 	if key := <-out; key != first.Device {
 		t.Errorf("logged out %s, not %s", key, first.Device)
 	}
-	eventually(t, "none is left", func() bool { return left() == 0 })
+	eventually(t, "none is left", func() bool { return len(b.unheld()) == 0 })
 	b.restart()
 	eventually(t, "the session is connected", func() bool { return b.Get(testKey).state() == stateConnected })
 	if len(out) != 0 {

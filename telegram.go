@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gotd/td/bin"
+	"github.com/gotd/td/clock"
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/dcs"
@@ -86,6 +87,7 @@ var telegramServers dcs.Resolver
 // DEVICE_NAME. tune sets what its caller needs of it.
 func (m *Manager) newClient(keys session.Storage, tune func(*telegram.Options)) *telegram.Client {
 	opts := telegram.Options{
+		Clock:          m.machine,
 		SessionStorage: keys,
 		Logger:         newGotdLog(m.log.With("part", "gotd")),
 		Device: telegram.DeviceConfig{
@@ -107,6 +109,18 @@ func (m *Manager) newClient(keys session.Storage, tune func(*telegram.Options)) 
 	}
 	return telegram.NewClient(m.cfg.AppID, m.cfg.AppHash, opts)
 }
+
+// telegramClock tells Telegram's time, as a client learnt it: Telegram says in its own when
+// a login code lapses, and the machine's clock may be minutes away from it.
+type telegramClock struct {
+	clock.Clock // the machine's
+	client      *telegram.Client
+}
+
+func (c telegramClock) Now() time.Time { return c.Clock.Now().Add(c.client.ServerTimeOffset()) }
+
+// here is a time of Telegram's by the machine's clock.
+func (c telegramClock) here(at time.Time) time.Time { return at.Add(-c.client.ServerTimeOffset()) }
 
 // readTimeout is READ_TIMEOUT for a call that only reads, none for any other: gotd makes
 // one again by itself once it passes. A button's press reads its bot's answer, and is a

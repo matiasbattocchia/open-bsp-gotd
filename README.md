@@ -130,6 +130,10 @@ Run exactly one process per store:
 - **docker compose, a PaaS:** one service, one instance, the SQLite file on a
   volume; or Postgres, as above.
 
+A store put back from a backup logs out, at its start, the logins the backup had as
+nobody's. One taken in the middle of a pairing has that login so: if its session has moved
+to another bridge since, it is logged out there too, and is to be paired again.
+
 A release will carry a static binary per platform, `bridge-<os>-<arch>` for
 `linux` and `darwin` on `amd64` and `arm64`, with `SHA256SUMS`, and an image,
 `ghcr.io/matiasbattocchia/open-bsp-gotd:<tag>`, for `linux/amd64` and

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gotd/td/clock"
 	"github.com/gotd/td/telegram"
 )
 
@@ -77,6 +78,7 @@ type bridge struct {
 	ctx    context.Context
 	fake   *fakeTelegram // what its clients dial, nil while they dial nothing
 	sealer *fileSealer   // what seals its keys, nil for none
+	off    time.Duration // how far ahead of the true time its machine's clock is
 
 	// How long a call waits for its answer before the test fails, 0 for two minutes.
 	patience time.Duration
@@ -105,6 +107,7 @@ func (b *bridge) open() {
 	s := NewServer(cfg, quiet)
 	s.hold(b.Manager)
 	b.server = httptest.NewServer(s.routes())
+	b.machine = offClock{Clock: clock.System, by: b.off}
 	b.jitter = func() time.Duration { return 0 }
 	b.keysRetry, b.keyDoubtWait = 20*time.Millisecond, 20*time.Millisecond
 	b.servers = func(opts *telegram.Options) { opts.Resolver = nowhere{b.t} }
@@ -112,6 +115,14 @@ func (b *bridge) open() {
 		b.servers = b.fake.dial
 	}
 }
+
+// offClock is a machine's clock that is not on time.
+type offClock struct {
+	clock.Clock
+	by time.Duration
+}
+
+func (c offClock) Now() time.Time { return c.Clock.Now().Add(c.by) }
 
 // wire makes the bridge's clients dial a fake Telegram.
 func (b *bridge) wire(f *fakeTelegram) {

@@ -42,6 +42,7 @@ type fakeTelegram struct {
 	twiceUsed map[string]bool           // the keys two clients used at once
 	taken     map[[2]int64]bool         // by the client's session and the message's id
 	elsewhere int
+	first     func(call bin.Object) (bin.Encoder, error) // what those answer, nil for nothing (livesAt)
 	account   *tg.User
 	state     tg.UpdatesState
 	// A data center in this one's place that knows none of its keys, and whether it is
@@ -203,7 +204,14 @@ func (f *fakeTelegram) serve(more ...int) {
 			f.mu.Lock()
 			f.elsewhere++
 			f.mu.Unlock()
-			return tgerr.New(401, "AUTH_KEY_UNREGISTERED")
+			if f.first == nil {
+				return tgerr.New(401, "AUTH_KEY_UNREGISTERED")
+			}
+			answer, err := f.first(call)
+			if err != nil {
+				return err
+			}
+			return server.SendResult(req, answer)
 		}
 		key := hex.EncodeToString(req.Session.AuthKey.ID[:])
 		if f.twice(key, req.Session) {
@@ -216,7 +224,8 @@ func (f *fakeTelegram) serve(more ...int) {
 		if !in {
 			switch call.(type) {
 			case *tg.AuthSendCodeRequest, *tg.AuthResendCodeRequest, *tg.AuthSignInRequest, *tg.AuthCheckPasswordRequest,
-				*tg.AccountGetPasswordRequest, *tg.AuthExportLoginTokenRequest, *tg.HelpGetAppConfigRequest:
+				*tg.AccountGetPasswordRequest, *tg.AuthExportLoginTokenRequest, *tg.AuthImportLoginTokenRequest,
+				*tg.HelpGetAppConfigRequest:
 			default:
 				return tgerr.New(401, "AUTH_KEY_UNREGISTERED")
 			}
@@ -248,6 +257,24 @@ func (f *fakeTelegram) serve(more ...int) {
 		cancel()
 		<-down
 	})
+}
+
+// livesAt puts the account at another of the data centers served. The one its clients dial
+// first shows codes for it, each for a second, and sends whoever asks for one there once
+// one was scanned, as the answer tells it.
+func (f *fakeTelegram) livesAt(dc int) (scanned func()) {
+	var done atomic.Bool
+	f.server, _ = f.cluster.DC(dc, "")
+	f.first = func(call bin.Object) (bin.Encoder, error) {
+		if _, asks := call.(*tg.AuthExportLoginTokenRequest); !asks {
+			return nil, tgerr.New(401, "AUTH_KEY_UNREGISTERED")
+		}
+		if done.Load() {
+			return &tg.AuthLoginTokenMigrateTo{DCID: dc, Token: []byte("moved")}, nil
+		}
+		return &tg.AuthLoginToken{Token: []byte("token"), Expires: int(time.Now().Add(time.Second).Unix())}, nil
+	}
+	return func() { done.Store(true) }
 }
 
 // again answers whether a call was taken before, by its message id.
@@ -321,6 +348,13 @@ func (f *fakeTelegram) admit(key string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.signedIn[key] = true
+}
+
+// knows answers whether an auth key is the account's.
+func (f *fakeTelegram) knows(key string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.signedIn[key]
 }
 
 // end makes Telegram know an auth key no more.

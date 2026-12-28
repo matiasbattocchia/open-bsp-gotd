@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gotd/td/clock"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 	"golang.org/x/sync/semaphore"
@@ -186,9 +187,10 @@ type Manager struct {
 	// The manager's clock.
 	clock func() time.Time
 
-	// A test's: the Telegram servers its clients dial, how long a session resumed at
-	// start waits, how long a pairing asks, how long a stop takes, and how long a locked
-	// session or a doubted key waits. Zero, or nil, is the bridge's own.
+	// A test's: the machine's clock, the Telegram servers its clients dial, how long a
+	// session resumed at start waits, how long a pairing asks, how long a stop takes, and
+	// how long a locked session or a doubted key waits. Zero, or nil, is the bridge's own.
+	machine      clock.Clock
 	servers      func(*telegram.Options)
 	jitter       func() time.Duration
 	pairingTTL   time.Duration
@@ -212,6 +214,7 @@ func NewManager(cfg *Config, store *Store, log *slog.Logger) *Manager {
 		late:     late,
 		enough:   enough,
 		clock:    store.now,
+		machine:  clock.System,
 		jitter:   startJitter,
 
 		pairingTTL: PAIRING_TTL,
