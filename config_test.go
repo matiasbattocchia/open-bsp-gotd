@@ -48,9 +48,11 @@ func TestASettingThatIsGoneChangesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	operatorSets(t, map[string]string{"ALLOW_IMPORT": "1"})
-	if with, err := ConfigFromEnv(); err != nil || !reflect.DeepEqual(with, without) {
-		t.Errorf("with it the bridge runs on %+v (%v), not on %+v", with, err, without)
+	for name, value := range map[string]string{"ALLOW_IMPORT": "1", "TELEGRAM_TEST_DC": "none"} {
+		operatorSets(t, map[string]string{name: value})
+		if with, err := ConfigFromEnv(); err != nil || !reflect.DeepEqual(with, without) {
+			t.Errorf("with %s the bridge runs on %+v (%v), not on %+v", name, with, err, without)
+		}
 	}
 }
 

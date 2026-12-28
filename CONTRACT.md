@@ -418,9 +418,7 @@ owner that holds the account logs the old authorization out once the new one
 completes (API.md, Pairing an account again).
 
 The account's active sessions list the bridge as `DEVICE_NAME` (default
-`OpenBSP`), as WhatsApp's linked devices do. `TELEGRAM_TEST_DC` pairs on
-Telegram's test servers, where a number `99966XYYYY` signs in with its data
-center's digit five times as the code: a pairing end to end with no phone.
+`OpenBSP`), as WhatsApp's linked devices do.
 
 ## When Telegram ends a session
 

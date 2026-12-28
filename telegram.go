@@ -100,9 +100,6 @@ func (m *Manager) newClient(keys session.Storage, tune func(*telegram.Options)) 
 		RequestTimeout: readTimeout,
 		Resolver:       telegramServers,
 	}
-	if m.cfg.TestDC != 0 {
-		opts.DC, opts.DCList = m.cfg.TestDC, dcs.Test()
-	}
 	tune(&opts)
 	if m.servers != nil {
 		m.servers(&opts)

@@ -33,9 +33,6 @@ type Config struct {
 	AppHash string
 	// How the account's list of sessions shows the bridge (DEVICE_NAME).
 	DeviceName string
-	// TELEGRAM_TEST_DC set: every session runs on Telegram's test servers, dialled
-	// first at this data center, 1 to 3. 0 is Telegram itself.
-	TestDC int
 	// The delivery window of a session that asks none (WINDOW_HOURS), and the
 	// longest one a session may ask (WINDOW_MAX_HOURS), in hours.
 	WindowHours    int
@@ -80,9 +77,6 @@ func ConfigFromEnv() (*Config, error) {
 	if cfg.AppID, cfg.AppHash, err = telegramApp(os.Getenv("TELEGRAM_APP_ID"), os.Getenv("TELEGRAM_APP_HASH")); err != nil {
 		return nil, err
 	}
-	if cfg.TestDC, err = testDC(os.Getenv("TELEGRAM_TEST_DC")); err != nil {
-		return nil, err
-	}
 	if cfg.WindowHours, cfg.WindowMaxHours, err = windowHours(
 		os.Getenv("WINDOW_HOURS"), os.Getenv("WINDOW_MAX_HOURS"),
 	); err != nil {
@@ -119,19 +113,6 @@ func telegramApp(rawID, hash string) (int, string, error) {
 		return 0, "", fmt.Errorf("TELEGRAM_APP_HASH must be the application's 32 hex digits")
 	}
 	return id, hash, nil
-}
-
-// testDC reads TELEGRAM_TEST_DC: one of the test servers' three data centers, or
-// none.
-func testDC(raw string) (int, error) {
-	if raw == "" {
-		return 0, nil
-	}
-	dc, err := strconv.Atoi(raw)
-	if err != nil || dc < 1 || dc > 3 {
-		return 0, fmt.Errorf("TELEGRAM_TEST_DC must be 1, 2 or 3 (got %q)", raw)
-	}
-	return dc, nil
 }
 
 // windowHours reads WINDOW_HOURS and WINDOW_MAX_HOURS: whole numbers of hours,
