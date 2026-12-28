@@ -187,11 +187,12 @@ type Manager struct {
 	clock func() time.Time
 
 	// A test's: the Telegram servers its clients dial, how long a session resumed at
-	// start waits, how long a pairing asks, and how long a locked session or a doubted key
-	// waits. Zero, or nil, is the bridge's own.
+	// start waits, how long a pairing asks, how long a stop takes, and how long a locked
+	// session or a doubted key waits. Zero, or nil, is the bridge's own.
 	servers      func(*telegram.Options)
 	jitter       func() time.Duration
 	pairingTTL   time.Duration
+	stopWait     time.Duration
 	keysRetry    time.Duration
 	keyDoubtWait time.Duration
 }
@@ -214,6 +215,7 @@ func NewManager(cfg *Config, store *Store, log *slog.Logger) *Manager {
 		jitter:   startJitter,
 
 		pairingTTL: PAIRING_TTL,
+		stopWait:   SHUTDOWN_WAIT,
 		sendRoom:   newSendRoom(),
 	}
 	m.finished = sync.NewCond(&m.mu)
@@ -292,7 +294,7 @@ func (m *Manager) Start(ctx context.Context) error {
 // what is still owed.
 func (m *Manager) Stop() {
 	m.stop()
-	defer time.AfterFunc(SHUTDOWN_WAIT, m.enough).Stop()
+	defer time.AfterFunc(m.stopWait, m.enough).Stop()
 	m.closeSessions()
 	m.mu.Lock()
 	for m.unfinished > 0 {

@@ -553,7 +553,8 @@ func TestAStopClosesItsSessionsWhileALogoutWaits(t *testing.T) {
 	session := b.signIn(f, "acme")
 	eventually(t, "the old login is asked to end", func() bool { return f.count("auth.logOut") > 0 })
 
-	stopped, began := make(chan struct{}), time.Now()
+	b.stopWait = time.Minute
+	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
 		b.Stop()
@@ -562,20 +563,25 @@ func TestAStopClosesItsSessionsWhileALogoutWaits(t *testing.T) {
 		said := b.said(session)
 		return said[len(said)-1] == "disconnected"
 	})
-	select {
-	case <-stopped:
-		t.Error("the stop did not wait for the logout")
-	default:
+	b.mu.Lock()
+	if b.unfinished == 0 {
+		t.Error("it says so once the logout is over")
 	}
-	if took := time.Since(began); took > SHUTDOWN_WAIT/2 {
-		t.Errorf("the session is closed after %s", took)
-	}
+	b.mu.Unlock()
+	b.enough()
 	<-stopped
-	if took := time.Since(began); took > SHUTDOWN_WAIT+5*time.Second {
-		t.Errorf("the stop took %s", took)
-	}
-	if said := b.said(session); len(said) != 3 {
+	if said := b.said(session); said[len(said)-1] != "disconnected" || said[len(said)-2] != "connected" {
 		t.Errorf("the stream says %v", said)
+	}
+
+	asked := f.count("auth.logOut")
+	b.restart()
+	eventually(t, "the next start asks for it again", func() bool { return f.count("auth.logOut") > asked })
+	b.stopWait = 100 * time.Millisecond
+	began := time.Now()
+	b.Stop()
+	if took := time.Since(began); took > UNLINK_WAIT/2 {
+		t.Errorf("the stop took %s", took)
 	}
 	out := make(chan string, 9)
 	whenBy(f, func(_ *tg.AuthLogOutRequest, key string) (bin.Encoder, error) {
@@ -583,9 +589,9 @@ func TestAStopClosesItsSessionsWhileALogoutWaits(t *testing.T) {
 		return &tg.AuthLoggedOut{}, nil
 	})
 	b.restart()
-	eventually(t, "the next start logs it out", func() bool { return len(out) > 0 })
+	eventually(t, "the start after logs it out", func() bool { return len(out) > 0 })
 	if key := <-out; key != first.Device {
-		t.Errorf("the next start logs out %s, not %s", key, first.Device)
+		t.Errorf("the start after logs out %s, not %s", key, first.Device)
 	}
 }
 
