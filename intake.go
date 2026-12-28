@@ -70,11 +70,13 @@ type run struct {
 
 	// Lines of the past (history.go), of a chat judged before they were read: for the
 	// request named, or for a page, when it names none. seen is the account's newest
-	// message there that was read, and under how the calls they need are made.
-	history bool
-	request string
-	seen    int
-	under   calls
+	// message there that was read, and under how the calls they need are made. fileless
+	// lines say what file a message had, and offer none.
+	history  bool
+	request  string
+	seen     int
+	under    calls
+	fileless bool
 
 	// The updates whose chat cannot be judged yet, and the row the run's own were held in,
 	// 0 when they come from Telegram (held.go).
@@ -121,7 +123,7 @@ func (r *run) name(users []tg.UserClass, chats []tg.ChatClass) {
 func (r *run) fork() *run {
 	return &run{
 		m: r.m, session: r.session, parent: r, users: r.users, chats: r.chats,
-		history: r.history, request: r.request, seen: r.seen, under: r.under,
+		history: r.history, request: r.request, seen: r.seen, under: r.under, fileless: r.fileless,
 	}
 }
 

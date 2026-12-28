@@ -72,20 +72,20 @@ func (m *Manager) stretchBefore(
 }
 
 // past converts messages of a chat's history, newest first as they were read, into
-// a run of their lines, oldest first, for the request that asked for them, "" for a
-// page. The caller judged the chat.
-func (m *Manager) past(ctx context.Context, session *Session, chat, request string, under calls, read *stretch) (*run, error) {
+// a run of their lines, oldest first, for the request that asked for them, one with no
+// id for a page. The caller judged the chat.
+func (m *Manager) past(ctx context.Context, session *Session, req historyRequest, under calls, read *stretch) (*run, error) {
 	r := m.newRun(session, read.users, read.chats)
-	r.history, r.request, r.under = true, request, under
+	r.history, r.request, r.under, r.fileless = true, req.id, under, req.pairing
 	if len(read.messages) > 0 {
-		seen, err := m.seenThrough(ctx, session, chat, under)
+		seen, err := m.seenThrough(ctx, session, req.chat, under)
 		if err != nil {
 			return nil, err
 		}
 		r.seen = seen
 	}
 	for _, msg := range slices.Backward(read.messages) {
-		if err := m.takeIn(ctx, r, chatUpdate{chat, &tg.UpdateNewChannelMessage{Message: msg}}); err != nil {
+		if err := m.takeIn(ctx, r, chatUpdate{req.chat, &tg.UpdateNewChannelMessage{Message: msg}}); err != nil {
 			return nil, err
 		}
 	}
@@ -210,7 +210,7 @@ func (s *Server) handleHistoryPage(w http.ResponseWriter, r *http.Request) {
 		chatRefused(w, chat, err)
 		return
 	}
-	lines, err := manager.past(r.Context(), session, chat, "", manager.limited, read)
+	lines, err := manager.past(r.Context(), session, historyRequest{chat: chat}, manager.limited, read)
 	if err != nil {
 		chatRefused(w, chat, err)
 		return

@@ -61,6 +61,10 @@ type chatState struct {
 	InviteLink  string `json:"invite_link,omitempty"`
 	Approval    bool   `json:"approval,omitempty"`
 	Linked      string `json:"linked,omitempty"`
+
+	// Under the chat list's key alone (chatlist.go), the history a pairing asked for: from
+	// then on, in milliseconds, until it is asked for chat by chat (historyrequest.go).
+	HistorySince int64 `json:"history_since,omitempty"`
 }
 
 // The keys the mute of each kind of chat is kept under, for the chats with no

@@ -402,8 +402,18 @@ func (r *run) part(ctx context.Context, chat string, msg *tg.Message) part {
 			p.content.Interactive = p.choices
 		}
 	}
+	if r.fileless && len(p.media) > 0 {
+		p.media, p.status = nil, map[string]any{"errors": []string{errNotImported.Error()}}
+		p.content.Rich.files(func(file *FilePayload) { file.URI = "" })
+		if p.content.Type == "file" {
+			p.content = mediaPlaceholder(p.content, *p.content.File)
+		}
+	}
 	return p
 }
+
+// errNotImported is why a line of a pairing's history has no file.
+var errNotImported = errors.New("media not imported: a pairing's history brings none")
 
 // medium reads what a message carries beside its text: the zero part when that is
 // nothing, or only the preview of a link the text holds.

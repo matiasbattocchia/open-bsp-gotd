@@ -78,6 +78,33 @@ type PairingAsk struct {
 	Filter      *filterRule
 	// How the session's stream is delivered.
 	Posted posting
+	// The history it asks for: every chat's from then on. Zero: none.
+	HistorySince time.Time
+}
+
+// DEFAULT_HISTORY_DAYS is how many days back a pairing asks for when its consumer names
+// no range.
+const DEFAULT_HISTORY_DAYS = 60
+
+// historySince is the history a pairing asks for by its two fields, from now when it
+// names neither.
+func historySince(since string, none bool, now time.Time) (time.Time, error) {
+	switch {
+	case since != "" && none:
+		return time.Time{}, errors.New("history_since and no_history: one or the other")
+	case none:
+		return time.Time{}, nil
+	case since == "":
+		return now.AddDate(0, 0, -DEFAULT_HISTORY_DAYS), nil
+	}
+	at, err := time.Parse(time.RFC3339, since)
+	if err != nil {
+		return time.Time{}, errors.New("history_since must be an RFC 3339 time")
+	}
+	if first := time.UnixMilli(1); at.Before(first) { // all of it: kept in milliseconds, 0 is none
+		return first, nil
+	}
+	return at, nil
 }
 
 // PairingCode is how a code was sent: what kind of message carries it, what kind a
@@ -888,6 +915,7 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 			return errors.Join(
 				m.store.writeAuth(ctx, tx, row.key.String(), kind, sealed),
 				m.store.SaveSession(ctx, tx, row),
+				owePast(ctx, tx, row.key.String(), ask.HistorySince),
 				m.store.dropUnheld(ctx, tx, pending.login.device),
 			)
 		})
@@ -935,9 +963,10 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		PhoneNumber    string `json:"phone_number"`
 		WindowHours    int    `json:"window_hours"`
 		deliveryAsk
-		// history_since and no_history are for a platform whose history comes with the
-		// pairing: Telegram's is read on demand, and they are ignored.
-		Filter *filterRule `json:"filter"`
+		// The history the pairing asks for: from then on (RFC 3339), or none.
+		HistorySince string      `json:"history_since"`
+		NoHistory    bool        `json:"no_history"`
+		Filter       *filterRule `json:"filter"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		badBody(w, err, nil)
@@ -949,6 +978,11 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if ask.Owner == "" {
 		apiError(w, http.StatusBadRequest, "", "owner is required", nil)
+		return
+	}
+	var err error
+	if ask.HistorySince, err = historySince(req.HistorySince, req.NoHistory, s.manager().now()); err != nil {
+		apiError(w, http.StatusBadRequest, "", err.Error(), nil)
 		return
 	}
 	var ok bool

@@ -9,9 +9,9 @@ maps its platform onto the items below, row by row.
 Contract 1 is what open-bsp-whatsmeow v0.3.0 serves. It stays, unchanged, for a
 consumer that does not ask for contract 2 ([Contract 1](#contract-1)).
 
-This copy is contract 2.2. What 2.1 adds to 2.0, which open-bsp-whatsmeow v0.4.0
-serves, is listed in [Since 2.0](#since-20), and what 2.2 adds to 2.1 in
-[Since 2.1](#since-21).
+This copy is contract 2.3. What 2.1 adds to 2.0, which open-bsp-whatsmeow v0.4.0
+serves, is listed in [Since 2.0](#since-20), what 2.2 adds to 2.1 in
+[Since 2.1](#since-21), and what 2.3 adds to 2.2 in [Since 2.2](#since-22).
 
 ## Principles
 
@@ -62,11 +62,11 @@ the chat's own reference, and items never carry the `+`.
 ### The header
 
 Every response carries `Bridge-Contract`, the highest contract the bridge
-serves, as `<major>.<minor>`: `2.2` for this document, `2.1` for a bridge that
-serves all of it but what [Since 2.1](#since-21) adds, `2.0` for one that serves
-neither that nor what [Since 2.0](#since-20) adds. A minor version only
-adds: new routes, fields, feeds, words and capability keys. A major version
-breaks.
+serves, as `<major>.<minor>`: `2.3` for this document, `2.2` for a bridge that
+serves all of it but what [Since 2.2](#since-22) adds, `2.1` for one that serves
+neither that nor what [Since 2.1](#since-21) adds, `2.0` for one without what
+[Since 2.0](#since-20) adds either. A minor version only adds: new routes, fields,
+feeds, words and capability keys. A major version breaks.
 
 A request opts into contract 2's breaking behaviours with the request header
 `Bridge-Contract: 2`:
@@ -126,15 +126,15 @@ open-bsp-gotd's:
 
 ```json
 {
-  "contract": "2.2",
+  "contract": "2.3",
   "platform": "telegram",
-  "bridge": "open-bsp-gotd/0.2.1",
+  "bridge": "open-bsp-gotd/0.3.0",
   "delivery": ["push", "pull"],
   "pairing": {"methods": ["qr", "phone"], "steps": ["code", "password"]},
   "window": {"default_hours": 12, "max_hours": 168},
   "filter": {"watch_only": ["broadcast", "min_members"], "followed_channels": "watched"},
   "chats": {"list": "all", "join": ["link", "handle"], "create": ["group", "channel"], "picture": true},
-  "history": {"at_pairing": false, "read": "page", "request": "since"},
+  "history": {"at_pairing": true, "read": "page", "request": "since"},
   "members": {"roles": ["creator", "admin", "member"], "joined_at": true, "invited_by": true, "paged": true},
   "people": {"kinds": ["id", "username", "phone"], "about": true, "picture_visibility": true},
   "media": {"fetch": "lazy", "until": "ack", "max_bytes": 52428800},
@@ -159,7 +159,7 @@ open-bsp-gotd's:
 | `filter.followed_channels` | not declared | `watched` | A channel the account follows and does not run is delivered only when the rule's `watch` names it, whatever the mode and with no rule too ([How a rule judges](#how-a-rule-judges)). On WhatsApp the bridge drops what comes of it, and nothing of it is ever delivered |
 | `history.read` | none | `page`: synchronous pages | WhatsApp history lives on the phone |
 | `history.request` | `before_message`: through the phone, best effort | `since`: from the server, complete | |
-| `history.at_pairing` | yes | no | WhatsApp's pairing carries a history sync |
+| `history.at_pairing` | yes: the phone sends it | `false` at 2.2; yes: the bridge asks for it, chat by chat | WhatsApp's pairing carries a history sync, Telegram's carries nothing |
 | `members` | no join date, no inviter, one page | join date, inviter, pages | WhatsApp does not say |
 | `people.kinds` | phone, LID | id, `@username`, phone | |
 | `people.picture_visibility` | no | yes | Telegram flags a picture as public or contacts-only |
@@ -260,7 +260,7 @@ one owner holds the account, and answer `409 ambiguous_session` once two do.
 | `delivery` | `push` (default where the bridge has it) or `pull`: who starts the conversation ([Delivery](#delivery)). |
 | `webhook_url` | Required with `push`: the `http` or `https` address the session's stream is posted to, exactly as written. Absent with `push`, or present with `pull`: `400`. |
 | `limit` | With `push`, the most items in one post, as a pull's `limit` is in one answer: 20 when absent or `0`, and never more than 100, whatever is asked. With `pull`: `400`, since each pull names its own. |
-| `history_since`, `no_history` | What history the pairing asks for, where `history.at_pairing`: from a time (RFC 3339), or none. Neither: the bridge's default. Telegram ignores both; history there is read on demand. |
+| `history_since`, `no_history` | What history the pairing asks for, where `history.at_pairing`: from a time (RFC 3339), or none ([History](#history)). Neither: 60 days. Both: `400`. |
 | `window_hours` | The session's delivery window ([below](#the-delivery-window)). |
 | `filter` | The first rule ([The filter](#the-filter)). It applies from the pairing's first event, its history included. Absent: everything passes, but the channels `filter.followed_channels` speaks of. |
 
@@ -538,7 +538,7 @@ would answer, as soon as something is owed:
 ```http
 POST <webhook_url>
 Authorization: Bearer <token>
-Bridge-Contract: 2.2
+Bridge-Contract: 2.3
 Content-Type: application/json
 ```
 
@@ -1119,7 +1119,22 @@ that answers by itself looks there like anybody else.
 
 ### History
 
-Two ways, by capability.
+Three ways, by capability.
+
+**With the pairing** (`history.at_pairing`): every chat's messages from `history_since`
+on, or of the last 60 days, unless the pairing says `no_history`
+([Pairing](#pairing)). They arrive on the stream as batches with `history: true`, each
+message with its `status`, and each file as a `media_placeholder` ([Media](#media)):
+what it was, and no bytes.
+
+- On WhatsApp the phone sends it, in its own order and as much as it keeps. No word says
+  that it is over.
+- On Telegram the bridge asks for it, once it has read the account's chat list: a request
+  of its own, as below, for each chat with traffic since then, the latest chat first. So
+  its batches carry a `request`, which the consumer did not make, and each chat ends in
+  its `history_done`. It goes as fast as the consumer reads, so that a live message never
+  waits behind the import. Pairing again asks anew, by what the new pairing says, for
+  whatever the old one had yet to bring.
 
 **A page** (`history.read: "page"`):
 
@@ -1660,6 +1675,15 @@ contract 2 when it chooses:
   which ignores what it does not know.
 
 A bridge born on contract 2 serves only contract 2.
+
+## Since 2.2
+
+What contract 2.3 adds to 2.2, which open-bsp-whatsmeow v0.6.0 and open-bsp-gotd v0.2.1
+serve.
+
+| | WhatsApp | Telegram |
+|---|---|---|
+| `history.at_pairing`, and with it `history_since` and `no_history` ([History](#history)) | as at 2.2 | yes. At 2.2 it is `false`, both fields are ignored and a pairing brings nothing. **A pairing that names neither now brings 60 days** |
 
 ## Since 2.1
 

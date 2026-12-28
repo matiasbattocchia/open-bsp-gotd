@@ -1,7 +1,7 @@
 // open-bsp-gotd: a self-hosted Telegram bridge, the Telegram twin of
 // open-bsp-whatsmeow. It holds Telegram accounts through gotd
 // (github.com/gotd/td) and serves them to its consumers over bridge contract
-// 2.2 (API.md); what each Telegram update becomes is CONTRACT.md.
+// 2.3 (API.md); what each Telegram update becomes is CONTRACT.md.
 package main
 
 import (

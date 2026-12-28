@@ -16,7 +16,7 @@ differently is declared, never forked.
 
 The contract comes first, then the code. What is here:
 
-- [API.md](API.md): bridge contract 2.2, the HTTP API both bridges serve.
+- [API.md](API.md): bridge contract 2.3, the HTTP API both bridges serve.
 - [CONTRACT.md](CONTRACT.md): what each Telegram update becomes on the wire,
   row by row.
 - The bridge's frame: `GET /capabilities`, the hold on its store (below), the
@@ -31,8 +31,8 @@ The contract comes first, then the code. What is here:
   them, written before Telegram is told they were heard; and a chat Telegram
   would not catch up on, read back.
 - What a consumer asks: people, pictures, contacts, chats and their members,
-  history in pages or through the stream, a medium's bytes, and changes to a
-  chat.
+  history with the pairing, in pages or through the stream, a medium's bytes, and
+  changes to a chat.
 - What it sends: texts, files, places, cards, reactions, edits, revokes,
   forwards, presses on a bot's buttons, reads and typing, each once per
   `Idempotency-Key`.
@@ -54,8 +54,8 @@ SQLite store:
 
 Everything else was tried only against gotd's own test server and fakes: groups,
 channels and chats with other people, pairing by phone number, polls, history, changes
-to a chat, moving a session. So was all that v0.2.0 adds. No real account was on a
-Postgres store, and Cloud KMS was never called.
+to a chat, moving a session. So was all that v0.2.0 adds, and the history a pairing brings
+since v0.3.0. No real account was on a Postgres store, and Cloud KMS was never called.
 
 ## Architecture
 
@@ -159,6 +159,19 @@ A release carries a static binary per platform, `bridge-<os>-<arch>` for
 A store made by a build from before the first release does not open. Sign its accounts
 out with that build (`DELETE /sessions/{session}`), and start with a new store.
 
+## Upgrading to v0.3.0
+
+**A pairing brings the account's history.** `history_since` and `no_history`, which v0.2.1
+ignored, say how much of it, and **a pairing that names neither brings 60 days**, as
+open-bsp-whatsmeow's does: a consumer that wants none says `"no_history": true`
+([API.md](API.md#history)). An account paired before brings nothing by itself: its chats
+are asked for one by one, or it is paired again.
+
+v0.3.0 opens the store of any version as it is, with no account paired again, and serves
+contract 2.3 ([Since 2.2](API.md#since-22)). An earlier version, gone back to, takes the
+store up again: a pairing's history not all brought by then goes on there with its files,
+and as fast as Telegram answers it.
+
 ## Upgrading to v0.2.1
 
 Telegram sends an account's login codes as messages of a chat, and v0.1.0 and v0.2.0 pass
@@ -212,7 +225,7 @@ is paired again, and v0.2.0 takes the store up again later. Meanwhile:
 
 ## HTTP API
 
-[API.md](API.md), bridge contract 2.2, shared with open-bsp-whatsmeow:
+[API.md](API.md), bridge contract 2.3, shared with open-bsp-whatsmeow:
 sessions keyed by owner and account, the stream filter and `chat_seen`, pull
 with acknowledgement, the read family, idempotent sends, gaps, sealing, moving
 a session between holders, and the capabilities (`GET /capabilities`) that say

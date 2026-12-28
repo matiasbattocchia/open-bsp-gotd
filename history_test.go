@@ -13,7 +13,7 @@ import (
 	"github.com/gotd/td/tgerr"
 )
 
-func init() { HISTORY_PACE = 0 }
+func init() { HISTORY_PACE, HISTORY_AHEAD_WAIT = 0, 20*time.Millisecond }
 
 // readsTo makes the fake say how far the other side of every chat has read.
 func (f *fakeTelegram) readsTo(id int) {

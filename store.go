@@ -741,6 +741,7 @@ func (s *Store) createTables(ctx context.Context) error {
 		{"bridge_sessions", "paired_at", "bigint not null default 0"}, // when the session was made, 0 when nobody noted it
 		{"bridge_sessions", "paired_as", "text not null default ''"},  // and its device then
 		{"bridge_pushes", "items", fmt.Sprintf("integer not null default %d", STREAM_LIMIT)},
+		{"bridge_history_requests", "pairing", "boolean not null default false"}, // whether the session's pairing asked for it
 	} {
 		if _, err := s.DB.ExecContext(ctx, `select `+column.name+` from `+column.table+` where 1 = 0`); err == nil {
 			continue

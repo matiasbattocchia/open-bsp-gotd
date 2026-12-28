@@ -45,12 +45,12 @@ func (b *bridge) step(method, path, body string) (int, PairingState, map[string]
 	}
 }
 
-// signIn pairs the test's account for an owner by phone, and answers its session,
-// connected.
-func (b *bridge) signIn(f *fakeTelegram, owner string) *Session {
+// signIn pairs the test's account for an owner by phone, asking for whatever more the
+// fields say, and answers its session, connected.
+func (b *bridge) signIn(f *fakeTelegram, owner string, fields ...string) *Session {
 	b.t.Helper()
 	f.takesCode("12345", false)
-	_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"`+owner+`","phone_number":"+54 9 11 0000-0100"}`)
+	_, state, _ := b.step("POST", "/sessions", `{`+strings.Join(append(fields, `"delivery":"pull","owner":"`+owner+`","phone_number":"+54 9 11 0000-0100"}`), ","))
 	if state.Status != pairNeedsCode {
 		b.t.Fatalf("the pairing answered %+v", state)
 	}

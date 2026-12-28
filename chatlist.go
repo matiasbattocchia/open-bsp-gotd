@@ -12,7 +12,8 @@ import (
 // marks (muted, archived), its size, the hash a send needs, and the place each
 // `-100` chat's updates stand at, so that what is posted there while the bridge is
 // away is caught up. It becomes no line: it is what the lines after it are told
-// from. Nothing of what the chats hold is read or kept.
+// from. Nothing of what the chats hold is read or kept. The first read after a pairing
+// says which chats the history it asked for is of (askPast).
 
 const (
 	CHAT_LIST_EVERY = 24 * time.Hour
@@ -100,6 +101,13 @@ func (m *Manager) readChatListNow(ctx context.Context, session *Session, under c
 			}
 			now.Listed, now.LastAt = false, 0
 			r.change(chat, now)
+		}
+		list, err := r.chatState(ctx, chatListKey)
+		if err != nil {
+			return err
+		}
+		if list.HistorySince > 0 {
+			m.askPast(ctx, r, states, seen, list.HistorySince)
 		}
 		r.change(chatListKey, chatState{ReadAt: millis(m.now())})
 		return nil

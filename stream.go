@@ -454,6 +454,14 @@ func (s *Stream) Holds(ctx context.Context, session string) (bool, error) {
 	return err == nil, err
 }
 
+// Owes answers whether session's stream has more than most items to read.
+func (s *Stream) Owes(ctx context.Context, session string, most int) (bool, error) {
+	var owed int
+	err := s.db.QueryRowContext(ctx, `
+		select count(*) from (select 1 from bridge_stream where session = $1 limit $2) as owed`, session, most+1).Scan(&owed)
+	return owed > most, err
+}
+
 // Medium is the medium kept under id for session, or nil once it is gone: its
 // item read, or dropped past the window.
 func (s *Stream) Medium(ctx context.Context, session, id string) (*StreamMedium, error) {

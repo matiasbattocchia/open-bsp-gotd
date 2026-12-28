@@ -2,7 +2,7 @@
 
 What the bridge delivers to its consumers, and what each Telegram update
 becomes on the way. What the bridge takes from them (`/sessions`, the filter,
-`/pull`, the reads, `/dispatch`) is [API.md](API.md), bridge contract 2.2,
+`/pull`, the reads, `/dispatch`) is [API.md](API.md), bridge contract 2.3,
 shared with open-bsp-whatsmeow; this document is Telegram's own part of it.
 
 The tables below are the reference. A change to what the bridge sends changes
@@ -148,7 +148,7 @@ meaning, so there the way it arrives decides: an unread medium is content
 | `messageEmpty` | drops: no content |
 | A message in a secret chat (`updateNewEncryptedMessage`) | drops: not a conversation: a secret chat lives on the device that opened it, and the bridge opens none |
 | A story (`updateStory`) | drops: not a conversation |
-| History: everything above, service messages too | as live, `history: true`; the reactions a message carries come as `reaction` rows, each `added`; media fetched on demand as live; a service message as its room line. WhatsApp's history drops its system lines and most media: its phone names neither, and Telegram's server serves both |
+| History: everything above, service messages too | as live, `history: true`; the reactions a message carries come as `reaction` rows, each `added`; media fetched on demand as live, but for a pairing's, whose files are each a `media_placeholder`; a service message as its room line. WhatsApp's history drops its system lines and most media: its phone names neither, and Telegram's server serves both |
 
 ## Message fields
 
@@ -531,6 +531,12 @@ session moves by handing it over (API.md, Moving a session).
   requests after another, a page each, waiting out every flood. It goes on where
   it was after a restart. The rule judges the chat again with each page: a chat
   let go meanwhile ends it, `refused`.
+- **A pairing's history** is requests of the bridge's own, made once the chat list is
+  read: one for each chat with traffic since `history_since` that the rule admits, the
+  latest first. A file is said and not offered, as open-bsp-whatsmeow does: old files
+  are many, and few are looked at again. A consumer that wants one reads its page. The
+  next page waits while the stream owes more than 4 items, so the import goes as fast
+  as its consumer reads, and a live message waits for no more than those.
 
 ## Dispatch
 
@@ -601,7 +607,7 @@ a cell says what is Telegram's own.
 | `filter.watch_only` | `broadcast`, `min_members` | a channel is known by its flag; a group's size rides its update |
 | `filter.followed_channels` | `watched` | [Channels the account follows](#channels-the-account-follows) |
 | `chats` | list `all`; join by `link`, `handle`; create a `group` (`messages.createChat`) or a `channel` (`channels.createChannel`, a broadcast one); `picture` | Telegram keeps every chat on its servers, and names its picture whenever it names the chat |
-| `history` | `read: page`, `request: since`; none at pairing | Telegram serves history at any time |
+| `history` | `at_pairing`, `read: page`, `request: since` | Telegram serves history at any time, so a pairing's is asked for as any |
 | `members` | roles `creator`, `admin`, `member`; `joined_at`, `invited_by`; paged | Telegram says when and by whom a member joined |
 | `people` | kinds `id`, `username`, `phone`; `about`; `picture_visibility` | Telegram flags a picture as the account's own, or as one shown to contacts |
 | `media` | `lazy`, until acknowledged, 50 MB at most | Telegram keeps files on its servers |
