@@ -25,10 +25,11 @@ import (
 
 // endedSession is a session Telegram ended, as GET /sessions lists it.
 type endedSession struct {
-	Session string `json:"session"`
-	Owner   string `json:"owner"`
-	Address string `json:"address"`
-	AgentID string `json:"agent_id"`
+	Session  string  `json:"session"`
+	Owner    string  `json:"owner"`
+	Address  string  `json:"address"`
+	AgentID  string  `json:"agent_id"`
+	PairedAt *string `json:"paired_at"`
 	endedBy
 }
 
@@ -90,7 +91,7 @@ func (m *Manager) letGo(session *Session) {
 // is named.
 func (s *Store) Ended(ctx context.Context, owner string) ([]endedSession, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		select session, owner, address, agent_id, ended from bridge_sessions
+		select session, owner, address, agent_id, paired_at, ended from bridge_sessions
 		where ended <> '' and (owner = $1 or $1 = '') order by session`, owner)
 	if err != nil {
 		return nil, err
@@ -99,12 +100,14 @@ func (s *Store) Ended(ctx context.Context, owner string) ([]endedSession, error)
 	found := []endedSession{}
 	for rows.Next() {
 		var (
-			one endedSession
-			by  string
+			one      endedSession
+			pairedAt int64
+			by       string
 		)
-		if err := rows.Scan(&one.Session, &one.Owner, &one.Address, &one.AgentID, &by); err != nil {
+		if err := rows.Scan(&one.Session, &one.Owner, &one.Address, &one.AgentID, &pairedAt, &by); err != nil {
 			return nil, err
 		}
+		one.PairedAt = pairedStamp(fromMillis(pairedAt))
 		if err := json.Unmarshal([]byte(by), &one.endedBy); err != nil {
 			return nil, fmt.Errorf("session %s: %w", one.Session, err)
 		}

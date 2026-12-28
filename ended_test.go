@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -272,6 +273,79 @@ func TestPairingASessionThatEndedStartsOver(t *testing.T) {
 	}
 	if list, err := b.store.Ended(b.ctx, ""); err != nil || len(list) != 0 {
 		t.Errorf("it is listed as ended still: %+v (%v)", list, err)
+	}
+}
+
+// A session says when it was made here, by a pairing or an import, and nothing but another
+// moves it, so that a consumer tells the one it left behind from the one the phone has just
+// paired. One from before the bridge noted it says null, and not when the bridge was
+// upgraded. Catches a phone signed out in place of the one before it.
+func TestASessionSaysWhenItWasMade(t *testing.T) {
+	b, f := newWiredBridge(t)
+	when(f, func(*tg.AuthLogOutRequest) (bin.Encoder, error) { return &tg.AuthLoggedOut{}, nil })
+	b.at.Add(482)
+	says := func(what, want string) {
+		t.Helper()
+		got := "null"
+		if status := b.status(); status.PairedAt != nil {
+			got = *status.PairedAt
+		}
+		if got != want {
+			t.Errorf("%s says it was made at %s, not %s", what, got, want)
+		}
+	}
+	const first, again, imported = "2026-12-17T10:00:00.482Z", "2026-12-17T14:00:00.482Z", "2026-12-17T15:00:00.482Z"
+
+	session := b.signIn(f, "acme")
+	says("a session just paired", first)
+	b.pass(time.Hour)
+	b.window(session, 72)
+	b.restart()
+	says("one with another window, after a restart", first)
+
+	eventually(t, "it connects", func() bool { return b.Get(testKey).state() == stateConnected })
+	f.end(session.Device)
+	f.drop(session.Device)
+	eventually(t, "it ends", func() bool { return b.Get(testKey) == nil })
+	if list, err := b.store.Ended(b.ctx, ""); err != nil || len(list) != 1 || list[0].PairedAt == nil || *list[0].PairedAt != first {
+		t.Errorf("among those that ended it is %s (%v)", jsonOf(t, list), err)
+	}
+	f.admit(session.Device)
+	b.pass(time.Hour)
+	if resp, raw := b.request("POST", "/sessions/"+testKey.String()+"/start", ""); resp.StatusCode != http.StatusOK {
+		t.Fatalf("starting it again answers %d %s", resp.StatusCode, raw)
+	}
+	says("one started again", first)
+
+	b.pass(2 * time.Hour)
+	b.signIn(f, "acme")
+	b.restart()
+	says("one paired again", again)
+	if resp, raw := b.request("DELETE", "/sessions/"+testKey.String()+"?logout=false", ""); resp.StatusCode != http.StatusOK {
+		t.Fatalf("its release answers %d %s", resp.StatusCode, raw)
+	}
+	b.pass(time.Hour)
+	if code, body := b.importing(map[string]any{"auth": map[string]any{"dc": 2, "auth_key": bytes.Repeat([]byte{7}, 256)}}); code != http.StatusCreated {
+		t.Fatalf("the import answers %d %s", code, body)
+	}
+	says("an import", imported)
+
+	b.restart(func() { // the first release's store
+		for _, column := range []string{"bridge_sessions drop column paired_at", "bridge_pushes drop column items"} {
+			if _, err := b.store.DB.Exec(`alter table ` + column); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := b.store.DB.Exec(`insert into bridge_pushes (session, url) values ($1, 'http://127.0.0.1:1/in')`, testKey.String()); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.store.createTables(b.ctx); err != nil {
+			t.Fatal(err)
+		}
+	})
+	says("one of the first release", "null")
+	if got := b.status(); got.Limit != STREAM_LIMIT || got.Delivery != deliveryPush {
+		t.Errorf("and it is posted as %+v", got)
 	}
 }
 

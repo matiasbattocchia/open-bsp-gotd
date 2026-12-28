@@ -378,11 +378,6 @@ func (s *Server) handlePull(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "", err.Error(), nil)
 		return
 	}
-	limit := req.Limit
-	if limit <= 0 {
-		limit = STREAM_LIMIT
-	}
-	limit = min(limit, STREAM_LIMIT_MAX)
 	wait := STREAM_WAIT
 	if req.Wait != nil {
 		wait = min(max(time.Duration(*req.Wait*float64(time.Second)), 0), STREAM_WAIT)
@@ -405,7 +400,7 @@ func (s *Server) handlePull(w http.ResponseWriter, r *http.Request) {
 		wait = 0 // nothing lands in a stream no session feeds: there is nothing to wait for
 	}
 
-	answer, err := manager.pulled(r.Context(), ref, req.After, limit, wait)
+	answer, err := manager.pulled(r.Context(), ref, req.After, streamLimit(req.Limit), wait)
 	if err != nil {
 		apiError(w, http.StatusInternalServerError, "", err.Error(), nil)
 		return
@@ -462,12 +457,13 @@ func (s *Server) checkWindow(hours int) error {
 	return nil
 }
 
-// handleSessionUpdate changes what a session asks of the bridge: its window,
-// from now on, the items it already owes included. It answers the session. A
-// locked session's window changes too: it needs no keys.
+// handleSessionUpdate changes what a session asks of the bridge: its window and its
+// delivery, from now on, the items it already owes included. What the call leaves out
+// stays as it is. It answers the session. A locked session changes too: it needs no keys.
 func (s *Server) handleSessionUpdate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		WindowHours *int `json:"window_hours"`
+		deliveryAsk
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		badBody(w, err, nil)
@@ -482,10 +478,18 @@ func (s *Server) handleSessionUpdate(w http.ResponseWriter, r *http.Request) {
 			apiError(w, http.StatusUnprocessableEntity, "invalid", err.Error(), nil)
 			return
 		}
-		if err := s.manager().SetWindow(r.Context(), session, *req.WindowHours); err != nil {
-			apiError(w, http.StatusInternalServerError, "", err.Error(), nil)
-			return
-		}
+	}
+	var bad badDelivery
+	switch err := s.manager().Update(r.Context(), session, req.WindowHours, req.deliveryAsk); {
+	case errors.As(err, &bad):
+		apiError(w, http.StatusBadRequest, "", err.Error(), nil)
+		return
+	case errors.Is(err, errSessionGone):
+		s.unknownSession(w, r, session.key().String())
+		return
+	case err != nil:
+		apiError(w, http.StatusInternalServerError, "", err.Error(), nil)
+		return
 	}
 	s.answerSession(w, r, session)
 }

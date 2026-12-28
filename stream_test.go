@@ -183,9 +183,7 @@ func TestAMediumGoesWithTheItemNamingIt(t *testing.T) {
 func TestItemsPastTheWindowAreAGap(t *testing.T) {
 	b := newBridge(t)
 	short, long := b.pair(testOwner), b.pair("globex")
-	if err := b.SetWindow(b.ctx, long, 72); err != nil {
-		t.Fatal(err)
-	}
+	b.window(long, 72)
 	for _, session := range []*Session{short, long} {
 		b.deliver(session, messageBatch("777000222", "a"))
 		b.deliver(session, messageBatch("-1001234567890", "b"))

@@ -57,6 +57,9 @@ func newConsumer(t *testing.T, answer func(n int, w http.ResponseWriter, r *http
 	return c
 }
 
+// postedTo is a stream posted to url with the most items a post has by default.
+func postedTo(url string) posting { return posting{url: url, limit: STREAM_LIMIT} }
+
 func (c *consumer) seen() []posted {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -146,7 +149,7 @@ func TestAPushPostsWhatAPullAnswers(t *testing.T) {
 		fetched <- string(data)
 		w.WriteHeader(http.StatusAccepted)
 	})
-	b.pushTo(testKey.String(), c.at.URL+"/hook?tenant=7")
+	b.pushTo(testKey.String(), postedTo(c.at.URL+"/hook?tenant=7"))
 	b.owesNothing(session)
 
 	posts := c.seen()
@@ -197,7 +200,7 @@ func TestAPostIsUnder16MB(t *testing.T) {
 		b.deliver(session, batch)
 	}
 	c := newConsumer(t, nil)
-	b.pushTo(testKey.String(), c.at.URL)
+	b.pushTo(testKey.String(), postedTo(c.at.URL))
 	c.hears([]string{"0", "1"}, []string{"2", "3"}, []string{"4"}, []string{"5", "6"})
 	b.owesNothing(session)
 }
@@ -229,7 +232,7 @@ func TestWhateverIsNo2xxIsPostedAgain(t *testing.T) {
 				}
 			})
 			b.deliver(session, messageBatch(beaChat, "first"))
-			b.pushTo(testKey.String(), c.at.URL)
+			b.pushTo(testKey.String(), postedTo(c.at.URL))
 			c.hears([]string{"first"}, []string{"first"}, []string{"first", "second"})
 			b.owesNothing(session)
 		})
@@ -248,8 +251,8 @@ func TestAPostUnansweredHoldsItsOwnSessionAlone(t *testing.T) {
 	release := make(chan struct{})
 	hangs := newConsumer(t, func(int, http.ResponseWriter, *http.Request) { <-release })
 	answers := newConsumer(t, nil)
-	b.pushTo(stuck.key().String(), hangs.at.URL)
-	b.pushTo(other.key().String(), answers.at.URL)
+	b.pushTo(stuck.key().String(), postedTo(hangs.at.URL))
+	b.pushTo(other.key().String(), postedTo(answers.at.URL))
 
 	b.deliver(stuck, messageBatch(beaChat, "one"))
 	hangs.hears([]string{"one"})
@@ -290,10 +293,10 @@ func TestAnAddressIsPostedOnceTheOldOnesPostEnds(t *testing.T) {
 	t.Cleanup(func() { pushHTTP.Transport = nil }) // with the bridge closed
 	b := newBridge(t)
 	session := b.pair(testOwner)
-	b.pushTo(testKey.String(), before.at.URL)
+	b.pushTo(testKey.String(), postedTo(before.at.URL))
 	b.deliver(session, messageBatch(beaChat, "one"))
 	before.hears([]string{"one"})
-	b.pushTo(testKey.String(), after.at.URL)
+	b.pushTo(testKey.String(), postedTo(after.at.URL))
 	b.deliver(session, messageBatch(beaChat, "two"))
 	after.hears([]string{"two"})
 	b.owesNothing(session)
@@ -311,7 +314,7 @@ func TestAnItemNobodyTakesInItsWindowIsAGap(t *testing.T) {
 		}
 	})
 	b.deliver(session, messageBatch(beaChat, "old"))
-	b.pushTo(testKey.String(), c.at.URL)
+	b.pushTo(testKey.String(), postedTo(c.at.URL))
 	eventually(t, "it is posted", func() bool { return len(c.seen()) > 0 })
 	b.pass(13 * time.Hour)
 	b.stream.sweep(b.ctx)
@@ -335,7 +338,7 @@ func TestWhatIsOwedIsPostedAfterARestart(t *testing.T) {
 			<-r.Context().Done()
 		}
 	})
-	if err := savePush(b.ctx, b.store.DB, testKey.String(), c.at.URL); err != nil {
+	if err := savePush(b.ctx, b.store.DB, testKey.String(), postedTo(c.at.URL)); err != nil {
 		t.Fatal(err)
 	}
 	resume := func() {
@@ -380,10 +383,10 @@ func TestAStreamPostedToItsEndIsForgotten(t *testing.T) {
 	b := newBridge(t)
 	session := b.pair(testOwner)
 	c := newConsumer(t, func(_ int, w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
-	if err := savePush(b.ctx, b.store.DB, testKey.String(), c.at.URL); err != nil {
+	if err := savePush(b.ctx, b.store.DB, testKey.String(), postedTo(c.at.URL)); err != nil {
 		t.Fatal(err)
 	}
-	b.pushTo(testKey.String(), c.at.URL)
+	b.pushTo(testKey.String(), postedTo(c.at.URL))
 	pull := func() int {
 		t.Helper()
 		resp, _ := b.request("POST", "/sessions/"+testKey.String()+"/pull", `{"wait": 0}`)
@@ -445,9 +448,9 @@ func TestAPairingSaysWhereItsStreamIsPosted(t *testing.T) {
 	told := func(c *consumer) []string { return slices.Concat(c.heard()...) }
 
 	refuses := newConsumer(t, func(_ int, w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
-	session := pair(fmt.Sprintf(`"webhook_url":%q`, refuses.at.URL+"/in"))
-	if got := b.status().Delivery; got != deliveryPush {
-		t.Errorf("a session that pushes says %s", got)
+	session := pair(fmt.Sprintf(`"limit":1,"webhook_url":%q`, refuses.at.URL+"/in"))
+	if got := b.status(); got.Delivery != deliveryPush || got.WebhookURL != refuses.at.URL+"/in" || got.Limit != 1 {
+		t.Errorf("a session that pushes says %+v", got)
 	}
 	b.deliver(session, messageBatch(beaChat, "owed"))
 	eventually(t, "the first address is posted the word", func() bool { return slices.Contains(told(refuses), "connected") })
@@ -464,13 +467,13 @@ func TestAPairingSaysWhereItsStreamIsPosted(t *testing.T) {
 	if after := len(refuses.seen()); after != before {
 		t.Errorf("the first address is posted still: %d and then %d", before, after)
 	}
-	if kept, err := b.store.Pushes(b.ctx); err != nil || kept[testKey.String()] != takes.at.URL+"/in" {
+	if kept, err := b.store.Pushes(b.ctx); err != nil || kept[testKey.String()] != postedTo(takes.at.URL+"/in") {
 		t.Errorf("kept for the next start: %v (%v)", kept, err)
 	}
 
 	session = pair(`"delivery":"pull"`)
-	if got := b.status().Delivery; got != deliveryPull {
-		t.Errorf("a session that pulls says %s", got)
+	if got := b.status(); got.Delivery != deliveryPull || got.WebhookURL != "" || got.Limit != 0 {
+		t.Errorf("a session that pulls says %+v", got)
 	}
 	if kept, err := b.store.Pushes(b.ctx); err != nil || len(kept) != 0 {
 		t.Errorf("posted still: %v (%v)", kept, err)
@@ -483,13 +486,91 @@ func TestAPairingSaysWhereItsStreamIsPosted(t *testing.T) {
 	}
 
 	imported := newConsumer(t, nil)
-	if code, body := b.importing(map[string]any{"delivery": "push", "webhook_url": imported.at.URL,
+	if code, body := b.importing(map[string]any{"delivery": "push", "webhook_url": imported.at.URL, "limit": 3,
 		"auth": map[string]any{"dc": 2, "auth_key": bytes.Repeat([]byte{7}, 256)}}); code != http.StatusCreated {
 		t.Fatalf("the import answered %d %s", code, body)
+	}
+	if got := b.status(); got.WebhookURL != imported.at.URL || got.Limit != 3 {
+		t.Errorf("an imported session says %+v", got)
 	}
 	b.owesNothing(session)
 	if !reflect.DeepEqual(told(imported), []string{"connected"}) {
 		t.Errorf("the import's address hears %v", told(imported))
+	}
+}
+
+// A session that is paired already is delivered another way when its consumer says so, with
+// nothing scanned: posted to another address, so many items a post, or pulled. What it owes
+// goes that way too, what the call leaves out stays, one that cannot be changes nothing, and
+// nothing is said in the stream. Catches items left to an address nobody is at any more, a
+// consumer told that its number was logged out, and a post too large for it.
+func TestASessionIsDeliveredAnotherWay(t *testing.T) {
+	b := newBridge(t)
+	session := b.pair(testOwner)
+	path := "/sessions/" + testKey.String()
+	says := func(body, want string) {
+		t.Helper()
+		resp, data := b.request("PATCH", path, body)
+		var status SessionStatus
+		if resp.StatusCode == http.StatusOK {
+			decode(t, data, &status)
+		}
+		if got := fmt.Sprintf("%d %s %s %d %d", resp.StatusCode, status.Delivery, status.WebhookURL, status.Limit, status.WindowHours); got != want {
+			t.Errorf("%s answers %q, not %q (%s)", body, got, want, data)
+		}
+	}
+	refuses := newConsumer(t, func(_ int, w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
+	takes := newConsumer(t, nil)
+	for _, id := range []string{"1", "2", "3"} {
+		b.deliver(session, messageBatch(beaChat, id))
+	}
+
+	says(`{"window_hours":72}`, "200 pull  0 72")
+	for _, body := range []string{`{"webhook_url":"https://consumer.example"}`, `{"limit":1}`, `{"delivery":"push"}`, `{"delivery":"push","webhook_url":"/in"}`} {
+		says(body, "400   0 0")
+	}
+	says(`{"delivery":"push","webhook_url":"`+refuses.at.URL+`","limit":1}`, "200 push "+refuses.at.URL+" 1 72")
+	eventually(t, "it is posted", func() bool { return len(refuses.seen()) > 0 })
+	if got := refuses.heard()[0]; !slices.Equal(got, []string{"1"}) {
+		t.Errorf("one item a post is %v", got)
+	}
+	says(`{"webhook_url":"`+takes.at.URL+`"}`, "200 push "+takes.at.URL+" 1 72")
+	b.owesNothing(session)
+	takes.hears([]string{"1"}, []string{"2"}, []string{"3"})
+	if resp, _ := b.request("POST", path+"/pull", `{"wait":0}`); resp.StatusCode != http.StatusConflict {
+		t.Errorf("a pull beside the posts answers %d", resp.StatusCode)
+	}
+
+	for body, want := range map[string]string{
+		`{"delivery":"pull","limit":3}`:                         "400   0 0",
+		`{"delivery":"pull","webhook_url":"https://c.example"}`: "400   0 0",
+		`{"delivery":"post"}`:                                   "400   0 0",
+		`{"webhook_url":"ftp://c.example","limit":3}`:           "400   0 0",
+		`{"limit":3,"window_hours":1000}`:                       "422   0 0",
+	} {
+		says(body, want)
+	}
+	says(`{}`, "200 push "+takes.at.URL+" 1 72")
+	says(`{"limit":500}`, "200 push "+takes.at.URL+" 100 72")
+	says(`{"limit":0}`, "200 push "+takes.at.URL+" 20 72")
+	says(`{"limit":2}`, "200 push "+takes.at.URL+" 2 72")
+	b.restart()
+	session = b.Get(testKey)
+	says(`{}`, "200 push "+takes.at.URL+" 2 72")
+	b.pushTo(testKey.String(), posting{}) // nothing is posted while the three land
+	for _, id := range []string{"4", "5", "6"} {
+		b.deliver(session, messageBatch(beaChat, id))
+	}
+	if err := b.startPushes(b.ctx); err != nil {
+		t.Fatal(err)
+	}
+	b.owesNothing(session)
+	takes.hears([]string{"1"}, []string{"2"}, []string{"3"}, []string{"4", "5"}, []string{"6"})
+
+	says(`{"delivery":"pull"}`, "200 pull  0 72")
+	b.deliver(session, messageBatch(beaChat, "7"))
+	if got := itemsSaid(t, b.items(session)); !slices.Equal(got, []string{"7"}) || len(takes.seen()) != 5 {
+		t.Errorf("pulled after its posts: %v, with %d posts", got, len(takes.seen()))
 	}
 }
 
@@ -498,6 +579,8 @@ func TestAPairingSaysWhereItsStreamIsPosted(t *testing.T) {
 func TestAPairingNamesItsConsumer(t *testing.T) {
 	b := newBridge(t)
 	for body, want := range map[string]int{
+		`{"owner":"a","delivery":"pull","limit":1}`:                                       400,
+		`{"owner":"a","phone_number":"x","webhook_url":"https://c.example","limit":1000}`: 200,
 		`{"owner":"a"}`:                                                             400,
 		`{"owner":"a","delivery":"push"}`:                                           400,
 		`{"owner":"a","webhook_url":"consumer/in"}`:                                 400,

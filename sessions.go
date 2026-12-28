@@ -34,11 +34,13 @@ type Session struct {
 	// It was imported and not started: nothing dials with its keys (moving.go).
 	stopped atomic.Bool
 
-	// Where the bridge posts its stream (push.go), "" for one its consumer pulls.
-	WebhookURL string
+	// When it was made here, by a pairing or an import; the zero time for one from before
+	// the bridge noted it.
+	pairedAt time.Time
 
-	// The session's delivery window in hours, 0 the bridge's. Its row keeps it
-	// too, which is what the stream reads.
+	// How its stream reaches its consumer (push.go), and its delivery window in hours, 0
+	// the bridge's. Its row keeps them too, and the stream reads the window there.
+	posted      atomic.Pointer[posting]
 	windowHours atomic.Int32
 
 	// The chats it has seen, admitted or refused (chats.go).
@@ -114,19 +116,6 @@ func parseSessionKey(raw string) (sessionKey, bool) {
 
 func (s *Session) key() sessionKey {
 	return sessionKey{owner: s.Owner, address: s.Address}
-}
-
-// How a session's stream reaches its consumer: posted by the bridge, or read.
-const (
-	deliveryPush = "push"
-	deliveryPull = "pull"
-)
-
-func (s *Session) delivery() string {
-	if s.WebhookURL == "" {
-		return deliveryPull
-	}
-	return deliveryPush
 }
 
 // word is a lifecycle word about the session.
@@ -347,7 +336,7 @@ func (m *Manager) newSession(row sessionRow) *Session {
 		AgentID: row.agentID,
 		Device:  row.device,
 
-		WebhookURL: row.webhookURL,
+		pairedAt: row.pairedAt,
 
 		owed:     make(chan struct{}, 1),
 		asked:    make(chan struct{}, 1),
@@ -356,6 +345,7 @@ func (m *Manager) newSession(row sessionRow) *Session {
 		largeFile: semaphore.NewWeighted(1),
 	}
 	session.stopped.Store(row.stopped)
+	session.posted.Store(&row.posted)
 	session.windowHours.Store(int32(row.windowHours))
 	session.link.changed = make(chan struct{}, 1)
 	session.people.own = make(chan struct{}, 1)
@@ -395,17 +385,20 @@ func (m *Manager) Sessions(owner string) []*Session {
 	return found
 }
 
-// SessionStatus is GET /sessions/{session}. WindowHours is the session's window,
-// the bridge's when it asked none; FilterRevision is null while no rule is
-// stored; Phone is the account's number, once Telegram has said it. Capabilities
-// hold only what differs for this session.
+// SessionStatus is GET /sessions/{session}. Phone is the account's number, once Telegram
+// has said it; WebhookURL and Limit are a posted session's alone; WindowHours is the
+// session's window, the bridge's when it asked none; FilterRevision is null while no rule
+// is stored. Capabilities hold only what differs for this session.
 type SessionStatus struct {
 	Session        string         `json:"session"`
 	Owner          string         `json:"owner"`
 	Address        string         `json:"address"`
 	Phone          string         `json:"phone,omitempty"`
 	AgentID        string         `json:"agent_id"`
+	PairedAt       *string        `json:"paired_at"`
 	Delivery       string         `json:"delivery"`
+	WebhookURL     string         `json:"webhook_url,omitempty"`
+	Limit          int            `json:"limit,omitempty"`
 	State          string         `json:"state"`
 	Connected      bool           `json:"connected"`
 	LoggedIn       bool           `json:"logged_in"`
@@ -427,13 +420,17 @@ const (
 func (m *Manager) statusOf(ctx context.Context, session *Session) (SessionStatus, error) {
 	state := session.state()
 	up := state == stateConnected || state == stateRestricted
+	posted := *session.posted.Load()
 	status := SessionStatus{
 		Session:      session.key().String(),
 		Owner:        session.Owner,
 		Address:      session.Address,
 		Phone:        session.phone(),
 		AgentID:      session.AgentID,
-		Delivery:     session.delivery(),
+		PairedAt:     pairedStamp(session.pairedAt),
+		Delivery:     posted.delivery(),
+		WebhookURL:   posted.url,
+		Limit:        posted.limit,
 		State:        state,
 		Connected:    up,
 		LoggedIn:     up,
@@ -448,13 +445,47 @@ func (m *Manager) statusOf(ctx context.Context, session *Session) (SessionStatus
 	return status, err
 }
 
-// SetWindow gives the session the window it asks from now on, hours 0 the
-// bridge's: its row first, which the stream reads, then the session.
-func (m *Manager) SetWindow(ctx context.Context, session *Session, hours int) error {
-	if err := m.store.SaveWindow(ctx, session.key(), hours); err != nil {
+// pairedStamp is when a session was made as its consumer is told, nil when nobody noted it.
+// It is there to be told before or after another time, and so is whole to the millisecond.
+func pairedStamp(at time.Time) *string {
+	if at.IsZero() {
+		return nil
+	}
+	said := at.UTC().Format("2006-01-02T15:04:05.000Z07:00")
+	return &said
+}
+
+// Update gives the session the window, 0 the bridge's and nil the one it has, and the
+// delivery it asks from now on, what it owes already included: its rows first, which the
+// stream and the next start read. A pairing of the account comes before or after, and one
+// that took the session's place is errSessionGone.
+func (m *Manager) Update(ctx context.Context, session *Session, window *int, ask deliveryAsk) error {
+	m.pairing.Lock()
+	defer m.pairing.Unlock()
+	if !m.holds(session) {
+		return errSessionGone
+	}
+	to, err := ask.over(*session.posted.Load()).posting()
+	if err != nil {
+		return err
+	}
+	hours := int(session.windowHours.Load())
+	if window != nil {
+		hours = *window
+	}
+	key := session.key().String()
+	if err := m.store.write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
+			update bridge_sessions set window_hours = $2 where session = $1`, key, hours); err != nil {
+			return err
+		}
+		return savePush(ctx, tx, key, to)
+	}); err != nil {
 		return err
 	}
 	session.windowHours.Store(int32(hours))
+	session.posted.Store(&to)
+	m.pushTo(key, to)
 	return nil
 }
 
@@ -482,25 +513,26 @@ type sessionRow struct {
 	device      string
 	windowHours int
 	stopped     bool
-	claimed     bool   // its address is its import's word, and not Telegram's yet
-	webhookURL  string // where its stream is posted, "" for one that is pulled
+	claimed     bool // its address is its import's word, and not Telegram's yet
+	posted      posting
+	pairedAt    time.Time
 	// What ended it, when Telegram did (endedBy); "" for a session the bridge holds.
 	ended string
 }
 
-// SaveSession keeps a session's row, and where its stream is posted from here on.
+// SaveSession keeps a session's row, and how its stream is delivered from here on.
 func (s *Store) SaveSession(ctx context.Context, db execer, row sessionRow) error {
 	_, err := db.ExecContext(ctx, `
-		insert into bridge_sessions (session, owner, address, agent_id, device, window_hours, stopped, claimed, ended)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		insert into bridge_sessions (session, owner, address, agent_id, device, window_hours, stopped, claimed, ended, paired_at)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		on conflict (session) do update set
 			agent_id = excluded.agent_id, device = excluded.device,
 			window_hours = excluded.window_hours, stopped = excluded.stopped, claimed = excluded.claimed,
-			ended = excluded.ended`,
+			ended = excluded.ended, paired_at = excluded.paired_at`,
 		row.key.String(), row.key.owner, row.key.address, row.agentID, row.device, row.windowHours, row.stopped, row.claimed,
-		row.ended)
+		row.ended, millis(row.pairedAt))
 	if err == nil {
-		err = savePush(ctx, db, row.key.String(), row.webhookURL)
+		err = savePush(ctx, db, row.key.String(), row.posted)
 	}
 	if err != nil {
 		return fmt.Errorf("keep session %s: %w", row.key, err)
@@ -533,7 +565,7 @@ func (s *Store) session(ctx context.Context, key sessionKey) (*sessionRow, error
 
 func (s *Store) sessionRows(ctx context.Context, which string, args ...any) ([]sessionRow, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		select owner, address, agent_id, device, window_hours, stopped, claimed, coalesce(url, ''), ended
+		select owner, address, agent_id, device, window_hours, stopped, claimed, coalesce(url, ''), coalesce(items, 0), ended, paired_at
 		from bridge_sessions left join bridge_pushes using (session) `+which, args...)
 	if err != nil {
 		return nil, err
@@ -541,21 +573,18 @@ func (s *Store) sessionRows(ctx context.Context, which string, args ...any) ([]s
 	defer rows.Close()
 	var found []sessionRow
 	for rows.Next() {
-		var row sessionRow
+		var (
+			row      sessionRow
+			pairedAt int64
+		)
 		if err := rows.Scan(&row.key.owner, &row.key.address, &row.agentID, &row.device, &row.windowHours, &row.stopped,
-			&row.claimed, &row.webhookURL, &row.ended); err != nil {
+			&row.claimed, &row.posted.url, &row.posted.limit, &row.ended, &pairedAt); err != nil {
 			return nil, err
 		}
+		row.pairedAt = fromMillis(pairedAt)
 		found = append(found, row)
 	}
 	return found, rows.Err()
-}
-
-// SaveWindow keeps the window a session asked for since its pairing.
-func (s *Store) SaveWindow(ctx context.Context, key sessionKey, hours int) error {
-	_, err := s.DB.ExecContext(ctx, `
-		update bridge_sessions set window_hours = $2 where session = $1`, key.String(), hours)
-	return err
 }
 
 // ForgetSession drops a session's row, its keys, and its rows in each table that

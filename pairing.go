@@ -76,8 +76,8 @@ type PairingAsk struct {
 	Phone       string
 	WindowHours int
 	Filter      *filterRule
-	// Where the session's stream is posted, "" for one its consumer pulls.
-	WebhookURL string
+	// How the session's stream is delivered.
+	Posted posting
 }
 
 // PairingCode is how a code was sent: what kind of message carries it, what kind a
@@ -814,7 +814,7 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 	ask := pending.asks()
 	row := sessionRow{
 		key: sessionKey{owner: ask.Owner, address: userAddress(self.ID)}, agentID: ask.AgentID,
-		device: hex.EncodeToString(homeKey(ctx, keys).id), windowHours: ask.WindowHours, webhookURL: ask.WebhookURL,
+		device: hex.EncodeToString(homeKey(ctx, keys).id), windowHours: ask.WindowHours, posted: ask.Posted,
 	}
 
 	kind, sealed, err := "", []byte(nil), error(nil)
@@ -860,6 +860,7 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 		}
 	}
 
+	row.pairedAt = m.now()
 	session := m.newSession(row)
 	session.learnSelf(self)
 	// The rule before the session: one held without the rule its consumer gave would let
@@ -894,7 +895,7 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 		return undo(err)
 	}
 
-	m.pushTo(row.key.String(), row.webhookURL) // what the old one left in the stream too
+	m.pushTo(row.key.String(), row.posted) // what the old one left in the stream too
 	m.mu.Lock()
 	m.sessions[row.key] = session
 	m.mu.Unlock()
@@ -932,9 +933,8 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		OrganizationID string `json:"organization_id"`
 		AgentID        string `json:"agent_id"`
 		PhoneNumber    string `json:"phone_number"`
-		Delivery       string `json:"delivery"`
-		WebhookURL     string `json:"webhook_url"`
 		WindowHours    int    `json:"window_hours"`
+		deliveryAsk
 		// history_since and no_history are for a platform whose history comes with the
 		// pairing: Telegram's is read on demand, and they are ignored.
 		Filter *filterRule `json:"filter"`
@@ -943,8 +943,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		badBody(w, err, nil)
 		return
 	}
-	ask := PairingAsk{Owner: req.Owner, AgentID: req.AgentID, Phone: digits(req.PhoneNumber), WindowHours: req.WindowHours, Filter: req.Filter,
-		WebhookURL: req.WebhookURL}
+	ask := PairingAsk{Owner: req.Owner, AgentID: req.AgentID, Phone: digits(req.PhoneNumber), WindowHours: req.WindowHours, Filter: req.Filter}
 	if ask.Owner == "" {
 		ask.Owner = req.OrganizationID
 	}
@@ -952,7 +951,8 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "", "owner is required", nil)
 		return
 	}
-	if !s.takesSession(w, req.WindowHours, req.Filter, req.Delivery, req.WebhookURL) {
+	var ok bool
+	if ask.Posted, ok = s.takesSession(w, req.WindowHours, req.Filter, req.deliveryAsk); !ok {
 		return
 	}
 	if ask.Phone == "" && req.PhoneNumber != "" {
@@ -964,36 +964,23 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 }
 
 // takesSession answers whether a session may be made as it is asked, by a pairing or an
-// import: its window, its rule, and its consumer, which is posted to unless it asks to
-// read. Refused, it writes why.
-func (s *Server) takesSession(w http.ResponseWriter, window int, filter *filterRule, delivery, webhookURL string) bool {
+// import: its window, its rule, and its delivery, which it answers. Refused, it writes why.
+func (s *Server) takesSession(w http.ResponseWriter, window int, filter *filterRule, ask deliveryAsk) (posting, bool) {
 	if err := s.checkWindow(window); err != nil {
 		apiError(w, http.StatusUnprocessableEntity, "invalid", err.Error(), nil)
-		return false
+		return posting{}, false
 	}
 	if filter != nil {
 		if err := filter.compile(); err != nil {
 			apiError(w, http.StatusUnprocessableEntity, "invalid", "filter: "+err.Error(), nil)
-			return false
+			return posting{}, false
 		}
 	}
-	why := ""
-	switch delivery {
-	case "", deliveryPush:
-		if !isHTTP(webhookURL) {
-			why = "webhook_url is required: the http or https address the session's stream is posted to"
-		}
-	case deliveryPull:
-		if webhookURL != "" {
-			why = "a session that pulls names no webhook_url: nobody is posted to"
-		}
-	default:
-		why = `delivery must be "push" or "pull"`
+	to, err := ask.posting()
+	if err != nil {
+		apiError(w, http.StatusBadRequest, "", err.Error(), nil)
 	}
-	if why != "" {
-		apiError(w, http.StatusBadRequest, "", why, nil)
-	}
-	return why == ""
+	return to, err == nil
 }
 
 // handlePendingState answers where a pairing stands.

@@ -33,11 +33,10 @@ var errStopped = fmt.Errorf("%w: it was imported, and POST /sessions/{session}/s
 
 // importRequest is POST /sessions/import.
 type importRequest struct {
-	Owner       string         `json:"owner"`
-	Address     string         `json:"address"`
-	AgentID     string         `json:"agent_id"`
-	Delivery    string         `json:"delivery"`
-	WebhookURL  string         `json:"webhook_url"`
+	Owner   string `json:"owner"`
+	Address string `json:"address"`
+	AgentID string `json:"agent_id"`
+	deliveryAsk
 	WindowHours int            `json:"window_hours"`
 	Filter      *filterRule    `json:"filter"`
 	Auth        importedAuth   `json:"auth"`
@@ -160,8 +159,9 @@ var (
 )
 
 // Import keeps a session another holder ran, stopped: its keys, its rule, and where
-// it was, at once, so that a bridge that stops here has all of it or none.
-func (m *Manager) Import(ctx context.Context, ask importRequest) (*Session, error) {
+// it was, at once, so that a bridge that stops here has all of it or none. Its stream is
+// delivered as to says.
+func (m *Manager) Import(ctx context.Context, ask importRequest, to posting) (*Session, error) {
 	key := sessionKey{owner: ask.Owner, address: ask.Address}
 	keys, data, err := ask.Auth.opened(ctx, m.store, key)
 	if err != nil {
@@ -178,7 +178,7 @@ func (m *Manager) Import(ctx context.Context, ask importRequest) (*Session, erro
 	}
 	row := sessionRow{
 		key: key, agentID: ask.AgentID, device: hex.EncodeToString(data.AuthKeyID), windowHours: ask.WindowHours,
-		stopped: true, claimed: true, webhookURL: ask.WebhookURL,
+		stopped: true, claimed: true, posted: to, pairedAt: m.now(),
 	}
 
 	m.pairing.Lock() // a pairing of the account, or another import of it, comes before or after
@@ -217,7 +217,7 @@ func (m *Manager) Import(ctx context.Context, ask importRequest) (*Session, erro
 	}); err != nil {
 		return nil, err
 	}
-	m.pushTo(key.String(), row.webhookURL) // what an earlier session of the account left in the stream
+	m.pushTo(key.String(), row.posted) // what an earlier session of the account left in the stream
 	m.log.Info("a session is imported, and waits to be started", "session", key)
 	return m.register(row), nil
 }
@@ -328,14 +328,15 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "", "owner is required, and address, the account's user id", nil)
 		return
 	}
-	if !s.takesSession(w, ask.WindowHours, ask.Filter, ask.Delivery, ask.WebhookURL) {
+	to, ok := s.takesSession(w, ask.WindowHours, ask.Filter, ask.deliveryAsk)
+	if !ok {
 		return
 	}
 	if err := ask.State.check(); err != nil {
 		apiError(w, http.StatusUnprocessableEntity, "invalid", err.Error(), nil)
 		return
 	}
-	session, err := s.manager().Import(r.Context(), ask)
+	session, err := s.manager().Import(r.Context(), ask, to)
 	var bad *badImport
 	switch {
 	case errors.As(err, &bad):

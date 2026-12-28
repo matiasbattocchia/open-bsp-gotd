@@ -929,9 +929,7 @@ func TestPairingAgainGoesOnWhereTheSessionWas(t *testing.T) {
 	})
 	first, other := b.signIn(f, "acme"), b.signIn(f, "other")
 	b.rule(first, `{"revision":"r1","mode":"none"}`)
-	if err := b.SetWindow(b.ctx, first, 48); err != nil {
-		t.Fatal(err)
-	}
+	b.window(first, 48)
 	f.push(first.Device, &tg.UpdateDeleteMessages{Messages: []int{1}, Pts: 11, PtsCount: 1})
 	eventually(t, "the place moves", func() bool {
 		state, _, _ := first.sync.GetState(b.ctx, 0)

@@ -625,5 +625,17 @@ func (s *Store) createTables(ctx context.Context) error {
 			return fmt.Errorf("create the tables: %w: %s", err, statement)
 		}
 	}
+	// What the tables have had since the first release, whose stores have them without it.
+	for _, column := range []struct{ table, name, is string }{
+		{"bridge_sessions", "paired_at", "bigint not null default 0"}, // when the session was made, 0 when nobody noted it
+		{"bridge_pushes", "items", fmt.Sprintf("integer not null default %d", STREAM_LIMIT)},
+	} {
+		if _, err := s.DB.ExecContext(ctx, `select `+column.name+` from `+column.table+` where 1 = 0`); err == nil {
+			continue
+		}
+		if _, err := s.DB.ExecContext(ctx, `alter table `+column.table+` add column `+column.name+` `+column.is); err != nil {
+			return fmt.Errorf("add %s to %s: %w", column.name, column.table, err)
+		}
+	}
 	return nil
 }

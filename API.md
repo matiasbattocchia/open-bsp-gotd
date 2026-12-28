@@ -259,6 +259,7 @@ one owner holds the account, and answer `409 ambiguous_session` once two do.
 | `phone_number` | Pair by phone. Absent: pair by QR. |
 | `delivery` | `push` (default where the bridge has it) or `pull`: who starts the conversation ([Delivery](#delivery)). |
 | `webhook_url` | Required with `push`: the `http` or `https` address the session's stream is posted to, exactly as written. Absent with `push`, or present with `pull`: `400`. |
+| `limit` | With `push`, the most items in one post, as a pull's `limit` is in one answer: 20 when absent or `0`, and never more than 100, whatever is asked. With `pull`: `400`, since each pull names its own. |
 | `history_since`, `no_history` | What history the pairing asks for, where `history.at_pairing`: from a time (RFC 3339), or none. Neither: the bridge's default. Telegram ignores both; history there is read on demand. |
 | `window_hours` | The session's delivery window ([below](#the-delivery-window)). |
 | `filter` | The first rule ([The filter](#the-filter)). It applies from the pairing's first event, its history included. Absent: everything passes, but the channels `filter.followed_channels` speaks of. |
@@ -341,7 +342,8 @@ the new pairing completes:
   History the old pairing took in and had yet to post is posted by the new one;
   messages it failed to write, which never come back, are an `intake` gap.
 - The new pairing says how the stream is delivered from there on, what the old
-  one left in it included: pulled, or posted to the new `webhook_url`.
+  one left in it included: pulled, or posted to the new `webhook_url`, by the new
+  `limit`.
 - The consumer hears `connected` with the new device, in the same stream.
 
 A pairing by another owner never touches the first owner's session.
@@ -357,7 +359,10 @@ A pairing by another owner never touches the first owner's session.
   "address": "5491100000100",
   "phone": "5491100000100",
   "agent_id": "",
-  "delivery": "pull",
+  "paired_at": "2026-12-14T10:40:31.482Z",
+  "delivery": "push",
+  "webhook_url": "https://consumer.example/in",
+  "limit": 20,
   "state": "connected",
   "connected": true,
   "logged_in": true,
@@ -372,18 +377,46 @@ open), `stopped` (imported, not started) or `restricted`. `address` is the accou
 own chat too, as items address it. `phone` is the account's phone number, digits
 without the `+`, on both platforms: a consumer reads the number there, and not in
 `address` or in the session's name. `connected` and `logged_in` are contract 1's
-fields.
+fields. `webhook_url` and `limit`, the one in force, are there when `delivery` is `push`.
+
+`paired_at` is when the session was made on this bridge, by a pairing or by an import
+(RFC 3339, to the millisecond). Pairing the account again moves it, and nothing else does:
+not a restart, a `start` or a `PATCH`. The new session has the old one's name, so this is
+what tells a session its consumer left behind from one the phone has just paired. `null`
+means one thing: the session is from before the bridge noted it.
 
 - `GET /sessions?owner=acme`: `{sessions: [...]}`, every session of the owner;
   without `owner`, every session. `ended`, beside them, lists those the platform
   ended whose keys the bridge keeps ([below](#a-session-that-ended)).
-- `PATCH /sessions/{session}` with `{"window_hours": 72}`: answers the session.
+- `PATCH /sessions/{session}`: changes what the session asks of the bridge, and answers
+  the session ([below](#changing-a-session)).
 - `DELETE /sessions/{session}`: logs the account out and forgets the session.
   What the bridge keeps for the account goes; what it owes the consumer stays, and
   is pulled or posted until nothing is owed. Then the session is `404`. Media stay
   with their items; where `media.fetch` is `lazy` they end with the session, nobody
   being left to fetch them, and answer `404 gone`. With `?logout=false` the
   session is released instead ([below](#moving-a-session-import-start-release)).
+
+### Changing a session
+
+`PATCH /sessions/{session}`
+
+```json
+{"window_hours": 168, "delivery": "push", "webhook_url": "https://consumer.example/in", "limit": 1}
+```
+
+→ `200`, the session. Each of the four means what it means in a [pairing](#pairing), from
+here on and for what the stream owes already. The account is not paired again, so the
+stream says nothing of it: its consumer hears no `logged_out` and no `connected`.
+
+- What the body leaves out stays as it is, so `{"webhook_url": "…"}` is enough for a
+  consumer that moved, and `{"limit": 1}` for one that can take less at a time.
+- With `"delivery": "pull"` the session has no `webhook_url` and no `limit` any more. One
+  that pulls is posted to by naming `"delivery": "push"` and its `webhook_url`.
+- A body refused in any part changes nothing.
+- A post under way as before is given up, and its items are owed the new way: the old
+  address may have taken them already.
+- The same body again changes nothing, and the answer says what is in force.
 
 ### A session that ended
 
@@ -397,7 +430,7 @@ where it was, dialling with neither: nothing the platform says deletes them. A
 ```json
 {"sessions": [], "ended": [
   {"session": "777000111@acme", "owner": "acme", "address": "777000111", "agent_id": "",
-   "event": "logged_out", "cause": "revoked", "reason": "AUTH_KEY_UNREGISTERED", "at": "2026-12-14T10:40:31Z"}]}
+   "paired_at": "2026-12-01T09:12:07.120Z", "event": "logged_out", "cause": "revoked", "reason": "AUTH_KEY_UNREGISTERED", "at": "2026-12-14T10:40:31Z"}]}
 ```
 
 Its owner settles it:
@@ -498,7 +531,7 @@ own store.
 
 ### Push
 
-The bridge posts to the session's `webhook_url` what a pull that names no `limit`
+The bridge posts to the session's `webhook_url` what a pull with the session's `limit`
 would answer, as soon as something is owed:
 
 ```http
@@ -538,7 +571,8 @@ Content-Type: application/json
 - **A post can be large.** A batch of history holds up to 200 messages, and what
   WhatsApp kept over an outage comes in batches of up to 500 lines, so a consumer, and
   any proxy before it, takes bodies of 16 MB. A post is larger only when one item is,
-  by itself.
+  by itself. A consumer that takes less at a time asks for fewer items a post
+  (`limit`), down to one.
 
 ### Items
 
@@ -1495,13 +1529,14 @@ moves between holders without pairing again.
 - `state` is where the last holder was in the platform's updates. Without it the
   session starts from the moment it is started, and what was said between the two
   is not delivered.
-- `address` is the account's, as its pairing would answer it; `window_hours`,
-  `filter` and `agent_id` are a pairing's. Whose the keys are, the platform says
-  when the session first connects, since its last holder may be on them until then.
-  Another account's end the session there, with nothing of that account read:
-  `logged_out`, `cause: "unlinked"`. Delete it and import it under its own address.
-  Until the platform has said that the keys are the account's, the bridge logs nothing
-  out with them, whether the session is deleted or the account is paired over it.
+- `address` is the account's, as its pairing would answer it; `delivery`,
+  `webhook_url`, `limit`, `window_hours`, `filter` and `agent_id` are a pairing's.
+  Whose the keys are, the platform says when the session first connects, since its last
+  holder may be on them until then. Another account's end the session there, with
+  nothing of that account read: `logged_out`, `cause: "unlinked"`. Delete it and import
+  it under its own address. Until the platform has said that the keys are the account's,
+  the bridge logs nothing out with them, whether the session is deleted or the account
+  is paired over it.
 - An imported session starts `stopped`, and stays so across the bridge's own
   restarts. The consumer stops its own copy first, then calls `POST
   /sessions/{session}/start`, which answers the session; `connected` follows, and
@@ -1561,7 +1596,9 @@ contract 2 when it chooses:
   batch is posted to `/whatsapp-web-webhook` under it, a medium before its batch to
   `/whatsapp-web-webhook/media`, and a word to
   `/whatsapp-web-management/sessions/events`. Pairing the number again with
-  `Bridge-Contract: 2` moves it to the stream.
+  `Bridge-Contract: 2` moves it to the stream, and so does a
+  [`PATCH`](#changing-a-session) that names its `webhook_url`, with nothing scanned.
+  Either way, what it was still owed as before goes to the address it had.
 - **Its fields stay:** `organization_id` beside `owner`, `session_id` beside
   `pairing`, `device_jid` on `connected`, `connected` and `logged_in` on a
   session.
@@ -1583,6 +1620,9 @@ What contract 2.2 adds to 2.1, which open-bsp-whatsmeow v0.5.0 serves. A consume
 | `bot` on a member ([Members](#members)) | `true` on its own assistant, else absent | on everybody Telegram names |
 | `saved` on a contacts line ([People](#people)) | never: the name is always the person's own | when the name is the account's for them. At 2.1 the line does not say which of the two it is |
 | `kind` where a chat is made, and the key `chats.create` ([Making a channel](#making-a-channel)) | yes | yes |
+| `limit` of a session that is posted to ([Pairing](#pairing)), and `webhook_url` and `limit` in its answer ([A session](#a-session)) | yes | yes. At 2.1 a pairing's `limit` is ignored, and a post has 20 items at most |
+| `delivery`, `webhook_url` and `limit` in a `PATCH` ([Changing a session](#changing-a-session)) | yes | yes. At 2.1 they are ignored: it answers `200`, and the answer has no `limit` |
+| `paired_at` on a session ([A session](#a-session)) | yes | yes |
 
 ## Since 2.0
 

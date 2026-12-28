@@ -116,6 +116,14 @@ func (b *bridge) open() {
 	}
 }
 
+// window gives a session another delivery window.
+func (b *bridge) window(session *Session, hours int) {
+	b.t.Helper()
+	if err := b.Update(b.ctx, session, &hours, deliveryAsk{}); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
 // offClock is a machine's clock that is not on time.
 type offClock struct {
 	clock.Clock

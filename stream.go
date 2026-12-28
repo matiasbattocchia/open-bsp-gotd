@@ -70,6 +70,14 @@ const (
 	STREAM_LIMIT_MAX = 100
 )
 
+// streamLimit is the most items an answer carries for the limit asked, 0 for none.
+func streamLimit(asked int) int {
+	if asked <= 0 {
+		return STREAM_LIMIT
+	}
+	return min(asked, STREAM_LIMIT_MAX)
+}
+
 // STREAM_BYTES is what an answer's items add up to at most, which with what goes
 // around them is under the 16 MB a consumer takes: one that refused a post for its size
 // would be posted the same again until the window ends. An item larger than that by
