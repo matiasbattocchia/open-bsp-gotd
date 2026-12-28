@@ -531,6 +531,7 @@ func TestTheNextStartEndsTheLoginsNobodyHolds(t *testing.T) {
 	eventually(t, "and at the next start", func() bool { return f.count("auth.logOut") > asked+1 })
 	refused.Store(false)
 	b.restart()
+	eventually(t, "it is logged out once Telegram takes it", func() bool { return len(out) > 0 })
 	if key := <-out; key != first.Device {
 		t.Errorf("logged out %s, not %s", key, first.Device)
 	}
@@ -582,6 +583,7 @@ func TestAStopClosesItsSessionsWhileALogoutWaits(t *testing.T) {
 		return &tg.AuthLoggedOut{}, nil
 	})
 	b.restart()
+	eventually(t, "the next start logs it out", func() bool { return len(out) > 0 })
 	if key := <-out; key != first.Device {
 		t.Errorf("the next start logs out %s, not %s", key, first.Device)
 	}

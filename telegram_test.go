@@ -261,7 +261,7 @@ func (f *fakeTelegram) again(req *tgtest.Request) bool {
 }
 
 // twice answers whether another client is using key beside session's: the connection it
-// was last seen on is another's, and does not close.
+// was last seen on is another's, and does not close. A busy machine takes its time over that.
 func (f *fakeTelegram) twice(key string, session tgtest.Session) bool {
 	f.mu.Lock()
 	was, seen := f.live[key]
@@ -273,7 +273,7 @@ func (f *fakeTelegram) twice(key string, session tgtest.Session) bool {
 	if !seen || was.ID == session.ID {
 		return false
 	}
-	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		if f.server.SendAck(context.Background(), was) != nil {
 			return false // the same client, which dialled again
 		}

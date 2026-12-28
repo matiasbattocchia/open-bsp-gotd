@@ -275,10 +275,10 @@ one owner holds the account, and answer `409 ambiguous_session` once two do.
 | `paired` | `address`, `phone`, `session`, `replaced` (true when it replaced the owner's earlier session) | Pull, or wait for the first post |
 | `error` | `reason`, `error` (text) | Start again |
 
-`GET /sessions/pending/{pairing}` answers the current state. A pairing shows its code, or
-asks for one, for 10 minutes, and what came by then has about a minute more to finish:
-one that has not is `error`, `reason: "timeout"`. `paired` and `error` are final: a code
-scanned in time counts, and one scanned after an `error` leaves no device on the account.
+`GET /sessions/pending/{pairing}` answers the current state. A pairing that has
+not finished in 10 minutes, and on Telegram about a minute more, is `error`,
+`reason: "timeout"`. `paired` and `error` are final: a code scanned in time counts, and
+one scanned after an `error` leaves no device on the account.
 
 Where the platform sends a code (`pairing.steps` has `code`), a number has one pairing
 open at a time, since a number that is sent many codes is soon sent none. A `POST
