@@ -99,14 +99,14 @@ The two declarations, open-bsp-whatsmeow's:
 
 ```json
 {
-  "contract": "2.1",
+  "contract": "2.2",
   "platform": "whatsapp",
-  "bridge": "open-bsp-whatsmeow/0.5.0",
+  "bridge": "open-bsp-whatsmeow/0.6.0",
   "delivery": ["push", "pull"],
   "pairing": {"methods": ["qr", "phone"], "steps": []},
   "window": {"default_hours": 12, "max_hours": 168},
   "filter": {"watch_only": ["broadcast", "min_members"]},
-  "chats": {"list": "seen", "join": []},
+  "chats": {"list": "seen", "join": [], "create": ["group", "channel"], "picture": true},
   "history": {"at_pairing": true, "read": null, "request": "before_message"},
   "members": {"roles": ["creator", "admin", "member"], "joined_at": false, "invited_by": false, "paged": false},
   "people": {"kinds": ["phone", "lid"], "about": true, "picture_visibility": false},
