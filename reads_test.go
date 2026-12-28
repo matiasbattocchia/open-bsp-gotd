@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/gotd/td/bin"
+	"github.com/gotd/td/proto"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 )
@@ -529,6 +530,112 @@ func TestAChatIsMadeOrJoined(t *testing.T) {
 		if code, answer := b.writes("POST", "/chats/join", body); !strings.HasPrefix(fmt.Sprint(code, " ", answer), want) {
 			t.Errorf("%s answered %d %s", body, code, answer)
 		}
+	}
+}
+
+// A channel is made with nobody in it, its creator the account, and is a chat like any from
+// there: that it was made reaches the stream, and so does what the account says in it, from
+// here or from its phone, under a rule that takes no channel it only follows. Catches one
+// made and never heard of again, and people asked into it and silently left out.
+func TestAChannelIsMade(t *testing.T) {
+	b, f := newWiredBridge(t)
+	session := b.signIn(f, "acme")
+	b.rule(session, `{"revision":"r1","mode":"all"}`)
+	offers := &tg.Channel{ID: 8100, AccessHash: 81, Title: "Offers", Creator: true, Broadcast: true, Photo: &tg.ChatPhotoEmpty{}, Date: b.date()}
+	const chat = "-1000000008100"
+	in := &tg.PeerChannel{ChannelID: offers.ID}
+	post := func(id int, words string) *tg.Updates {
+		msg := &tg.Message{ID: id, Out: true, Post: true, PeerID: in, Date: b.date(), Message: words}
+		return &tg.Updates{Updates: []tg.UpdateClass{&tg.UpdateNewChannelMessage{Message: msg, Pts: id + 1, PtsCount: 1}},
+			Chats: []tg.ChatClass{offers}, Date: b.date()}
+	}
+	when(f, func(*tg.ChannelsCreateChannelRequest) (bin.Encoder, error) {
+		return &tg.Updates{Updates: []tg.UpdateClass{
+			&tg.UpdateChannel{ChannelID: offers.ID},
+			&tg.UpdateReadChannelInbox{ChannelID: offers.ID, MaxID: 1, Pts: 1},
+			&tg.UpdateNewChannelMessage{Pts: 2, PtsCount: 1, Message: &tg.MessageService{
+				ID: 1, Out: true, Post: true, PeerID: in, Date: b.date(), Action: &tg.MessageActionChannelCreate{Title: "Offers"},
+			}},
+		}, Chats: []tg.ChatClass{offers}, Date: b.date()}, nil
+	})
+	if code, body := b.writes("POST", "/chats", `{"kind":"channel","name":" Offers "}`); code != 200 ||
+		body != `{"address":"`+chat+`","kind":"channel","name":"Offers","admin":true,"broadcast":true,"picture_id":"","not_added":[]}` {
+		t.Fatalf("a channel made is %d %s", code, body)
+	}
+	if req := last[*tg.ChannelsCreateChannelRequest](f); !req.Broadcast || req.Megagroup || req.Title != "Offers" {
+		t.Errorf("asked for %+v", req)
+	}
+	made := func() (created int) {
+		for _, batch := range b.batches(session) {
+			for _, line := range batch.Rooms {
+				if line.Address == chat && line.Created && line.Name == "Offers" {
+					created++
+				}
+			}
+		}
+		return created
+	}
+	eventually(t, "that it was made is on the stream", func() bool { return made() > 0 })
+
+	when(f, func(req *tg.MessagesSendMessageRequest) (bin.Encoder, error) { return post(2, req.Message), nil })
+	if sent := b.dispatch(session, "", saying(chat, text("from here"))); sent.code != 200 || sent.ID != external(chat, 2) {
+		t.Errorf("a post is answered %d %s", sent.code, sent.raw)
+	}
+	f.mu.Lock()
+	line := f.live[session.Device]
+	f.mu.Unlock()
+	if err := f.server.Send(b.ctx, line, proto.MessageFromServer, post(3, "from the phone")); err != nil {
+		t.Fatal(err)
+	}
+	var said []string
+	eventually(t, "what is said in it is on the stream", func() bool {
+		said = nil
+		for _, batch := range b.batches(session) {
+			for _, line := range batch.Messages {
+				said = append(said, line.ConversationAddress+" "+line.Content.Text)
+			}
+		}
+		return len(said) >= 2
+	})
+	if want := []string{chat + " from here", chat + " from the phone"}; !slices.Equal(said, want) || made() != 1 {
+		t.Errorf("the stream says %q, and %d times that it was made", said, made())
+	}
+
+	before := f.count("channels.createChannel")
+	for _, body := range []string{`{"kind":"channel","name":"Offers","members":["5001"]}`, `{"kind":"channel"}`, `{"kind":"forum","name":"Offers"}`} {
+		if code, answer := b.writes("POST", "/chats", body); code != 422 || !strings.Contains(answer, `"invalid"`) {
+			t.Errorf("%s answered %d %s", body, code, answer)
+		}
+	}
+	if n := f.count("channels.createChannel") + f.count("messages.createChat"); n != before {
+		t.Errorf("%d chats are made of what is refused", n-before)
+	}
+}
+
+// A chat made or joined is followed from what the answer tells of it, and from where it
+// stands when that is nothing. Catches the line that says it was made, lost whenever the
+// bridge asks where the chat stands before it has heard the answer out.
+func TestAChatIsFollowedFromWhatTheAnswerTells(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	when(f, func(*tg.ChannelsGetFullChannelRequest) (bin.Encoder, error) {
+		return &tg.MessagesChatFull{FullChat: &tg.ChannelFull{ID: news.ID, ChatPhoto: &tg.PhotoEmpty{}, Pts: 2}}, nil
+	})
+	follows := func(updates ...tg.UpdateClass) (pts int) {
+		b.followNow(b.ctx, session, &tg.Updates{Updates: updates}, news)
+		pts, _, err := session.sync.GetChannelPts(b.ctx, 0, news.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pts
+	}
+	made := &tg.UpdateNewChannelMessage{Message: b.wrote(1, &tg.PeerChannel{ChannelID: news.ID}, 0, "x"), Pts: 2, PtsCount: 1}
+	if pts := follows(made); pts != 0 {
+		t.Errorf("it is followed from %d, past what the answer tells", pts)
+	}
+	if pts := follows(&tg.UpdateChannel{ChannelID: news.ID}); pts != 2 {
+		t.Errorf("it is followed from %d, not from where it stands", pts)
 	}
 }
 

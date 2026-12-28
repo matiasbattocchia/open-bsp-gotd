@@ -337,7 +337,7 @@ history carries no marks: they are today's, and not of when it was said.
 
 | Item | Bridge |
 |---|---|
-| `contacts`: a person's name and `@handle`, from the people an update carries, on first meeting in a process and when Telegram says they changed (`updateUserName`) | sends `{address, extra: {name, username}}` |
+| `contacts`: a person's name and `@handle`, from the people an update carries, on first meeting in a process and when Telegram says they changed (`updateUserName`) | sends `{address, extra: {name, username, saved}}`. Whoever the account saved is named as it saved them, `saved: true`, and `updateUserName`, which says what they call themselves, moves their handle alone |
 | `contacts`: a person's profile, `extra.profile` (`about`, `picture_id`, `picture`, `visibility`, `read_at`), read the first time the account meets them in an admitted chat (`users.getFullUser`), again when an update carries a new photo id for them, and whenever `GET /people` asks | sends, the picture's small size through `media/` |
 | `typing` (`updateUserTyping`, `updateChatUserTyping`, `updateChannelUserTyping`) | sends: `composing` while typing or choosing; `media: "audio"` while recording a voice note; `paused` on `sendMessageCancelAction`. Other actions (playing a game, watching an emoji) drop: no content |
 | `chat_seen`: a refused chat, from the update's own chat (kind, title, `participants_count`, the message's date); never a read (API.md, Seen chats) | sends, under a rule; with none, a channel the account only follows, as on its first post: a rule could watch it, and nothing else would tell of it. WhatsApp's bridge is silent of those, which nothing can watch there |
@@ -589,7 +589,7 @@ a cell says what is Telegram's own.
 | `window` | 12 hours by default, 168 at most | the operator's `WINDOW_HOURS`, `WINDOW_MAX_HOURS` |
 | `filter.watch_only` | `broadcast`, `min_members` | a channel is known by its flag; a group's size rides its update |
 | `filter.followed_channels` | `watched` | [Channels the account follows](#channels-the-account-follows) |
-| `chats` | list `all`; join by `link`, `handle`; `picture` | Telegram keeps every chat on its servers, and names its picture whenever it names the chat |
+| `chats` | list `all`; join by `link`, `handle`; create a `group` (`messages.createChat`) or a `channel` (`channels.createChannel`, a broadcast one); `picture` | Telegram keeps every chat on its servers, and names its picture whenever it names the chat |
 | `history` | `read: page`, `request: since`; none at pairing | Telegram serves history at any time |
 | `members` | roles `creator`, `admin`, `member`; `joined_at`, `invited_by`; paged | Telegram says when and by whom a member joined |
 | `people` | kinds `id`, `username`, `phone`; `about`; `picture_visibility` | Telegram flags a picture as the account's own, or as one shown to contacts |

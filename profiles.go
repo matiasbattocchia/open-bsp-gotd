@@ -49,6 +49,7 @@ type ProfileData struct {
 // metPerson is what the process last heard of somebody.
 type metPerson struct {
 	name, username, photo string
+	saved                 bool // the name is the account's own for them
 }
 
 // profileQueue is a session's people: those met in this process, and those whose
@@ -146,7 +147,7 @@ func (r *run) meets(ctx context.Context, sender, chat string, message int) error
 		return err
 	}
 	before, met := r.here(who)
-	now := metPerson{name: known.name, username: known.username, photo: before.photo}
+	now := metPerson{name: known.name, username: known.username, photo: before.photo, saved: known.saved}
 	photo, seen := photoOf(user)
 	if seen {
 		now.photo = photo
@@ -157,8 +158,8 @@ func (r *run) meets(ctx context.Context, sender, chat string, message int) error
 	if ok, err := r.m.admitsPerson(ctx, r.session, who, true); err != nil || !ok {
 		return err
 	}
-	if (now.name != before.name || now.username != before.username) && (now.name != "" || now.username != "") {
-		r.contact(personLine(who, now.name, now.username))
+	if (now.name != before.name || now.username != before.username || now.saved != before.saved) && (now.name != "" || now.username != "") {
+		r.contact(personLine(who, now))
 	}
 	due := false
 	if !met {
@@ -194,8 +195,12 @@ func (r *run) meet(who string, person metPerson) {
 	r.met[who] = person
 }
 
-func personLine(address, name, username string) WebhookContact {
-	return WebhookContact{Address: address, Extra: map[string]any{"name": name, "username": username}}
+func personLine(address string, person metPerson) WebhookContact {
+	line := WebhookContact{Address: address, Extra: map[string]any{"name": person.name, "username": person.username}}
+	if person.saved {
+		line.Extra["saved"] = true
+	}
+	return line
 }
 
 // admitsPerson judges a person's line on the contacts feed, a name or a profile.
@@ -220,7 +225,8 @@ func (m *Manager) admitsPerson(ctx context.Context, session *Session, address st
 	return read, err
 }
 
-// renamed is Telegram saying somebody goes by another name or @handle.
+// renamed is Telegram saying somebody goes by another name or @handle. The name is their
+// own word: whoever the account saved keeps the name it gave them.
 func (r *run) renamed(ctx context.Context, update *tg.UpdateUserName) error {
 	who := userAddress(update.UserID)
 	if who == r.session.Address {
@@ -231,7 +237,9 @@ func (r *run) renamed(ctx context.Context, update *tg.UpdateUserName) error {
 	if err != nil || !found {
 		return err
 	}
-	known.name = personName(&tg.User{FirstName: update.FirstName, LastName: update.LastName})
+	if !known.saved {
+		known.name = personName(&tg.User{FirstName: update.FirstName, LastName: update.LastName})
+	}
 	known.username = handleOf("", update.Usernames)
 	if err := r.session.peers.put(ctx, who, known); err != nil {
 		return err
@@ -239,11 +247,12 @@ func (r *run) renamed(ctx context.Context, update *tg.UpdateUserName) error {
 	if ok, err := r.m.admitsPerson(ctx, r.session, who, false); err != nil || !ok {
 		return err
 	}
-	if before, met := r.here(who); met {
-		before.name, before.username = known.name, known.username
-		r.meet(who, before)
+	now, met := r.here(who)
+	now.name, now.username, now.saved = known.name, known.username, known.saved
+	if met {
+		r.meet(who, now)
 	}
-	r.contact(personLine(who, known.name, known.username))
+	r.contact(personLine(who, now))
 	return nil
 }
 

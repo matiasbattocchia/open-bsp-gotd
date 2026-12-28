@@ -238,7 +238,8 @@ type WebhookStatus struct {
 }
 
 // WebhookContact is a person's line on the contacts feed: their name and
-// @handle, or their profile.
+// @handle, `saved` beside them when the name is the account's own for the person, as
+// SenderSaved says on a message; or their profile.
 type WebhookContact struct {
 	Address string         `json:"address"`
 	Extra   map[string]any `json:"extra,omitempty"`

@@ -271,6 +271,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 // roomRequest is the body of a write: the fields each takes, the rest ignored.
 type roomRequest struct {
+	Kind    string   `json:"kind"`
 	Name    string   `json:"name"`
 	Members []string `json:"members"`
 	Link    string   `json:"link"`
@@ -443,10 +444,9 @@ func answerChat(chat string, class tg.ChatClass) chatAnswer {
 	return answer
 }
 
-// handleChatCreate is POST /sessions/{session}/chats {name, members}: a group made
-// under the name, with these people in it and the account. The group exists whoever
-// Telegram would not seat, each of them named in not_added; but none is made for people
-// the account can address none of, since Telegram makes no group of one.
+// handleChatCreate is POST /sessions/{session}/chats {kind, name, members}: a group made
+// under the name, with these people in it and the account; or a channel, with nobody in
+// it but the account, whose creator it is.
 func (s *Server) handleChatCreate(w http.ResponseWriter, r *http.Request) {
 	session, ok := s.readSession(w, r)
 	if !ok {
@@ -456,38 +456,70 @@ func (s *Server) handleChatCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if req.Name == "" {
-		apiError(w, http.StatusUnprocessableEntity, "invalid", "a group needs a name", nil)
+	channel := req.Kind == chatChannel.String()
+	switch {
+	case !channel && req.Kind != "" && req.Kind != chatGroup.String():
+		apiError(w, http.StatusUnprocessableEntity, "invalid", "a chat is made a group or a channel (kind)", nil)
+		return
+	case req.Name == "":
+		apiError(w, http.StatusUnprocessableEntity, "invalid", "a group or a channel needs a name", nil)
+		return
+	case channel && len(req.Members) > 0:
+		apiError(w, http.StatusUnprocessableEntity, "invalid", "a channel is made with nobody in it: members are for a group", nil)
 		return
 	}
-	seats, refused, ok := s.seatsOf(w, r, session, req.Members)
-	if !ok {
+	var (
+		answer  tg.UpdatesClass
+		refused = []seatRefusal{}
+		err     error
+	)
+	if channel {
+		answer, err = s.manager().asked(r.Context(), session, "", func(ctx context.Context, api *tg.Client) (tg.UpdatesClass, error) {
+			return api.ChannelsCreateChannel(ctx, &tg.ChannelsCreateChannelRequest{Broadcast: true, Title: req.Name})
+		})
+	} else if answer, refused, ok, err = s.makeGroup(w, r, session, req); !ok {
 		return
 	}
-	if len(seats) == 0 {
-		notDone(w, "not_added", "added, and no group is made", refused, len(refused))
-		return
-	}
-	var made *tg.MessagesInvitedUsers
-	answer, err := s.manager().asked(r.Context(), session, "", func(ctx context.Context, api *tg.Client) (_ tg.UpdatesClass, err error) {
-		if made, err = api.MessagesCreateChat(ctx, &tg.MessagesCreateChatRequest{Users: inputs(seats), Title: req.Name}); err != nil {
-			return nil, err
-		}
-		return made.Updates, nil
-	})
 	if err != nil {
 		callRefused(w, err)
 		return
 	}
 	chat, class := chatIn(answer)
 	if chat == "" {
-		callRefused(w, &unconfirmed{cause: errors.New("it made the group and did not name it")})
+		callRefused(w, &unconfirmed{cause: errors.New("it made the chat and did not name it")})
 		return
 	}
+	s.manager().followNow(r.Context(), session, answer, class)
 	writeJSON(w, struct {
 		chatAnswer
 		NotAdded []seatRefusal `json:"not_added"`
-	}{answerChat(chat, class), append(append([]seatRefusal{}, refused...), missing(made, seats)...)})
+	}{answerChat(chat, class), refused})
+}
+
+// makeGroup makes a group with the people a request names, and answers whom of them it
+// has not. It exists whoever Telegram would not seat; but none is made for people the
+// account can address none of, since Telegram makes no group of one: that refusal it
+// writes itself, as seatsOf does its own.
+func (s *Server) makeGroup(w http.ResponseWriter, r *http.Request, session *Session, req roomRequest) (answer tg.UpdatesClass, refused []seatRefusal, ok bool, err error) {
+	seats, refused, ok := s.seatsOf(w, r, session, req.Members)
+	if !ok {
+		return nil, nil, false, nil
+	}
+	if len(seats) == 0 {
+		notDone(w, "not_added", "added, and no group is made", refused, len(refused))
+		return nil, nil, false, nil
+	}
+	var made *tg.MessagesInvitedUsers
+	answer, err = s.manager().asked(r.Context(), session, "", func(ctx context.Context, api *tg.Client) (_ tg.UpdatesClass, err error) {
+		if made, err = api.MessagesCreateChat(ctx, &tg.MessagesCreateChatRequest{Users: inputs(seats), Title: req.Name}); err != nil {
+			return nil, err
+		}
+		return made.Updates, nil
+	})
+	if err != nil {
+		return nil, nil, true, err
+	}
+	return answer, append(append([]seatRefusal{}, refused...), missing(made, seats)...), true, nil
 }
 
 // missing are those of the seats Telegram says it did not fill, which it names by their
@@ -611,11 +643,7 @@ func (s *Server) handleChatJoin(w http.ResponseWriter, r *http.Request) {
 		callRefused(w, &unconfirmed{cause: errors.New("it let the account in and did not name the chat")})
 		return
 	}
-	if channel, ok := class.(*tg.Channel); ok { // followed from here, whatever it says next
-		if err := manager.followNow(r.Context(), session, channel); err != nil {
-			manager.log.Warn("a chat just joined is not followed yet", "session", session.key(), "chat", chat, "error", err)
-		}
-	}
+	manager.followNow(r.Context(), session, answer, class)
 	writeJSON(w, answerChat(chat, class))
 }
 
@@ -646,17 +674,35 @@ func (m *Manager) invitedTo(ctx context.Context, session *Session, hash string) 
 	return address, already.Chat, nil
 }
 
-// followNow makes the session follow a `-100` chat it does not yet, from where the
-// chat stands now: Telegram tells of it only to a client that says where it was.
-func (m *Manager) followNow(ctx context.Context, session *Session, channel *tg.Channel) error {
-	if _, known, err := session.sync.GetChannelPts(ctx, 0, channel.ID); known || err != nil {
+// followNow makes the session follow the `-100` chat the account just made or joined, from
+// where it stands now: Telegram tells of it only to a client that says where it was. When
+// the call's answer tells something of the chat itself, that it was made or who came in,
+// the session follows it from there by hearing it (heard), and from now would miss it.
+func (m *Manager) followNow(ctx context.Context, session *Session, answer tg.UpdatesClass, class tg.ChatClass) {
+	channel, ok := class.(*tg.Channel)
+	if !ok {
+		return
+	}
+	updates, _, _ := named(answer)
+	for _, update := range updates {
+		if id, _, count, told, _ := tg.IsChannelPtsUpdate(update); told && id == channel.ID && count > 0 {
+			return
+		}
+	}
+	if err := m.follow(ctx, session, channel.ID); err != nil {
+		m.log.Warn("a chat just made or joined is not followed yet", "session", session.key(), "chat", channelAddress(channel.ID), "error", err)
+	}
+}
+
+func (m *Manager) follow(ctx context.Context, session *Session, channel int64) error {
+	if _, known, err := session.sync.GetChannelPts(ctx, 0, channel); known || err != nil {
 		return err
 	}
-	full, err := m.readFullChat(ctx, session, channelAddress(channel.ID))
+	full, err := m.readFullChat(ctx, session, channelAddress(channel))
 	if err != nil || full.pts == 0 {
 		return err
 	}
-	_, err = session.sync.follow(ctx, channel.ID, full.pts)
+	_, err = session.sync.follow(ctx, channel, full.pts)
 	return err
 }
 

@@ -133,7 +133,7 @@ open-bsp-gotd's:
   "pairing": {"methods": ["qr", "phone"], "steps": ["code", "password"]},
   "window": {"default_hours": 12, "max_hours": 168},
   "filter": {"watch_only": ["broadcast", "min_members"], "followed_channels": "watched"},
-  "chats": {"list": "all", "join": ["link", "handle"], "picture": true},
+  "chats": {"list": "all", "join": ["link", "handle"], "create": ["group", "channel"], "picture": true},
   "history": {"at_pairing": false, "read": "page", "request": "since"},
   "members": {"roles": ["creator", "admin", "member"], "joined_at": true, "invited_by": true, "paged": true},
   "people": {"kinds": ["id", "username", "phone"], "about": true, "picture_visibility": true},
@@ -154,6 +154,7 @@ open-bsp-gotd's:
 | `pairing.steps` | none | `code`, `password` | Telegram's login sends a code back, then an optional password |
 | `chats.list` | `seen`: every group, plus the other chats seen since pairing | `all`: the account's dialogs | WhatsApp keeps no chat list on the server |
 | `chats.join` | none | by invite link or `@handle` | |
+| `chats.create` | not declared at 2.1; `group`, `channel` | `group`, `channel` | What `POST …/chats` makes ([Making a channel](#making-a-channel)) |
 | `chats.picture` | not declared at 2.1; yes | yes | `GET …/chats/{chat}/picture` ([Chats](#chats)) |
 | `filter.followed_channels` | not declared | `watched` | A channel the account follows and does not run is delivered only when the rule's `watch` names it, whatever the mode and with no rule too ([How a rule judges](#how-a-rule-judges)). On WhatsApp the bridge drops what comes of it, and nothing of it is ever delivered |
 | `history.read` | none | `page`: synchronous pages | WhatsApp history lives on the phone |
@@ -735,10 +736,10 @@ The account itself is named by its address wherever an item names people
 (`sender_address`, `by`, `joined`, a mention), whatever other id the platform gives
 it, so `sender_address` equal to `organization_address` is the account's own.
 
-Some fields are one account's view, not the chat's: `sender_saved`, `muted`,
-`archived`, room `view` lines, and message ids on a platform that numbers
-messages per account (Telegram's direct chats and basic groups). A consumer that
-merges several accounts' items keeps these per account.
+Some fields are one account's view, not the chat's: `sender_saved`, `saved` on a
+contacts line and the name either speaks of, `muted`, `archived`, room `view` lines, and
+message ids on a platform that numbers messages per account (Telegram's direct chats and
+basic groups). A consumer that merges several accounts' items keeps these per account.
 
 An edit carries the message as it now stands: its `text`, `entities` and
 `mentions`, `file` when the medium changed, `interactive` when it offers
@@ -999,6 +1000,13 @@ empty when WhatsApp says nothing, so a read replaces the one before it whole;
 Telegram adds `visibility: {personal, min, contact, mutual}`.
 `on_platform: false` answers a number with no account behind it.
 
+A line of the contacts feed is `{address, extra}`, and its `extra` holds a person's
+`profile`, or their `name` and `username`. `saved: true` beside the name says that it is
+the account's own for them, from its address book, as `sender_saved` says of a message's
+`sender_name`; without it, it is the name they go by. A line carries `saved` where the
+platform names somebody as the account saved them (Telegram). WhatsApp's carries the name
+they go by, whoever saved them, and never `saved`.
+
 `GET /sessions/{session}/people/{peer}/picture?size=small|large` answers the
 picture's bytes, with `Picture-Id`, or `404 {code: "no_picture"}`.
 
@@ -1116,7 +1124,7 @@ Writes on chats, where the platform allows:
 
 | Route | Body | |
 |---|---|---|
-| `POST /sessions/{session}/chats` | `{name, members}` | Make a group; answers it, with `not_added` ([Seats](#seats)) |
+| `POST /sessions/{session}/chats` | `{kind, name, members}` | Make a group, or a channel ([Making a channel](#making-a-channel)); answers it, with `not_added` ([Seats](#seats)) |
 | `POST /sessions/{session}/chats/join` | `{link}` or `{handle}` | Join (`chats.join`); answers the chat |
 | `PATCH /sessions/{session}/chats/{chat}` | `{name}` | Rename |
 | `DELETE /sessions/{session}/chats/{chat}` | | Leave |
@@ -1145,10 +1153,32 @@ the account is in.
 The platform's refusals pass through: `403` when the account is no admin, `404`
 for a chat it is not in. What the
 consumer sees of a change afterwards is the chat's own room line. A change whose
-answer was lost is `504 unconfirmed`: read the chat before making it again. A group
+answer was lost is `504 unconfirmed`: read the chat before making it again. A chat
 that was being made has no address to read: look for its `created` line, or for its
 name in `GET /chats`, before making another. So it is with one the platform made and
 did not name.
+
+`invite_link` on a room line is the chat's link as it now stands, by which whoever holds
+it joins, or asks to where an admin lets people in. It is said when it changes, and never
+for the chat as the bridge first finds it. On WhatsApp a group has one, and a line gives
+the new one when an admin resets it. On Telegram each admin has one of their own: a line
+gives the account's, and `""` says that it has none any more.
+
+#### Making a channel
+
+`kind` is `group`, which a body without it means, or `channel`, where `chats.create`
+lists it. Ask no other bridge for one: a bridge of 2.1 reads no `kind`, and makes a group.
+
+A channel is made with its `name` alone, and with nobody in it but the account, whose
+channel it is. People come into one by themselves, so `members` beside `channel` is
+`422 invalid`, and `not_added` is `[]`. Afterwards, Telegram lets the account add people
+(`POST …/chats/{chat}/members`), and WhatsApp lets nobody be added.
+
+It is a chat like any from then on: read and written to by its `address`, and judged by
+the rule as a channel the account runs, not as one it follows
+([How a rule judges](#how-a-rule-judges)). Where the rule lets it through, the stream says
+that it was made, with a room line `created: true`, and carries whatever is posted in it,
+the account's own posts among them.
 
 ### What the bridge reads by itself
 
@@ -1551,6 +1581,8 @@ What contract 2.2 adds to 2.1, which open-bsp-whatsmeow v0.5.0 serves. A consume
 | `GET …/chats/{chat}/picture`, and the key `chats.picture` ([Chats](#chats)) | yes | yes |
 | `picture_id` on a chat ([Chats](#chats)) | absent: the id comes with the picture alone | on every group and channel the bridge has heard of |
 | `bot` on a member ([Members](#members)) | `true` on its own assistant, else absent | on everybody Telegram names |
+| `saved` on a contacts line ([People](#people)) | never: the name is always the person's own | when the name is the account's for them. At 2.1 the line does not say which of the two it is |
+| `kind` where a chat is made, and the key `chats.create` ([Making a channel](#making-a-channel)) | yes | yes |
 
 ## Since 2.0
 

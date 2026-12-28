@@ -309,6 +309,40 @@ func TestWhomTheAccountMeets(t *testing.T) {
 	}
 }
 
+// A contacts line says when the name is the account's own for the person, and a person the
+// account saved keeps that name whatever they call themselves. Catches a consumer that
+// files "Carl, plumber" as what Carl goes by, or loses it the day he changes his handle.
+func TestAContactsLineSaysWhoseNameItIs(t *testing.T) {
+	b := newBridge(t)
+	session, _ := b.talking("acme")
+	line := func(what, want string, updates []tg.UpdateClass, users ...tg.UserClass) {
+		t.Helper()
+		if err := b.intake(b.ctx, session, &tg.Updates{Updates: updates, Users: users}); err != nil {
+			t.Fatal(err)
+		}
+		if got := jsonOf(t, b.says(session).Contacts); got != want {
+			t.Errorf("%s:\n%s\nnot\n%s", what, got, want)
+		}
+	}
+	id := 40
+	writes := func() []tg.UpdateClass {
+		id++
+		return []tg.UpdateClass{message(b.wrote(id, &tg.PeerUser{UserID: carl.ID}, 0, "hi"))}
+	}
+	saved := *carl
+	saved.FirstName, saved.LastName = "Carl", "plumber"
+	line("saved", `[{"address":"5002","extra":{"name":"Carl plumber","saved":true,"username":""}}]`, writes(), &saved)
+	line("he goes by another name", `[{"address":"5002","extra":{"name":"Carl plumber","saved":true,"username":"karl"}}]`,
+		[]tg.UpdateClass{&tg.UpdateUserName{UserID: carl.ID, FirstName: "Karl", Usernames: []tg.Username{{Username: "karl", Active: true}}}})
+	own := saved
+	own.Contact, own.FirstName, own.LastName, own.Username = false, "Karl", "", "karl"
+	line("saved no more", `[{"address":"5002","extra":{"name":"Karl","username":"karl"}}]`, writes(), &own)
+	again := own
+	again.Contact = true
+	line("saved under the name he goes by", `[{"address":"5002","extra":{"name":"Karl","saved":true,"username":"karl"}}]`, writes(), &again)
+	line("nothing new", `null`, writes(), &again)
+}
+
 // The account's own profile is a word of its session's, a person's in shape.
 func TestTheAccountsOwnProfile(t *testing.T) {
 	b := newBridge(t)
