@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/hex"
@@ -10,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gotd/td/bin"
@@ -119,9 +119,8 @@ type PendingSession struct {
 	// The number it pairs by, "" by QR. It is the ask's, which another call may change
 	// (join) in all but this.
 	phone string
-	// The pairings Telegram rates this one with (signIn): its number's; or, by QR, every one
-	// that shows a code, and once its own is scanned, itself alone.
-	rated string
+	// Somebody scanned the code it shows.
+	scanned atomic.Bool
 	// Its client and what gotd keeps of it, and the login they are, as the store has it
 	// while no session does (unheld.go). Whether Telegram may hold the account signed in by
 	// it, and whose account that is, by the answer that said so (signs). The pairing's own
@@ -177,10 +176,22 @@ type pairingFailed struct {
 func (e *pairingFailed) Error() string { return e.message }
 
 // errLapsed is a pairing whose person brought nothing in time.
-var errLapsed = &pairingFailed{reason: failTimeout, message: "the pairing did not finish in 10 minutes"}
+var errLapsed = &pairingFailed{reason: failTimeout, message: "the pairing did not finish in time"}
 
 // byQR is what the pairings that show a code are rated by.
 const byQR = "qr"
+
+// rated names the pairings Telegram rates this one with (signIn): its number's; or, by QR,
+// every one that shows a code, and once its own is scanned, itself alone.
+func (p *PendingSession) rated() string {
+	switch {
+	case p.phone != "":
+		return p.phone
+	case p.scanned.Load():
+		return p.ID
+	}
+	return byQR
+}
 
 func (p *PendingSession) set(change func(*PairingState)) {
 	p.mu.Lock()
@@ -252,7 +263,7 @@ func (p *PendingSession) first(ctx context.Context) PairingState {
 func (m *Manager) Pair(ask PairingAsk) *PendingSession {
 	id := randomID()
 	pending := &PendingSession{
-		ID: id, phone: ask.Phone, rated: cmp.Or(ask.Phone, byQR), ask: ask, createdAt: m.now(), steps: make(chan pairingStep), changed: make(chan struct{}),
+		ID: id, phone: ask.Phone, ask: ask, createdAt: m.now(), steps: make(chan pairingStep), changed: make(chan struct{}),
 		state: PairingState{Pairing: id, SessionID: id, Status: pairPending},
 	}
 	m.mu.Lock()
@@ -331,13 +342,20 @@ func failure(ctx context.Context, err error) *pairingFailed {
 // whoever may have scanned a code the pairing showed, once it can be scanned no more: its
 // person would see a device nobody holds (unheld.go).
 func (m *Manager) pair(ctx context.Context, pending *PendingSession) error {
-	if err := m.signInHeld(pending.rated, familyCodes); err != nil { // before a client is dialled for it
+	if err := m.signInHeld(pending.rated(), familyCodes); err != nil { // before a client is dialled for it
 		return err
 	}
 	asking, enough := context.WithTimeout(ctx, m.pairingTTL)
 	defer enough()
-	scans := tg.NewUpdateDispatcher()
-	scanned := qrlogin.OnLoginToken(scans)
+	scans, scanned := tg.NewUpdateDispatcher(), make(chan struct{}, 1)
+	scans.OnLoginToken(func(context.Context, tg.Entities, *tg.UpdateLoginToken) error {
+		pending.scanned.Store(true)
+		select {
+		case scanned <- struct{}{}:
+		default: // told already
+		}
+		return nil
+	})
 	pending.keys = &session.StorageMemory{}
 	pending.client = m.newClient(pending.keys, func(opts *telegram.Options) { opts.UpdateHandler = scans })
 	var self *tg.User
@@ -401,7 +419,7 @@ func (m *Manager) signInHeld(rated string, family callFamily) error {
 //
 // The login it may make is written down first (unheld.go).
 func (m *Manager) signIn(ctx context.Context, pending *PendingSession, family callFamily, call func() error) error {
-	if err := m.signInHeld(pending.rated, family); err != nil {
+	if err := m.signInHeld(pending.rated(), family); err != nil {
 		return err
 	}
 	if err := m.expectLogin(ctx, pending); err != nil {
@@ -409,7 +427,7 @@ func (m *Manager) signIn(ctx context.Context, pending *PendingSession, family ca
 	}
 	err := call()
 	if wait, flood := floodWait(err); flood {
-		m.limits.flood(pending.rated, family, wait)
+		m.limits.flood(pending.rated(), family, wait)
 	}
 	return err
 }
@@ -626,9 +644,23 @@ func (m *Manager) signInByPassword(ctx context.Context, pending *PendingSession)
 // their phone, or asking ends. The last one shown is waited out: a new one is Telegram's
 // answer that nobody scanned the one before, which can be scanned no more, so the pairing
 // ends knowing whether anybody did.
+//
+// A wait Telegram asks for holds back new codes. Once somebody scanned one they are signed
+// in, and all that is left is to hear who it is: a wait on that is waited out, when it ends
+// in the pairing's time.
 func (m *Manager) signInByQR(ctx, asking context.Context, pending *PendingSession, scanned qrlogin.LoggedIn) error {
 	links := tg.NewClient(telegram.InvokeFunc(func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
-		return m.signIn(ctx, pending, familySignIns, func() error { return pending.client.Invoke(ctx, input, output) })
+		for {
+			err := m.signIn(ctx, pending, familySignIns, func() error { return pending.client.Invoke(ctx, input, output) })
+			wait, flood := heldBack(err)
+			ends, _ := ctx.Deadline()
+			if !flood || !pending.scanned.Load() || time.Now().Add(wait).After(ends) {
+				return err
+			}
+			if err := m.limits.wait(ctx, wait); err != nil {
+				return err
+			}
+		}
 	}))
 	qr := qrlogin.NewQR(links, m.cfg.AppID, m.cfg.AppHash, qrlogin.Options{Migrate: pending.client.MigrateTo})
 	answer, err := qr.Auth(ctx, scanned, func(ctx context.Context, link qrlogin.Token) error {
@@ -647,7 +679,7 @@ func (m *Manager) signInByQR(ctx, asking context.Context, pending *PendingSessio
 		pending.self, _ = answer.User.(*tg.User)
 	}
 	if tgerr.Is(err, "SESSION_PASSWORD_NEEDED") {
-		pending.rated = pending.ID
+		pending.scanned.Store(true) // whether or not word of it came
 		if err := m.askPassword(ctx, pending); err != nil {
 			return err
 		}

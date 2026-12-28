@@ -395,8 +395,8 @@ once a pairing's 10 minutes are over its last link is waited out, half a minute 
 and Telegram is asked whether anybody scanned it: that decides between `paired` and
 `error`, once. A pairing that fails logs its key out all the same, in case somebody did.
 A bridge that stops with a link on show logs it out too, and does not wait for it to
-lapse: whoever scans it in those seconds has a device nobody holds, to be ended from the
-phone.
+lapse: whoever scans it in those seconds is logged out by the next start, as is whoever
+scanned one of a bridge that was killed.
 
 | Telegram says | `status` |
 |---|---|
@@ -406,7 +406,7 @@ phone.
 | `sentCodeTypeFirebaseSms`, with no other way offered | `error`, `reason: "code_type_unsupported"` |
 | `PHONE_NUMBER_INVALID` | `error`, `reason: "phone_invalid"` |
 | `PHONE_CODE_EXPIRED` | `error`, `reason: "code_expired"` |
-| `FLOOD_WAIT_X` on asking for a code | `error`, `reason: "flood"`, `retry_after`. The wait is the number's, and is remembered: no code is asked for until it ends, nor while a wait on the codes or passwords brought lasts. By QR it is every such pairing's |
+| `FLOOD_WAIT_X` on asking for a code | `error`, `reason: "flood"`, `retry_after`. The wait is the number's, and is remembered: no code is asked for until it ends, nor while a wait on the codes or passwords brought lasts. By QR it is that of every pairing whose code nobody has scanned; a scanned one waits out its own, when it ends in the pairing's time |
 | `PHONE_NUMBER_BANNED` | `error`, `reason: "banned"` |
 | `auth.authorizationSignUpRequired` (no account behind the number) | `error`, `reason: "rejected"`: the bridge signs no one up |
 | `PHONE_CODE_INVALID`, `PASSWORD_HASH_INVALID` | `422 code_invalid`, `password_invalid`; the pairing waits for another |

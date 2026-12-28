@@ -704,6 +704,49 @@ func TestAFloodByQRIsRemembered(t *testing.T) {
 	}
 }
 
+// A wait on new codes, which another's pairing was told of, is none for a code that was
+// scanned: its pairing hears who scanned it, and finishes, a short wait of its own sat out.
+// Catches a person told that the pairing failed, for somebody else's flood, after they
+// scanned.
+func TestAScannedCodeOutlivesAnothersFlood(t *testing.T) {
+	b, f := newWiredBridge(t)
+	code := f.takesScans(30 * time.Second)
+	pair := func() PairingState {
+		_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme"}`)
+		return state
+	}
+	shown := pair()
+	if shown.QRCode == "" {
+		t.Fatalf("answered %+v", shown)
+	}
+	var finishing atomic.Int64
+	whenBy(f, func(_ *tg.AuthExportLoginTokenRequest, key string) (bin.Encoder, error) {
+		switch {
+		case key != code.key:
+			return nil, tgerr.New(420, "FLOOD_WAIT_3600")
+		case finishing.Add(1) == 1:
+			return nil, tgerr.New(420, "FLOOD_WAIT_1")
+		}
+		return &tg.AuthLoginTokenSuccess{Authorization: &tg.AuthAuthorization{User: f.account}}, nil
+	})
+	if state := pair(); state.Reason != failFlood {
+		t.Fatalf("another's pairing answers %+v", state)
+	}
+	f.scans(code, true)
+	var state PairingState
+	eventually(t, "the pairing ends", func() bool {
+		_, state, _ = b.step("GET", "/sessions/pending/"+shown.Pairing, "")
+		return state.Status == pairPaired || state.Status == pairError
+	})
+	if state.Status != pairPaired {
+		t.Errorf("once scanned it is %+v", state)
+	}
+	asked := f.count("auth.exportLoginToken")
+	if state := pair(); state.Reason != failFlood || f.count("auth.exportLoginToken") != asked {
+		t.Errorf("a new code: %+v", state)
+	}
+}
+
 // An account Telegram names no number for is paired all the same: nothing says a phone,
 // and `self` in the rule it was paired with opens its own chat alone, which only the scan
 // told. Catches an account named by its number, and a rule that waits for an address its
