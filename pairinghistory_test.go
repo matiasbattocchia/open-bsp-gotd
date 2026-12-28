@@ -65,7 +65,7 @@ func (b *bridge) wroteTo(chat tg.PeerClass, n int, ago time.Duration) (msgs []tg
 func (b *bridge) pairedFor(session *Session, f *fakeTelegram, back time.Duration, chats map[string][]tg.MessageClass) {
 	b.t.Helper()
 	f.has(b, chats)
-	if err := owePast(b.ctx, b.store.DB, session.key().String(), b.now().Add(-back), b.now()); err != nil {
+	if err := owePast(b.ctx, b.store.DB, session.key().String(), b.now().Add(-back)); err != nil {
 		b.t.Fatal(err)
 	}
 	if err := b.readChatList(b.ctx, session); err != nil {
@@ -202,7 +202,7 @@ func TestAPairingsHistoryEndsWhereTheLiveBegins(t *testing.T) {
 	session, f := b.talking("acme")
 	b.met(session)
 	chats := map[string][]tg.MessageClass{teamChat: b.wroteTo(inTeam(), 3, time.Hour), forumChat: b.wroteTo(inForum(), 3, time.Hour)}
-	if err := owePast(b.ctx, b.store.DB, session.key().String(), b.now().Add(-30*24*time.Hour), b.now()); err != nil {
+	if err := owePast(b.ctx, b.store.DB, session.key().String(), b.now().Add(-30*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	when(f, func(*tg.MessagesGetDialogsRequest) (bin.Encoder, error) { return nil, errors.New("the line went dead") })
@@ -242,6 +242,92 @@ func TestAPairingsHistoryEndsWhereTheLiveBegins(t *testing.T) {
 	if len(times) != 10 || slices.Max(slices.Collect(maps.Values(times))) != 1 {
 		t.Errorf("the messages came %v times", times)
 	}
+}
+
+// A pairing's history leaves out what its consumer was told, whatever told it: a message
+// that came live, sent before the pairing by Telegram's clock; a request of its own that
+// ended before the chat list was read; and the pairing before, while the bridge holds the
+// session. A new session is told it all. Catches a message told again as read, and one
+// left out that nobody was told.
+func TestAPairingsHistoryLeavesOutWhatWasTold(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	b.drain(session)
+	chats := map[string][]tg.MessageClass{teamChat: b.wroteTo(inTeam(), 3, time.Hour), forumChat: b.wroteTo(inForum(), 3, 2*time.Hour)}
+	names := map[string]string{teamChat: "team", forumChat: "forum"}
+	tells := func(what string, items []StreamItem, want ...string) {
+		t.Helper()
+		var told []string
+		for _, batch := range b.batchesIn(items) {
+			how := "live"
+			if batch.History {
+				how = "past"
+			}
+			for _, line := range batch.Messages {
+				told = append(told, fmt.Sprint(names[line.ConversationAddress], line.ExternalID[strings.LastIndex(line.ExternalID, "."):], " ", how))
+			}
+		}
+		if slices.Sort(told); !slices.Equal(told, want) {
+			t.Errorf("%s tells %q, not %q", what, told, want)
+		}
+	}
+	pairs := func() {
+		t.Helper()
+		if err := owePast(b.ctx, b.store.DB, session.key().String(), b.now().Add(-30*24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	brings := func() []StreamItem {
+		t.Helper()
+		f.has(b, chats)
+		if err := b.readChatList(b.ctx, session); err != nil {
+			t.Fatal(err)
+		}
+		b.drain(session)
+		items, _ := b.reads(session)
+		return items
+	}
+	says := func(id int, ago time.Duration) *tg.Message {
+		msg := b.wrote(id, inTeam(), bea.ID, "new")
+		msg.Date -= int(ago.Seconds())
+		chats[teamChat] = append([]tg.MessageClass{msg}, chats[teamChat]...)
+		return msg
+	}
+
+	pairs()
+	b.pass(time.Second)
+	b.hears(session, message(says(8, 5*time.Second)))
+	edited := b.wrote(2, inTeam(), bea.ID, "amended") // which tells of the edit, and not of the message
+	edited.SetEditDate(b.date())
+	b.hears(session, &tg.UpdateEditMessage{Message: edited})
+	live := b.items(session)
+	b.acknowledges(session, live)
+	tells("what was said since the pairing", live, "team.8 live")
+	f.has(b, chats)
+	if code, _, why := b.asksHistory(forumChat, `{"count":2}`); code != http.StatusAccepted {
+		t.Fatalf("a request answered %d %s", code, why)
+	}
+	own, _ := b.reads(session)
+	tells("its own request", own, "forum.2 past", "forum.3 past")
+	tells("the pairing", brings(), "forum.1 past", "team.1 past", "team.2 past", "team.3 past")
+
+	says(9, 0) // and the bridge does not hear of it
+	pairs()
+	b.restart() // a pairing's session starts anew too
+	session = b.Get(testKey)
+	f = b.answering(session)
+	tells("pairing again", brings(), "team.9 past")
+
+	if resp, body := b.request("DELETE", "/sessions/"+testKey.String()+"?logout=false", ""); resp.StatusCode != http.StatusOK {
+		t.Fatalf("ending the session answered %d %s", resp.StatusCode, body)
+	}
+	session, f = b.talking("acme")
+	b.met(session)
+	b.drain(session)
+	pairs()
+	tells("a new session's pairing", brings(), "forum.1 past", "forum.2 past", "forum.3 past",
+		"team.1 past", "team.2 past", "team.3 past", "team.8 past", "team.9 past")
 }
 
 // What a consumer asks for itself comes before what its pairing asked for, on a stream that
@@ -432,7 +518,7 @@ func TestAPairingAsksForTheHistoryItsFieldsSay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := owePast(b.ctx, b.store.DB, other, time.Time{}, b.now()); err != nil {
+	if err := owePast(b.ctx, b.store.DB, other, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if left, err := b.store.historyRequests(b.ctx, other); err != nil || len(left) != 1 || left[0].id != "theirs" {

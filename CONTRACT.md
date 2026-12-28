@@ -535,10 +535,11 @@ session moves by handing it over (API.md, Moving a session).
 - **A pairing's history** is requests of the bridge's own, made once the chat list is
   read: one for each chat with traffic since `history_since` that the rule admits, or
   cannot judge yet. They are served one after another, the latest chat first, when none
-  of the consumer's has a page to read. Each begins below the first message that came
-  live since the pairing, or at the chat's newest on the list. A message that Telegram
-  tells of only after the list may still come twice. A file is said and not offered, as
-  open-bsp-whatsmeow does: old files
+  of the consumer's has a page to read. Each begins at the chat's newest on the list, and
+  leaves out the messages the index holds as delivered, live or by a request: it keeps
+  those of the last 30 days, until the session ends. A message whose page comes before
+  Telegram tells of it comes twice, as read and then live. A file is said and not offered,
+  as open-bsp-whatsmeow does: old files
   are many, and few are looked at again. A consumer that wants one reads its page. The
   next page waits while the stream owes more than 4 items, so the import goes as fast
   as its consumer reads, and a live message waits for no more than those and a page. It

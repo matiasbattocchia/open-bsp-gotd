@@ -107,15 +107,6 @@ func (m *Manager) readChatListNow(ctx context.Context, session *Session, under c
 			return err
 		}
 		if list.HistorySince > 0 {
-			live, err := m.store.saidSince(ctx, session.key().String(), fromMillis(list.PairedAt).Truncate(time.Second))
-			if err != nil {
-				return err
-			}
-			for chat, newest := range seen {
-				if first, said := live[chat]; said && first <= newest {
-					seen[chat] = first - 1
-				}
-			}
 			m.askPast(ctx, r, states, seen, list.HistorySince)
 		}
 		r.change(chatListKey, chatState{ReadAt: millis(m.now())})

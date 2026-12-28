@@ -1133,16 +1133,20 @@ what it was, and no bytes.
   of its own, as below, for each chat with traffic since then, one chat after another and
   the latest first. So its batches carry a `request`, which the consumer did not make, and
   each chat ends in its `history_done`.
-  - It ends where what came live since the pairing begins: a message told unread is not
-    told again as read, but for one that Telegram tells of just as the list is read.
+  - It leaves out what the bridge remembers having told: each message of the last 30 days
+    that it put on this session's stream, live or by a request. That counts one dropped
+    past the window too, which a request of the consumer's own brings. A message whose page
+    comes before Telegram tells of it, just after the list is read, is told twice: as read,
+    and then live.
   - What the consumer asks for itself comes before it. A chat that such a request is
     running on when the list is read is left to that request, as far as that goes back.
   - It goes as fast as the consumer reads, so that a live message never waits behind the
     import. Past [the window](#the-delivery-window) what waits is dropped like anything
     else, a [`gap`](#gaps) says so, and the import goes on once that is read. A
     `history_done` counts the messages put on the stream, not the ones read.
-  - Pairing again asks for all of it anew, by what the new pairing says, with what the old
-    one had brought already.
+  - Pairing again asks for it anew, by what the new pairing says. A session the bridge still
+    holds is told only what is missing, by the same rule; one that had ended, or was logged
+    out, is told everything, as read.
   - Moving the session elsewhere ([below](#moving-a-session-import-start-release)) leaves
     behind whatever was not brought yet.
 

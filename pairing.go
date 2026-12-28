@@ -915,7 +915,7 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 			return errors.Join(
 				m.store.writeAuth(ctx, tx, row.key.String(), kind, sealed),
 				m.store.SaveSession(ctx, tx, row),
-				owePast(ctx, tx, row.key.String(), ask.HistorySince, m.now()),
+				owePast(ctx, tx, row.key.String(), ask.HistorySince),
 				m.store.dropUnheld(ctx, tx, pending.login.device),
 			)
 		})

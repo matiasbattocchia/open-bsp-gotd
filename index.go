@@ -157,25 +157,25 @@ func (s *Store) chatOf(ctx context.Context, session string, id int) (string, err
 	return chat, nil
 }
 
-// saidSince is the first message of each chat that was delivered of those sent at or after
-// at, by its number.
-func (s *Store) saidSince(ctx context.Context, session string, at time.Time) (map[string]int, error) {
+// saidBetween are the messages of a chat that were delivered, by their numbers, of those
+// numbered from through to.
+func (s *Store) saidBetween(ctx context.Context, session, chat string, from, to int) (map[int]bool, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		select chat, min(id) from bridge_messages where session = $1 and at >= $2 and said group by chat`,
-		session, millis(at))
+		select id from bridge_messages where session = $1 and chat = $2 and id between $3 and $4 and said`,
+		session, chat, from, to)
 	if err != nil {
-		return nil, fmt.Errorf("read what was said since %s: %w", stamp(at), err)
+		return nil, fmt.Errorf("read what was said in %s: %w", chat, err)
 	}
 	defer rows.Close()
-	first := make(map[string]int)
+	said := make(map[int]bool)
 	for rows.Next() {
-		var message messageKey
-		if err := rows.Scan(&message.chat, &message.id); err != nil {
+		var id int
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		first[message.chat] = message.id
+		said[id] = true
 	}
-	return first, rows.Err()
+	return said, rows.Err()
 }
 
 // holding is the message that carries a medium, a poll's say, by what the index
@@ -200,8 +200,8 @@ func (r *run) holding(ctx context.Context, medium string) (at messageKey, found 
 	return at, true, nil
 }
 
-// writeIndexed keeps what is remembered of a message, over what was, or only when
-// nothing was.
+// writeIndexed keeps what is remembered of a message, over what was, or under it: then
+// what was known stays, and only that the message was delivered is added.
 func writeIndexed(ctx context.Context, db execer, session string, at messageKey, message *indexed, over bool) error {
 	choices := ""
 	if message.choices != nil {
@@ -211,14 +211,15 @@ func writeIndexed(ctx context.Context, db execer, session string, at messageKey,
 		}
 		choices = string(raw)
 	}
+	news := ""
+	if over {
+		news = `medium = excluded.medium, played = excluded.played, choices = excluded.choices, words = excluded.words, `
+	}
 	_, err := db.ExecContext(ctx, `
 		insert into bridge_messages (session, chat, id, shared, at, medium, played, choices, said, words, own)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-		on conflict (session, chat, id) do update set
-			medium = excluded.medium, played = excluded.played, choices = excluded.choices,
-			words = excluded.words, said = bridge_messages.said or excluded.said
-			where $12`,
-		session, at.chat, at.id, !strings.HasPrefix(at.chat, "-100"), millis(message.at), message.medium, message.played, choices, message.said, message.words, message.own, over)
+		on conflict (session, chat, id) do update set `+news+`said = bridge_messages.said or excluded.said`,
+		session, at.chat, at.id, !strings.HasPrefix(at.chat, "-100"), millis(message.at), message.medium, message.played, choices, message.said, message.words, message.own)
 	return err
 }
 

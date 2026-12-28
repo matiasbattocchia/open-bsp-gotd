@@ -26,9 +26,10 @@ import (
 //
 // The history a pairing asks for (history_since) is served as requests too, which the
 // bridge makes: one for each chat with traffic since then, once the chat list says which
-// they are (askPast). They differ from a consumer's in three things. They bring no files, as
-// WhatsApp's pairing brings none; they come after every one of the consumer's; and they go no
-// faster than the consumer reads (HISTORY_AHEAD), nor on while it is away.
+// they are (askPast). They differ from a consumer's in four things. They bring nothing the
+// index says was delivered (untold), and no files, as WhatsApp's pairing brings none; they
+// come after every one of the consumer's; and they go no faster than the consumer reads
+// (HISTORY_AHEAD), nor on while it is away.
 
 const (
 	// HISTORY_RETRY is the wait before a request whose page failed is taken up again.
@@ -85,20 +86,18 @@ func startHistoryRequest(ctx context.Context, db execer, session string, req his
 
 // owePast keeps the history a pairing asked for, none for a zero since, in place of what
 // the pairing before it asked for and is not served yet. It is asked for chat by chat once
-// the chat list is read, which with no read on record is as the session connects. at is
-// when the pairing was made.
-func owePast(ctx context.Context, db execer, session string, since, at time.Time) error {
+// the chat list is read, which with no read on record is as the session connects.
+func owePast(ctx context.Context, db execer, session string, since time.Time) error {
 	if _, err := db.ExecContext(ctx, `delete from bridge_history_requests where session = $1 and pairing`, session); err != nil {
 		return fmt.Errorf("let go of the history asked for before: %w", err)
 	}
-	return writeChatState(ctx, db, session, chatListKey, &chatState{HistorySince: millis(since), PairedAt: millis(at)})
+	return writeChatState(ctx, db, session, chatListKey, &chatState{HistorySince: millis(since)})
 }
 
 // askPast asks for the history a pairing is owed, since a time in milliseconds: a request
 // for each chat of the list just read that has had traffic since and that the rule admits,
 // the latest first, so what was said last is there first. newest is each chat on the list,
-// and the message its history begins at: whatever is newer comes live, unread and with its
-// file, and once is enough.
+// and the message its history begins at: whatever is newer comes live.
 func (m *Manager) askPast(ctx context.Context, r *run, states map[string]*chatState, newest map[string]int, since int64) {
 	var chats []string
 	for chat, state := range states {
@@ -336,6 +335,9 @@ func (m *Manager) serveRequest(ctx context.Context, session *Session, req histor
 		return m.endRequest(ctx, m.newRun(session, nil, nil), req, doneRefused)
 	}
 	read, err := m.stretchBefore(ctx, session, req.chat, m.patient, req.before, HISTORY_PAGE, req.since)
+	if err == nil && req.pairing {
+		read.messages, err = m.untold(ctx, session, req.chat, read.messages)
+	}
 	var r *run
 	reason := ""
 	if err == nil {
@@ -372,6 +374,20 @@ func (m *Manager) serveRequest(ctx context.Context, session *Session, req histor
 		return err
 	})
 	return r.write(ctx, req.mark)
+}
+
+// untold is a page of a chat's messages, newest first, but for those its consumer was told
+// already: live, unread and with their files, by a request of its own, or by the pairing
+// before. Once is enough, as in a read-back (landReadBack).
+func (m *Manager) untold(ctx context.Context, session *Session, chat string, page []tg.MessageClass) ([]tg.MessageClass, error) {
+	if len(page) == 0 {
+		return nil, nil
+	}
+	said, err := m.store.saidBetween(ctx, session.key().String(), chat, page[len(page)-1].GetID(), page[0].GetID())
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(page, func(msg tg.MessageClass) bool { return said[msg.GetID()] }), nil
 }
 
 func saidIn(messages []tg.MessageClass) int {
