@@ -162,7 +162,7 @@ func TestALineSaysWhoIsABotAndWhatIsPublic(t *testing.T) {
 	open := *forum
 	open.Usernames = []tg.Username{{Username: "forum_old"}, {Username: "forum", Active: true}}
 	known := *bea
-	known.Phone = "5491166660200"
+	known.Phone = "5491100000200"
 	edit := b.wrote(5, inForum(), bea.ID, "hey you")
 	edit.SetEditDate(b.date())
 	b.names(session, []tg.UserClass{&known, bot}, []tg.ChatClass{&open},

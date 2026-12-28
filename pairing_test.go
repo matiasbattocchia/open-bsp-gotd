@@ -132,7 +132,7 @@ func TestACodeTheBridgeCannotTakeFailsThePairingWithItsReason(t *testing.T) {
 		},
 	} {
 		when(f, answer)
-		_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491155550100"}`)
+		_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491100000100"}`)
 		if state.Status != pairError || state.Reason != reason || state.Error == "" || state.RetryAfter != 0 {
 			t.Errorf("%s: answered %+v", reason, state)
 		}
@@ -160,7 +160,7 @@ func TestAPairingAskedForAgainIsTheOneThatIsOpen(t *testing.T) {
 	})
 	gone, hangUp := context.WithCancel(b.ctx)
 	req, _ := http.NewRequestWithContext(gone, "POST", b.server.URL+"/sessions",
-		strings.NewReader(`{"delivery":"pull","owner":"acme","phone_number":"5491155550100"}`))
+		strings.NewReader(`{"delivery":"pull","owner":"acme","phone_number":"5491100000100"}`))
 	req.Header.Set("Authorization", "Bearer t")
 	left := make(chan struct{})
 	go func() {
@@ -173,7 +173,7 @@ func TestAPairingAskedForAgainIsTheOneThatIsOpen(t *testing.T) {
 	hangUp()
 	<-left
 
-	if _, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"other","phone_number":"5491155550100"}`); state.Status != pairError ||
+	if _, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"other","phone_number":"5491100000100"}`); state.Status != pairError ||
 		state.Reason != "flood" || state.RetryAfter <= 0 || state.RetryAfter > 600 {
 		t.Errorf("another owner's pairing answers %+v", state)
 	}
@@ -185,7 +185,7 @@ func TestAPairingAskedForAgainIsTheOneThatIsOpen(t *testing.T) {
 	time.Sleep(300 * time.Millisecond) // gotd meanwhile sends its call again, twice or more
 	close(slow)
 	state := <-again
-	if _, third, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491155550100","window_hours":48}`); state.Status != pairNeedsCode ||
+	if _, third, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491100000100","window_hours":48}`); state.Status != pairNeedsCode ||
 		third.Pairing != state.Pairing || third.Status != pairNeedsCode {
 		t.Fatalf("asked for again it answers %+v, then %+v", state, third)
 	}
@@ -198,7 +198,7 @@ func TestAPairingAskedForAgainIsTheOneThatIsOpen(t *testing.T) {
 	if window := b.Get(testKey).windowHours.Load(); window != 48 {
 		t.Errorf("the session's window is %d hours", window)
 	}
-	if _, next, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491155550100"}`); next.Status != pairNeedsCode ||
+	if _, next, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491100000100"}`); next.Status != pairNeedsCode ||
 		next.Pairing == state.Pairing || f.count("auth.sendCode") != 2 {
 		t.Errorf("a pairing after it answers %+v, with %d codes asked for", next, f.count("auth.sendCode"))
 	}
@@ -213,7 +213,7 @@ func TestAFloodOnCodesIsRemembered(t *testing.T) {
 	var past atomic.Int64
 	b.limits.now = func() time.Time { return time.Now().Add(time.Duration(past.Load())) }
 	pair := func(owner string) PairingState {
-		_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"`+owner+`","phone_number":"5491155550100"}`)
+		_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"`+owner+`","phone_number":"5491100000100"}`)
 		return state
 	}
 	when(f, func(*tg.AuthSendCodeRequest) (bin.Encoder, error) { return nil, tgerr.New(420, "FLOOD_WAIT_3600") })
@@ -278,7 +278,7 @@ func TestASignInThatIsNotFinishedIsSignedOut(t *testing.T) {
 	})
 	fails.Store(true)
 	bring := func() PairingState {
-		_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491155550100"}`)
+		_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491100000100"}`)
 		_, state, _ = b.step("POST", "/sessions/pending/"+state.Pairing, `{"code":"12345"}`)
 		return state
 	}
@@ -313,7 +313,7 @@ func TestACodeIsSentAgain(t *testing.T) {
 		}
 		return nil, tgerr.New(406, "SEND_CODE_UNAVAILABLE")
 	})
-	_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491155550100"}`)
+	_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491100000100"}`)
 	if state.Status != pairNeedsCode || state.Code.Type != "sms" || state.Code.Length != 0 {
 		t.Fatalf("answered %+v", state)
 	}
@@ -664,7 +664,7 @@ func TestAFloodByQRIsRemembered(t *testing.T) {
 		t.Errorf("Telegram is asked %d times", n)
 	}
 	f.takesCode("12345", false)
-	if state := pair(`,"phone_number":"5491155550100"`); state.Status != pairNeedsCode {
+	if state := pair(`,"phone_number":"5491100000100"`); state.Status != pairNeedsCode {
 		t.Errorf("by number, a pairing answers %+v", state)
 	}
 
@@ -817,7 +817,7 @@ func TestPairingAgainGoesOnWhereTheSessionWas(t *testing.T) {
 	before := first.Device
 
 	moved := *f.account
-	moved.Phone = "5491166660200"
+	moved.Phone = "5491100000200"
 	when(f, func(*tg.UsersGetUsersRequest) (bin.Encoder, error) {
 		return &tg.UserClassVector{Elems: []tg.UserClass{&moved}}, nil
 	})
@@ -857,7 +857,7 @@ func TestPairingAgainGoesOnWhereTheSessionWas(t *testing.T) {
 func TestAPairingIsKeptWholeOnceTheStoreTakesIt(t *testing.T) {
 	b, f := newWiredBridge(t)
 	f.takesCode("12345", false)
-	_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491155550100"}`)
+	_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491100000100"}`)
 	if _, err := b.store.DB.Exec(`alter table bridge_sessions rename to elsewhere`); err != nil {
 		t.Fatal(err)
 	}

@@ -261,7 +261,7 @@ func TestAFrozenAccountIsRestricted(t *testing.T) {
 		}}}, nil
 	})
 	f.takesCode("12345", false)
-	_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491155550100"}`)
+	_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491100000100"}`)
 	b.step("POST", "/sessions/pending/"+state.Pairing, `{"code":"12345"}`)
 	session := b.Get(testKey)
 	eventually(t, "it is restricted, and says so", func() bool {

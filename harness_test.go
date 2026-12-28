@@ -22,7 +22,7 @@ const (
 	testAddress = "777000111"
 	testOwner   = "acme"
 	testUser    = int64(777000111) // the account's own user id, which is its address
-	testPhone   = "5491155550100"
+	testPhone   = "5491100000100"
 )
 
 var testKey = sessionKey{owner: testOwner, address: testAddress}

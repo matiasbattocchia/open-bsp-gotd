@@ -222,7 +222,7 @@ sees the other's traffic or acknowledgements.
 ### Naming a session
 
 `{session}` in a path is the session's name. A bridge's is `<address>@<owner>`,
-the owner percent-encoded: `5491155550100@acme`. It is answered as `session` when
+the owner percent-encoded: `5491100000100@acme`. It is answered as `session` when
 the session is opened, by pairing or by import, and carried by every batch and word.
 
 A server may answer `session` with a name of its own that holds no number, so that
@@ -240,7 +240,7 @@ one owner holds the account, and answer `409 ambiguous_session` once two do.
 {
   "owner": "acme",
   "agent_id": "",
-  "phone_number": "5491155550100",
+  "phone_number": "5491100000100",
   "delivery": "pull",
   "no_history": true,
   "window_hours": 72,
@@ -348,10 +348,10 @@ A pairing by another owner never touches the first owner's session.
 
 ```json
 {
-  "session": "5491155550100@acme",
+  "session": "5491100000100@acme",
   "owner": "acme",
-  "address": "5491155550100",
-  "phone": "5491155550100",
+  "address": "5491100000100",
+  "phone": "5491100000100",
   "agent_id": "",
   "delivery": "pull",
   "state": "connected",
@@ -457,10 +457,10 @@ id, or drops it: once acknowledged, it does not come again.
 
 ```json
 {
-  "session": "5491155550100@acme",
+  "session": "5491100000100@acme",
   "items": [
-    {"cursor": "1842", "type": "batch", "body": {"session": "5491155550100@acme", "organization_address": "5491155550100", "messages": [ … ]}},
-    {"cursor": "1843", "type": "event", "body": {"id": "5f0c2b7e91a4d368", "timestamp": "2026-12-14T10:40:33Z", "event": "gap", "session": "5491155550100@acme", "owner": "acme", "organization_id": "acme", "address": "5491155550100", "extra": { … }}}
+    {"cursor": "1842", "type": "batch", "body": {"session": "5491100000100@acme", "organization_address": "5491100000100", "messages": [ … ]}},
+    {"cursor": "1843", "type": "event", "body": {"id": "5f0c2b7e91a4d368", "timestamp": "2026-12-14T10:40:33Z", "event": "gap", "session": "5491100000100@acme", "owner": "acme", "organization_id": "acme", "address": "5491100000100", "extra": { … }}}
   ],
   "cursor": "1843",
   "filter_revision": "9f2c41d0"
@@ -505,7 +505,7 @@ Content-Type: application/json
 ```
 
 ```json
-{"session": "5491155550100@acme", "items": [ … ], "cursor": "1843", "filter_revision": "9f2c41d0"}
+{"session": "5491100000100@acme", "items": [ … ], "cursor": "1843", "filter_revision": "9f2c41d0"}
 ```
 
 `<token>` is the one that calls to the bridge carry.
@@ -558,7 +558,7 @@ statuses, edits and revokes beside them may be of those.
 
 **A status** (`statuses`) says a message was sent, delivered, read or played. In a
 direct chat each is a time (`{"read": "…"}`); in a group, the time of each reader by
-address (`{"read": {"5491166660200": "…"}}`), or the time alone where the platform
+address (`{"read": {"5491100000200": "…"}}`), or the time alone where the platform
 does not say whose it was. `by`, on both platforms, is who read or played it: the
 account itself, on another of its devices, or the other side of a direct chat. A
 consumer reads it there, and never in the message's id.
@@ -752,9 +752,9 @@ loss is found:
 
 ```json
 {"id": "5f0c2b7e91a4d368", "timestamp": "2026-12-14T10:40:33Z",
- "event": "gap", "session": "5491155550100@acme", "owner": "acme", "organization_id": "acme", "address": "5491155550100",
+ "event": "gap", "session": "5491100000100@acme", "owner": "acme", "organization_id": "acme", "address": "5491100000100",
  "extra": {"cause": "window", "from": "2026-12-14T09:12:00Z", "to": "2026-12-14T10:40:31Z", "count": 312,
-           "chats": ["120363000000000001@g.us", "5491166660200"]}}
+           "chats": ["120363000000000001@g.us", "5491100000200"]}}
 ```
 
 | `cause` | Platform | What was lost |
@@ -792,7 +792,7 @@ throw away.
   "revision": "9f2c41d0",
   "mode": "all",
   "watch": ["120363000000000001@g.us"],
-  "ignore": ["5491166660200"],
+  "ignore": ["5491100000200"],
   "watch_only": {"broadcast": true, "min_members": 50}
 }
 ```
@@ -896,7 +896,7 @@ A refused chat yields one content-free entry in the batch's `chat_seen` feed,
 so that a consumer can offer it to be watched:
 
 ```json
-{"session": "5491155550100@acme", "organization_address": "5491155550100",
+{"session": "5491100000100@acme", "organization_address": "5491100000100",
  "chat_seen": [{"address": "-4123456789", "kind": "group", "name": "Suppliers",
                 "members": 14, "last_activity": "2026-12-17T10:02:11Z",
                 "ignored": false, "reason": "first"}]}
@@ -978,7 +978,7 @@ a native id (`people.kinds`), or `self` for the account itself:
 
 ```json
 {
-  "address": "5491166660200",
+  "address": "5491100000200",
   "on_platform": true,
   "name": "Ana Pérez",
   "username": null,
@@ -1023,8 +1023,8 @@ where the platform has them.
 `GET /sessions/{session}/chats/{chat}/members`:
 
 ```json
-{"members": [{"address": "5491166660200", "name": "Ana Pérez", "role": "admin",
-              "joined_at": "2026-03-02T14:11:09Z", "invited_by": "5491177770300"}],
+{"members": [{"address": "5491100000200", "name": "Ana Pérez", "role": "admin",
+              "joined_at": "2026-03-02T14:11:09Z", "invited_by": "5491100000300"}],
  "next_cursor": null, "complete": true, "hidden": false}
 ```
 
@@ -1162,7 +1162,7 @@ Idempotency-Key: 7f3a9c2e-6b1d-4e8a-9c0f-2d5b8e1a4c60
 
 ```json
 {"type": "message",
- "record": {"id": "msg_81", "organization_address": "5491155550100", "conversation_address": "5491166660200",
+ "record": {"id": "msg_81", "organization_address": "5491100000100", "conversation_address": "5491100000200",
             "content": {"type": "text", "text": "See you at 5"}}}
 ```
 

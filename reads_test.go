@@ -30,7 +30,7 @@ func (f *fakeTelegram) goesBy() {
 		return &tg.ContactsResolvedPeer{Peer: withBea(), Users: users}, nil
 	})
 	when(f, func(req *tg.ContactsResolvePhoneRequest) (bin.Encoder, error) {
-		if req.Phone != "5491166660200" {
+		if req.Phone != "5491100000200" {
 			return nil, tgerr.New(400, "PHONE_NOT_OCCUPIED")
 		}
 		return &tg.ContactsResolvedPeer{Peer: withBea(), Users: users}, nil
@@ -54,7 +54,7 @@ func TestAPersonIsReadByIdHandleOrNumber(t *testing.T) {
 		}
 		return &tg.UsersUserFull{FullUser: tg.UserFull{ID: user.ID, About: about}, Users: []tg.UserClass{&user}}, nil
 	})
-	for _, who := range []string{"5001", "@Bea", "%2B5491166660200", "@bea"} {
+	for _, who := range []string{"5001", "@Bea", "%2B5491100000200", "@bea"} {
 		code, body := b.read("/people/" + who)
 		if code != 200 || !strings.HasPrefix(body, `{"address":"5001","on_platform":true,"name":"Bea Ruiz","username":"bea","profile":{"about":"tea"`) {
 			t.Errorf("%s is %d %s", who, code, body)
@@ -122,7 +122,7 @@ func TestTheAddressBookIsSearched(t *testing.T) {
 	session, f := b.talking("acme")
 	when(f, func(*tg.ContactsGetContactsRequest) (bin.Encoder, error) {
 		return &tg.ContactsContacts{Users: []tg.UserClass{
-			&tg.User{ID: 1, AccessHash: 1, FirstName: "José", LastName: "de la Peña", Contact: true, Phone: "5491166660200"},
+			&tg.User{ID: 1, AccessHash: 1, FirstName: "José", LastName: "de la Peña", Contact: true, Phone: "5491100000200"},
 			&tg.User{ID: 2, AccessHash: 1, FirstName: "Josefina", Contact: true, Phone: "15550001"},
 			&tg.User{ID: 3, AccessHash: 1, FirstName: "Bea", Username: "bruiz99", Contact: true},
 		}}, nil

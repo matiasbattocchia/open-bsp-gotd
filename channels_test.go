@@ -130,7 +130,7 @@ func TestARuleNamesChatsByWhatItemsCallThem(t *testing.T) {
 	if _, body := b.request("GET", "/sessions/"+testKey.String()+"/filter", ""); !strings.Contains(string(body), `"watch":["self"]`) {
 		t.Errorf("the rule reads back as %s", body)
 	}
-	for _, ref := range []string{"@bea", "+" + testPhone, "+5491166660200", "me", "Bea", "-", "12a", ""} {
+	for _, ref := range []string{"@bea", "+" + testPhone, "+5491100000200", "me", "Bea", "-", "12a", ""} {
 		rule := `{"revision":"x","mode":"none","watch":["` + ref + `"]}`
 		if resp, body := b.request("PUT", "/sessions/"+testKey.String()+"/filter", rule); resp.StatusCode != http.StatusUnprocessableEntity {
 			t.Errorf("a rule that names %s answered %d %s", ref, resp.StatusCode, body)

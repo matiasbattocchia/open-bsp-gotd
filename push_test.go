@@ -435,7 +435,7 @@ func TestAPairingSaysWhereItsStreamIsPosted(t *testing.T) {
 	pair := func(delivery string) *Session {
 		t.Helper()
 		f.takesCode("12345", false)
-		_, state, _ := b.step("POST", "/sessions", `{"owner":"acme","phone_number":"5491155550100",`+delivery+`}`)
+		_, state, _ := b.step("POST", "/sessions", `{"owner":"acme","phone_number":"5491100000100",`+delivery+`}`)
 		status, state, _ := b.step("POST", "/sessions/pending/"+state.Pairing, `{"code":"12345"}`)
 		if status != http.StatusOK || state.Status != pairPaired {
 			t.Fatalf("the pairing answered %d %+v", status, state)

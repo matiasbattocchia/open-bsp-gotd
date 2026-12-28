@@ -97,7 +97,7 @@ func TestARefusedDispatchIsLoggedWithoutItsWords(t *testing.T) {
 	answers := fmt.Sprintf(`{"type":"text","text":"my password is hunter2","re_message_id":%q}`, external("5003", 5))
 	for body, says := range map[string][]string{
 		saying("5003", answers):                       {"record=r1", "status=422", "code=invalid"},
-		saying("+5491166660200", text("Call me now")): {"record=r1", "status=422", "code=refused"},
+		saying("+5491100000200", text("Call me now")): {"record=r1", "status=422", "code=refused"},
 		saying(beaChat, text("Call me now")):          {"record=r1", "status=422", "code=refused", "telegram=CHAT_WRITE_FORBIDDEN"},
 	} {
 		line := refused(body)
@@ -106,7 +106,7 @@ func TestARefusedDispatchIsLoggedWithoutItsWords(t *testing.T) {
 				t.Errorf("the log does not say %s: %s", words, line)
 			}
 		}
-		for _, words := range []string{"hunter2", "Option 1", "Call me", "5491166660200"} {
+		for _, words := range []string{"hunter2", "Option 1", "Call me", "5491100000200"} {
 			if strings.Contains(line, words) {
 				t.Errorf("the log says %q: %s", words, line)
 			}

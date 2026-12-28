@@ -557,7 +557,7 @@ a cell says what is Telegram's own.
 - **A chat the account never met** cannot be written to: Telegram takes nobody's
   id without the access hash that comes with meeting them. It answers `404
   unknown_peer`, and may be sent again: a handle or a number (`@ana`,
-  `+5491166660200`) meets them.
+  `+5491100000200`) meets them.
 - **A resend that Telegram refuses** (`RANDOM_ID_DUPLICATE`, after a crash between
   a send and its answer, or an answer that was lost) went out the first time.
   Telegram does not say as which message, so the bridge looks for it among the

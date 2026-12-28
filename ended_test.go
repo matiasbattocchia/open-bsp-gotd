@@ -473,7 +473,7 @@ func TestASealerOutOfReachHoldsNothingUp(t *testing.T) {
 	b.store.sealer = sealer
 	when(f, func(*tg.AuthLogOutRequest) (bin.Encoder, error) { return &tg.AuthLoggedOut{}, nil })
 	session := b.signIn(f, "acme")
-	const ask = `{"delivery":"pull","owner":"acme","phone_number":"5491155550100"}`
+	const ask = `{"delivery":"pull","owner":"acme","phone_number":"5491100000100"}`
 
 	sealer.broken.Store(true)
 	codes := f.count("auth.sendCode")
