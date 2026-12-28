@@ -197,8 +197,8 @@ func TestAHistoryRequestIsServedThroughTheStream(t *testing.T) {
 	if code != http.StatusAccepted || id == "" {
 		t.Fatalf("a request answered %d", code)
 	}
-	if code, _, why := b.asksHistory(forumChat, `{"count":5}`); code != 409 || why != "in_flight" {
-		t.Errorf("a second one on the chat answered %d %s", code, why)
+	if code, first, why := b.asksHistory(forumChat, `{"count":5}`); code != 409 || why != "in_flight" || first != id {
+		t.Errorf("a second one on the chat answered %d %s, of request %q", code, why, first)
 	}
 	if err := b.serveRequests(b.ctx, session); err == nil {
 		t.Fatal("a page that failed is taken for one that landed")

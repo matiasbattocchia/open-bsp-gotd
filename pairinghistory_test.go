@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -57,6 +60,33 @@ func (b *bridge) wroteTo(chat tg.PeerClass, n int, ago time.Duration) (msgs []tg
 	return msgs
 }
 
+// pairedFor has a pairing made now ask for the history of chats since back ago, and reads
+// the chat list, which asks for it chat by chat. The stream is empty after it.
+func (b *bridge) pairedFor(session *Session, f *fakeTelegram, back time.Duration, chats map[string][]tg.MessageClass) {
+	b.t.Helper()
+	f.has(b, chats)
+	if err := owePast(b.ctx, b.store.DB, session.key().String(), b.now().Add(-back), b.now()); err != nil {
+		b.t.Fatal(err)
+	}
+	if err := b.readChatList(b.ctx, session); err != nil {
+		b.t.Fatal(err)
+	}
+	b.drain(session)
+}
+
+// asked are the chats the session has a request running on, in the order they are served.
+func (b *bridge) asked(session *Session) (chats []string) {
+	b.t.Helper()
+	running, err := b.store.historyRequests(b.ctx, session.key().String())
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	for _, req := range running {
+		chats = append(chats, req.chat)
+	}
+	return chats
+}
+
 // reads serves the session's requests to a consumer that reads only when the bridge waits
 // for it, and answers what it read, in order, and the most items it found owed.
 func (b *bridge) reads(session *Session) (items []StreamItem, most int) {
@@ -102,14 +132,7 @@ func TestAPairingBringsTheHistoryItAskedFor(t *testing.T) {
 	old := b.wrote(0, inTeam(), bea.ID, "older than it asked")
 	old.Date = b.date() - int((31 * day).Seconds())
 	chats[teamChat] = append(chats[teamChat], old)
-	f.has(b, chats)
-	if err := owePast(b.ctx, b.store.DB, session.key().String(), b.now().Add(-30*day)); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.readChatList(b.ctx, session); err != nil {
-		t.Fatal(err)
-	}
-	b.drain(session)
+	b.pairedFor(session, f, 30*day, chats)
 
 	b.restart()
 	session = b.Get(testKey)
@@ -158,15 +181,217 @@ func TestAPairingBringsTheHistoryItAskedFor(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{fmt.Sprintln(teamChat, 4, "since"), fmt.Sprintln(forumChat, 950, "start")}; !slices.Equal(ends, want) {
+	if want := []string{fmt.Sprintln(forumChat, 950, "start"), fmt.Sprintln(teamChat, 4, "since")}; !slices.Equal(ends, want) {
 		t.Errorf("it ended %q", ends)
 	}
 
 	if err := b.readChatList(b.ctx, session); err != nil {
 		t.Fatal(err)
 	}
-	if again, err := b.store.historyRequests(b.ctx, session.key().String()); err != nil || len(again) != 0 {
-		t.Errorf("the next list asks for %+v (%v)", again, err)
+	if again := b.asked(session); len(again) != 0 {
+		t.Errorf("the next list asks for %v", again)
+	}
+}
+
+// What is said after a pairing comes live, unread and with its file, and the pairing's
+// history ends where that begins: at a message said before the chat list was read, by a
+// bridge that failed to read it and started again, as at one said after. Catches a message
+// brought twice, the second time as read.
+func TestAPairingsHistoryEndsWhereTheLiveBegins(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	chats := map[string][]tg.MessageClass{teamChat: b.wroteTo(inTeam(), 3, time.Hour), forumChat: b.wroteTo(inForum(), 3, time.Hour)}
+	if err := owePast(b.ctx, b.store.DB, session.key().String(), b.now().Add(-30*24*time.Hour), b.now()); err != nil {
+		t.Fatal(err)
+	}
+	when(f, func(*tg.MessagesGetDialogsRequest) (bin.Encoder, error) { return nil, errors.New("the line went dead") })
+	if err := b.readChatList(b.ctx, session); err == nil {
+		t.Fatal("a list that failed is taken for one that was read")
+	}
+	live := map[string]bool{}
+	says := func(id int, chat tg.PeerClass) {
+		b.pass(time.Minute)
+		msg := b.withFile(id, chat, 5, "new")
+		b.hears(session, message(msg))
+		live[session.messageID(peerAddress(chat), id)] = true
+		chats[peerAddress(chat)] = append([]tg.MessageClass{msg}, chats[peerAddress(chat)]...)
+	}
+	says(8, inTeam())
+	says(9, inTeam())
+	b.restart()
+	session = b.Get(testKey)
+	f = b.answering(session)
+	f.has(b, chats)
+	if err := b.readChatList(b.ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	says(10, inTeam())
+	says(4, inForum())
+
+	items, _ := b.reads(session)
+	times := map[string]int{}
+	for _, batch := range b.batchesIn(items) {
+		for _, line := range batch.Messages {
+			times[line.ExternalID]++
+			if read := line.Status["read"] != nil; live[line.ExternalID] == read || live[line.ExternalID] == batch.History {
+				t.Errorf("a message, live %t, came as history %t: %s", live[line.ExternalID], batch.History, jsonOf(t, line))
+			}
+		}
+	}
+	if len(times) != 10 || slices.Max(slices.Collect(maps.Values(times))) != 1 {
+		t.Errorf("the messages came %v times", times)
+	}
+}
+
+// What a consumer asks for itself comes before what its pairing asked for, on a stream that
+// is not read too, and after a page of it failed as before. One on a chat the pairing's runs
+// on is told which that is. Catches a request that waits until the account is imported.
+func TestAConsumersRequestComesBeforeItsPairings(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	b.pairedFor(session, f, 30*24*time.Hour, map[string][]tg.MessageClass{
+		forumChat: b.wroteTo(inForum(), 1500, 0), teamChat: b.wroteTo(inTeam(), 300, time.Hour), beaChat: b.wroteTo(withBea(), 250, 40*24*time.Hour),
+	})
+	running, err := b.store.historyRequests(b.ctx, session.key().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, id, why := b.asksHistory(teamChat, `{"count":5}`); code != 409 || why != "in_flight" || id != running[1].id {
+		t.Errorf("a chat its pairing's request runs on answered %d %s, of request %q", code, why, id)
+	}
+	if code, _, _ := b.asksHistory(beaChat, `{"count":150}`); code != http.StatusAccepted {
+		t.Fatalf("a request answered %d", code)
+	}
+	if asked := b.asked(session); !slices.Equal(asked, []string{beaChat, forumChat, teamChat}) {
+		t.Errorf("the turns are %v", asked)
+	}
+
+	history, failed := f.answers["messages.getHistory"], false
+	f.answers["messages.getHistory"] = func(req bin.Object, key string) (bin.Encoder, error) {
+		if _, direct := req.(*tg.MessagesGetHistoryRequest).Peer.(*tg.InputPeerUser); direct && !failed {
+			failed = true
+			return nil, errors.New("the line went dead")
+		}
+		return history(req, key)
+	}
+	enough, stop := context.WithCancel(b.ctx)
+	defer stop()
+	began := b.now()
+	b.limits.sleep = func(ctx context.Context, d time.Duration) error { // and nobody reads
+		if b.pass(d); b.now().Sub(began) > 2*HISTORY_RETRY {
+			stop()
+		}
+		return ctx.Err()
+	}
+	if err := b.serveRequests(enough, session); err == nil {
+		t.Fatal("the pairing's history ended with nobody to read it")
+	}
+	var done []string
+	for _, word := range b.words(session) {
+		done = append(done, fmt.Sprint(word.Event, " ", word.Extra["chat"], " ", word.Extra["messages"]))
+	}
+	if !slices.Equal(done, []string{"history_done " + beaChat + " 150"}) {
+		t.Errorf("after two minutes the stream says %v", done)
+	}
+	if asked := b.asked(session); !slices.Equal(asked, []string{forumChat, teamChat}) {
+		t.Errorf("after two minutes it still asks for %v", asked)
+	}
+}
+
+// A consumer away for longer than its window loses what the stream held, and no more of its
+// pairing's history, however long it is away: the gap that says so waits for it, and the
+// import with that. Catches an account imported into a stream nobody reads.
+func TestAPairingsHistoryWaitsForAConsumerThatIsAway(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	const all = 2000
+	b.pairedFor(session, f, 30*24*time.Hour, map[string][]tg.MessageClass{forumChat: b.wroteTo(inForum(), all, 0)})
+	var items []StreamItem
+	read := func() {
+		owed := b.items(session)
+		items = append(items, owed...)
+		b.acknowledges(session, owed)
+	}
+	windows := 0
+	b.limits.sleep = func(ctx context.Context, d time.Duration) error {
+		if d != HISTORY_AHEAD_WAIT {
+			return ctx.Err()
+		}
+		if windows == 5 {
+			read()
+			return ctx.Err()
+		}
+		windows++
+		b.pass(13 * time.Hour)
+		b.stream.sweep(b.ctx)
+		return ctx.Err()
+	}
+	if err := b.serveRequests(b.ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	read()
+	came := 0
+	for _, batch := range b.batchesIn(items) {
+		came += len(batch.Messages)
+	}
+	if lost := all - came; windows != 5 || lost == 0 || lost > (HISTORY_AHEAD+1)*HISTORY_PAGE {
+		t.Errorf("away for %d windows, it lost %d messages of %d", windows, lost, all)
+	}
+}
+
+// A chat the rule cannot judge as the list is read, for want of its size, is asked for all
+// the same, and judged as its turn comes. Catches one that is left out for good.
+func TestAPairingsHistoryIsAskedForOfAChatNotJudgedYet(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	b.rule(session, `{"revision":"r1","mode":"all","watch_only":{"min_members":1000}}`)
+	tells := false
+	when(f, func(*tg.ChannelsGetFullChannelRequest) (bin.Encoder, error) {
+		if !tells {
+			return nil, errors.New("the line went dead")
+		}
+		full := &tg.ChannelFull{ID: forum.ID, ChatPhoto: &tg.PhotoEmpty{}}
+		full.SetParticipantsCount(300)
+		return &tg.MessagesChatFull{FullChat: full}, nil
+	})
+	b.pairedFor(session, f, 30*24*time.Hour, map[string][]tg.MessageClass{forumChat: b.wroteTo(inForum(), 20, 0)})
+	if asked := b.asked(session); !slices.Equal(asked, []string{forumChat}) {
+		t.Fatalf("with a chat's size not told, it asks for %v", asked)
+	}
+	tells = true
+	items, _ := b.reads(session)
+	came := 0
+	for _, batch := range b.batchesIn(items) {
+		came += len(batch.Messages)
+	}
+	if came != 20 {
+		t.Errorf("once told, it brought %d messages", came)
+	}
+}
+
+// A chat where Telegram hands out codes is never asked for, with a store that answers
+// nothing as the rest are. Catches one named by the word its request ends with.
+func TestAPairingsHistoryNamesNoChatOfCodes(t *testing.T) {
+	b := newBridge(t)
+	session, _ := b.talking("acme")
+	b.met(session)
+	states, newest := map[string]*chatState{}, map[string]int{}
+	for _, chat := range append([]string{teamChat}, codeChats...) {
+		states[chat], newest[chat] = &chatState{Listed: true, LastAt: millis(b.now())}, 1
+	}
+	broken, cut := context.WithCancel(b.ctx)
+	cut()
+	r := b.newRun(session, nil, nil)
+	b.askPast(broken, r, states, newest, 1)
+	if err := r.write(b.ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if asked := b.asked(session); !slices.Equal(asked, []string{teamChat}) {
+		t.Errorf("it asks for %v", asked)
 	}
 }
 
@@ -207,7 +432,7 @@ func TestAPairingAsksForTheHistoryItsFieldsSay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := owePast(b.ctx, b.store.DB, other, time.Time{}); err != nil {
+	if err := owePast(b.ctx, b.store.DB, other, time.Time{}, b.now()); err != nil {
 		t.Fatal(err)
 	}
 	if left, err := b.store.historyRequests(b.ctx, other); err != nil || len(left) != 1 || left[0].id != "theirs" {

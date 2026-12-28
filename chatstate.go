@@ -63,8 +63,10 @@ type chatState struct {
 	Linked      string `json:"linked,omitempty"`
 
 	// Under the chat list's key alone (chatlist.go), the history a pairing asked for: from
-	// then on, in milliseconds, until it is asked for chat by chat (historyrequest.go).
+	// then on, in milliseconds, until it is asked for chat by chat (historyrequest.go); and
+	// when the pairing was made.
 	HistorySince int64 `json:"history_since,omitempty"`
+	PairedAt     int64 `json:"paired_at,omitempty"`
 }
 
 // The keys the mute of each kind of chat is kept under, for the chats with no

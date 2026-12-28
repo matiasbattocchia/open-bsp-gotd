@@ -79,7 +79,7 @@ func (m *Manager) readChatListNow(ctx context.Context, session *Session, under c
 	if err := m.inTurn(ctx, session, func(r *run) error { return r.foldersAre(ctx, folders) }); err != nil {
 		return err
 	}
-	seen := make(map[string]bool)
+	seen := make(map[string]int) // each chat on it, and its newest message
 	for _, archive := range []int{0, folderArchive} {
 		if err := m.readChatFolder(ctx, session, api, under, archive, seen); err != nil {
 			return err
@@ -92,7 +92,7 @@ func (m *Manager) readChatListNow(ctx context.Context, session *Session, under c
 	}
 	return m.inTurn(ctx, session, func(r *run) error {
 		for chat, state := range states { // the ones taken off the list since
-			if !state.Listed || seen[chat] {
+			if _, listed := seen[chat]; listed || !state.Listed {
 				continue
 			}
 			now, err := r.chatState(ctx, chat)
@@ -107,6 +107,15 @@ func (m *Manager) readChatListNow(ctx context.Context, session *Session, under c
 			return err
 		}
 		if list.HistorySince > 0 {
+			live, err := m.store.saidSince(ctx, session.key().String(), fromMillis(list.PairedAt).Truncate(time.Second))
+			if err != nil {
+				return err
+			}
+			for chat, newest := range seen {
+				if first, said := live[chat]; said && first <= newest {
+					seen[chat] = first - 1
+				}
+			}
 			m.askPast(ctx, r, states, seen, list.HistorySince)
 		}
 		r.change(chatListKey, chatState{ReadAt: millis(m.now())})
@@ -154,7 +163,7 @@ func (m *Manager) readMutes(ctx context.Context, session *Session, api *tg.Clien
 // readChatFolder reads the list's chats, or the archive's, page by page. Telegram
 // goes on from the last chat of a page by its newest message, its date and its
 // chat, a service message's as any other's.
-func (m *Manager) readChatFolder(ctx context.Context, session *Session, api *tg.Client, under calls, archive int, seen map[string]bool) error {
+func (m *Manager) readChatFolder(ctx context.Context, session *Session, api *tg.Client, under calls, archive int, seen map[string]int) error {
 	req := &tg.MessagesGetDialogsRequest{OffsetPeer: &tg.InputPeerEmpty{}, Limit: CHAT_LIST_PAGE}
 	req.SetFolderID(archive)
 	for {
@@ -178,10 +187,13 @@ func (m *Manager) readChatFolder(ctx context.Context, session *Session, api *tg.
 			dates := datesOf(page)
 			for _, class := range page.GetDialogs() {
 				dialog, ok := class.(*tg.Dialog)
-				if !ok || seen[peerAddress(dialog.Peer)] {
+				if !ok {
 					continue
 				}
-				seen[peerAddress(dialog.Peer)] = true
+				if _, again := seen[peerAddress(dialog.Peer)]; again {
+					continue
+				}
+				seen[peerAddress(dialog.Peer)] = dialog.TopMessage
 				fresh++
 				if err := r.listed(ctx, dialog, archive, unix(dates[messageKey{peerAddress(dialog.Peer), dialog.TopMessage}])); err != nil {
 					return err

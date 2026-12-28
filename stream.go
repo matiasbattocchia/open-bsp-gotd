@@ -454,12 +454,31 @@ func (s *Stream) Holds(ctx context.Context, session string) (bool, error) {
 	return err == nil, err
 }
 
-// Owes answers whether session's stream has more than most items to read.
-func (s *Stream) Owes(ctx context.Context, session string, most int) (bool, error) {
-	var owed int
-	err := s.db.QueryRowContext(ctx, `
-		select count(*) from (select 1 from bridge_stream where session = $1 limit $2) as owed`, session, most+1).Scan(&owed)
-	return owed > most, err
+// Behind answers whether session's consumer has more than most items to read, or a gap: it
+// is away, for so long that items were dropped, and what is added now would be dropped too.
+func (s *Stream) Behind(ctx context.Context, session string, most int) (bool, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		select case when kind = $2 then payload else '' end from bridge_stream
+		where session = $1 order by id limit $3`, session, itemEvent, most+1)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	owed := 0
+	for rows.Next() {
+		var (
+			payload string
+			word    SessionEvent
+		)
+		if err := rows.Scan(&payload); err != nil {
+			return false, err
+		}
+		if json.Unmarshal([]byte(payload), &word) == nil && word.Event == "gap" {
+			return true, nil
+		}
+		owed++
+	}
+	return owed > most, rows.Err()
 }
 
 // Medium is the medium kept under id for session, or nil once it is gone: its

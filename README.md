@@ -170,7 +170,8 @@ are asked for one by one, or it is paired again.
 v0.3.0 opens the store of any version as it is, with no account paired again, and serves
 contract 2.3 ([Since 2.2](API.md#since-22)). An earlier version, gone back to, takes the
 store up again: a pairing's history not all brought by then goes on there with its files,
-and as fast as Telegram answers it.
+and as fast as Telegram answers it. One gone back to before the account's chat list was
+read, seconds after the pairing, brings none of it, and neither does v0.3.0 after it.
 
 ## Upgrading to v0.2.1
 

@@ -193,7 +193,7 @@ sent nothing. `capability` comes with `501`.
 | 405 | `method_not_allowed` | The path is a route's, and takes the methods `Allow` lists |
 | 409 | `push_session` | A pull read of a session that pushes |
 | 409 | `ambiguous_session` | A contract 1 route named an address that two owners hold |
-| 409 | `in_flight` | The same idempotency key, or a history request on the same chat, is running |
+| 409 | `in_flight` | The same idempotency key, or a history request on the same chat ([History](#history)), is running |
 | 409 | `outside_filter` | A send or a history request into a chat the rule refuses; watching the chat lets it through. A forward out of a chat on `ignore` ([Watch it first](#watch-it-first)). The platform may refuse a send still: in a channel the account only follows, admins alone write |
 | 409 | `revision_conflict`, `session_exists`, `not_awaiting`, `no_anchor` | See their sections |
 | 413 | `too_large` | A medium over the `max_bytes` asked for; a request whose body is over 4 MB |
@@ -1130,11 +1130,21 @@ what it was, and no bytes.
 - On WhatsApp the phone sends it, in its own order and as much as it keeps. No word says
   that it is over.
 - On Telegram the bridge asks for it, once it has read the account's chat list: a request
-  of its own, as below, for each chat with traffic since then, the latest chat first. So
-  its batches carry a `request`, which the consumer did not make, and each chat ends in
-  its `history_done`. It goes as fast as the consumer reads, so that a live message never
-  waits behind the import. Pairing again asks anew, by what the new pairing says, for
-  whatever the old one had yet to bring.
+  of its own, as below, for each chat with traffic since then, one chat after another and
+  the latest first. So its batches carry a `request`, which the consumer did not make, and
+  each chat ends in its `history_done`.
+  - It ends where what came live since the pairing begins: a message told unread is not
+    told again as read, but for one that Telegram tells of just as the list is read.
+  - What the consumer asks for itself comes before it. A chat that such a request is
+    running on when the list is read is left to that request, as far as that goes back.
+  - It goes as fast as the consumer reads, so that a live message never waits behind the
+    import. Past [the window](#the-delivery-window) what waits is dropped like anything
+    else, a [`gap`](#gaps) says so, and the import goes on once that is read. A
+    `history_done` counts the messages put on the stream, not the ones read.
+  - Pairing again asks for all of it anew, by what the new pairing says, with what the old
+    one had brought already.
+  - Moving the session elsewhere ([below](#moving-a-session-import-start-release)) leaves
+    behind whatever was not brought yet.
 
 **A page** (`history.read: "page"`):
 
@@ -1179,7 +1189,9 @@ The messages arrive on the stream as batches with `history: true` and
 A bridge that serves pages may serve requests too (Telegram's does), so a
 consumer can take history from both bridges one way.
 
-One request per chat runs at a time; another answers `409 in_flight`. A chat
+One request per chat runs at a time; another answers `409 in_flight`, on Telegram with
+the running one's id as `request`: it may be one the pairing asked for, and its
+`history_done` says when the chat can be asked again. A chat
 the bridge has never seen answers `409 no_anchor` where the request needs one.
 History messages overlap live ones; a consumer deduplicates them by external
 id.
@@ -1595,6 +1607,9 @@ moves between holders without pairing again.
 - `state` is where the last holder was in the platform's updates. Without it the
   session starts from the moment it is started, and what was said between the two
   is not delivered.
+- An import brings no history: `history_since` and `no_history` are ignored, and what a
+  pairing's history had yet to bring where the session was is not asked for here. A chat's
+  is asked for by itself ([History](#history)).
 - `address` is the account's, as its pairing would answer it; `delivery`,
   `webhook_url`, `limit`, `window_hours`, `filter` and `agent_id` are a pairing's.
   Whose the keys are, the platform says when the session first connects, since its last
@@ -1684,6 +1699,7 @@ serve.
 | | WhatsApp | Telegram |
 |---|---|---|
 | `history.at_pairing`, and with it `history_since` and `no_history` ([History](#history)) | as at 2.2 | yes. At 2.2 it is `false`, both fields are ignored and a pairing brings nothing. **A pairing that names neither now brings 60 days** |
+| `request` on a history request's `409 in_flight` ([History](#history)) | no | yes |
 
 ## Since 2.1
 

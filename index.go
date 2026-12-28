@@ -157,6 +157,27 @@ func (s *Store) chatOf(ctx context.Context, session string, id int) (string, err
 	return chat, nil
 }
 
+// saidSince is the first message of each chat that was delivered of those sent at or after
+// at, by its number.
+func (s *Store) saidSince(ctx context.Context, session string, at time.Time) (map[string]int, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		select chat, min(id) from bridge_messages where session = $1 and at >= $2 and said group by chat`,
+		session, millis(at))
+	if err != nil {
+		return nil, fmt.Errorf("read what was said since %s: %w", stamp(at), err)
+	}
+	defer rows.Close()
+	first := make(map[string]int)
+	for rows.Next() {
+		var message messageKey
+		if err := rows.Scan(&message.chat, &message.id); err != nil {
+			return nil, err
+		}
+		first[message.chat] = message.id
+	}
+	return first, rows.Err()
+}
+
 // holding is the message that carries a medium, a poll's say, by what the index
 // remembers it as.
 func (r *run) holding(ctx context.Context, medium string) (at messageKey, found bool, err error) {

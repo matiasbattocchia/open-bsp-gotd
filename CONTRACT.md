@@ -528,15 +528,21 @@ session moves by handing it over (API.md, Moving a session).
   in is `read`; what the account sent is `read` as far as the other side has
   read, else `sent`. Its media are served like any, for the session's window.
 - **A history request** is served from the same pages, one of the session's
-  requests after another, a page each, waiting out every flood. It goes on where
+  requests after another, a page each, waiting out every flood. A page that failed is
+  asked for again after a minute. It goes on where
   it was after a restart. The rule judges the chat again with each page: a chat
   let go meanwhile ends it, `refused`.
 - **A pairing's history** is requests of the bridge's own, made once the chat list is
-  read: one for each chat with traffic since `history_since` that the rule admits, the
-  latest first. A file is said and not offered, as open-bsp-whatsmeow does: old files
+  read: one for each chat with traffic since `history_since` that the rule admits, or
+  cannot judge yet. They are served one after another, the latest chat first, when none
+  of the consumer's has a page to read. Each begins below the first message that came
+  live since the pairing, or at the chat's newest on the list. A message that Telegram
+  tells of only after the list may still come twice. A file is said and not offered, as
+  open-bsp-whatsmeow does: old files
   are many, and few are looked at again. A consumer that wants one reads its page. The
   next page waits while the stream owes more than 4 items, so the import goes as fast
-  as its consumer reads, and a live message waits for no more than those.
+  as its consumer reads, and a live message waits for no more than those and a page. It
+  waits too while a `gap` is unread: the consumer is away, and more would be lost.
 
 ## Dispatch
 

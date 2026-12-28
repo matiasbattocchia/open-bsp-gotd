@@ -21,26 +21,28 @@ import (
 //
 // Where a request stands is kept with each page, in the write that lands it, and
 // its end with its word. So one a process stopped in the middle of goes on at the
-// next start from the page after the last that landed. A session's requests take
-// turns, a page each, and wait out whatever flood Telegram answers.
+// next start from the page after the last that landed. A session's requests wait out
+// whatever flood Telegram answers.
 //
 // The history a pairing asks for (history_since) is served as requests too, which the
 // bridge makes: one for each chat with traffic since then, once the chat list says which
-// they are (askPast). They differ from a consumer's in two things. They bring no files, as
-// WhatsApp's pairing brings none; and they go no faster than the consumer reads (HISTORY_AHEAD).
+// they are (askPast). They differ from a consumer's in three things. They bring no files, as
+// WhatsApp's pairing brings none; they come after every one of the consumer's; and they go no
+// faster than the consumer reads (HISTORY_AHEAD), nor on while it is away.
 
 const (
 	// HISTORY_RETRY is the wait before a request whose page failed is taken up again.
 	HISTORY_RETRY = time.Minute
 	// HISTORY_AHEAD is how many items the stream may owe when a pairing's history adds a
-	// page: a live message is read after what is owed, so it never waits for more than these.
+	// page: a live message is read after what is owed, so it never waits for more than these
+	// and the page.
 	HISTORY_AHEAD = 4
 )
 
 var (
 	// HISTORY_PACE is the wait between two pages of a session's requests.
 	HISTORY_PACE = time.Second
-	// HISTORY_AHEAD_WAIT is the wait before the stream that owes more is looked at again.
+	// HISTORY_AHEAD_WAIT is the wait before a consumer that is behind is looked at again.
 	HISTORY_AHEAD_WAIT = 2 * time.Second
 )
 
@@ -59,7 +61,7 @@ type historyRequest struct {
 	id, chat string
 	since    time.Time
 	count    int // 0: no count
-	// The oldest message read, 0 before the first page; and how many were delivered.
+	// The message to read on before, 0 for the chat's newest; and how many were delivered.
 	before, messages int
 	pairing          bool // the session's pairing asked for it
 }
@@ -70,8 +72,8 @@ var errInFlight = errors.New("a history request is running on this chat")
 func startHistoryRequest(ctx context.Context, db execer, session string, req historyRequest, at time.Time) error {
 	result, err := db.ExecContext(ctx, `
 		insert into bridge_history_requests (session, chat, id, since_at, count, before_message, messages, started_at, pairing)
-		values ($1, $2, $3, $4, $5, 0, 0, $6, $7) on conflict (session, chat) do nothing`,
-		session, req.chat, req.id, millis(req.since), req.count, millis(at), req.pairing)
+		values ($1, $2, $3, $4, $5, $6, 0, $7, $8) on conflict (session, chat) do nothing`,
+		session, req.chat, req.id, millis(req.since), req.count, req.before, millis(at), req.pairing)
 	if err != nil {
 		return fmt.Errorf("keep the request: %w", err)
 	}
@@ -83,24 +85,28 @@ func startHistoryRequest(ctx context.Context, db execer, session string, req his
 
 // owePast keeps the history a pairing asked for, none for a zero since, in place of what
 // the pairing before it asked for and is not served yet. It is asked for chat by chat once
-// the chat list is read, which with no read on record is as the session connects.
-func owePast(ctx context.Context, db execer, session string, since time.Time) error {
+// the chat list is read, which with no read on record is as the session connects. at is
+// when the pairing was made.
+func owePast(ctx context.Context, db execer, session string, since, at time.Time) error {
 	if _, err := db.ExecContext(ctx, `delete from bridge_history_requests where session = $1 and pairing`, session); err != nil {
 		return fmt.Errorf("let go of the history asked for before: %w", err)
 	}
-	return writeChatState(ctx, db, session, chatListKey, &chatState{HistorySince: millis(since)})
+	return writeChatState(ctx, db, session, chatListKey, &chatState{HistorySince: millis(since), PairedAt: millis(at)})
 }
 
 // askPast asks for the history a pairing is owed, since a time in milliseconds: a request
 // for each chat of the list just read that has had traffic since and that the rule admits,
-// the latest first, so what was said last is there first.
-func (m *Manager) askPast(ctx context.Context, r *run, states map[string]*chatState, listed map[string]bool, since int64) {
+// the latest first, so what was said last is there first. newest is each chat on the list,
+// and the message its history begins at: whatever is newer comes live, unread and with its
+// file, and once is enough.
+func (m *Manager) askPast(ctx context.Context, r *run, states map[string]*chatState, newest map[string]int, since int64) {
 	var chats []string
 	for chat, state := range states {
-		if !listed[chat] || state.LastAt < since {
+		// The list's read keeps no time for a chat it could not judge (listed).
+		if _, listed := newest[chat]; !listed || handsOutCodes(chat) || (state.LastAt > 0 && state.LastAt < since) {
 			continue
 		}
-		// One that cannot be judged now is judged as its turn comes.
+		// One that cannot be judged now either is judged as its turn comes.
 		if admitted, err := m.admitsChat(ctx, r.session, chat); admitted || err != nil {
 			chats = append(chats, chat)
 		}
@@ -110,7 +116,7 @@ func (m *Manager) askPast(ctx context.Context, r *run, states map[string]*chatSt
 	})
 	r.writes = append(r.writes, func(ctx context.Context, tx *sql.Tx) error {
 		for i, chat := range chats {
-			req := historyRequest{id: randomID(), chat: chat, since: fromMillis(since), pairing: true}
+			req := historyRequest{id: randomID(), chat: chat, since: fromMillis(since), before: newest[chat] + 1, pairing: true}
 			at := m.now().Add(time.Duration(i) * time.Millisecond) // which is the order they are served in
 			if err := startHistoryRequest(ctx, tx, r.session.key().String(), req, at); err != nil && !errors.Is(err, errInFlight) {
 				return err
@@ -130,11 +136,12 @@ func (session *Session) asksHistory() {
 	}
 }
 
-// historyRequests are the requests a session has running, the oldest first.
+// historyRequests are the requests a session has running, the consumer's before a pairing's
+// and the oldest first.
 func (s *Store) historyRequests(ctx context.Context, session string) ([]historyRequest, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		select id, chat, since_at, count, before_message, messages, pairing from bridge_history_requests
-		where session = $1 order by started_at, chat`, session)
+		where session = $1 order by pairing, started_at, chat`, session)
 	if err != nil {
 		return nil, fmt.Errorf("read the history requests: %w", err)
 	}
@@ -157,7 +164,7 @@ func (s *Store) historyRequests(ctx context.Context, session string) ([]historyR
 // handleHistoryRequest is POST /sessions/{session}/chats/{chat}/history
 // {since, count}, one of them at least: it answers 202 {request} at once, and the
 // messages and the history_done word follow on the stream. A chat the rule refuses
-// is 409 outside_filter, one with a request running 409 in_flight.
+// is 409 outside_filter, one with a request running 409 in_flight {request}.
 func (s *Server) handleHistoryRequest(w http.ResponseWriter, r *http.Request) {
 	session, ok := s.readSession(w, r)
 	if !ok {
@@ -201,7 +208,18 @@ func (s *Server) handleHistoryRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	err = startHistoryRequest(r.Context(), manager.store.DB, session.key().String(), req, manager.now())
 	if errors.Is(err, errInFlight) {
-		apiError(w, http.StatusConflict, "in_flight", "a history request is running on "+req.chat, nil)
+		running, err := manager.store.historyRequests(r.Context(), session.key().String())
+		if err != nil {
+			apiError(w, http.StatusInternalServerError, "", err.Error(), nil)
+			return
+		}
+		extra := map[string]any{}
+		for _, other := range running { // none by now, when it ended meanwhile
+			if other.chat == req.chat {
+				extra["request"] = other.id
+			}
+		}
+		apiError(w, http.StatusConflict, "in_flight", "a history request is running on "+req.chat+", a consumer's or its pairing's", extra)
 		return
 	}
 	if err != nil {
@@ -246,44 +264,61 @@ func (m *Manager) serveHistory(ctx context.Context, session *Session) {
 	}
 }
 
-// serveRequests gives each of a session's requests a page in turn until none is
-// left, or every one of them failed: an error leaves a request where it was.
+// serveRequests serves a session's requests until none is left, or every one that is
+// failed. The consumer's take turns, a page each. A pairing's have one when none of those
+// did and the consumer is not behind: a page of the first, looked at anew after it, so that
+// a chat is brought whole before the next. An error leaves a request where it was, for
+// HISTORY_RETRY.
 func (m *Manager) serveRequests(ctx context.Context, session *Session) error {
-	failed := make(map[string]error)
+	type failure struct {
+		err error
+		at  time.Time
+	}
+	failed := make(map[string]failure)
 	for {
 		running, err := m.store.historyRequests(ctx, session.key().String())
 		if err != nil {
 			return err
 		}
-		turns := 0
+		served, behind := false, false
 		for _, req := range running {
-			if failed[req.id] != nil {
+			if last, ok := failed[req.id]; ok && m.now().Sub(last.at) < HISTORY_RETRY {
 				continue
 			}
-			for req.pairing { // it waits here, and keeps its turn
-				behind, err := m.stream.Owes(ctx, session.key().String(), HISTORY_AHEAD)
-				if err != nil {
-					return err
-				}
-				if !behind {
+			if req.pairing {
+				if served {
 					break
 				}
-				if err := m.limits.wait(ctx, HISTORY_AHEAD_WAIT); err != nil {
+				if behind, err = m.stream.Behind(ctx, session.key().String(), HISTORY_AHEAD); err != nil {
 					return err
 				}
+				if behind {
+					break
+				}
 			}
+			delete(failed, req.id)
 			if err := m.serveRequest(ctx, session, req); err != nil {
-				failed[req.id] = fmt.Errorf("history of %s: %w", req.chat, err)
+				if ctx.Err() == nil {
+					m.log.Warn("a page of a chat's history failed: again shortly", "session", session.key(), "chat", req.chat, "error", err)
+				}
+				failed[req.id] = failure{fmt.Errorf("history of %s: %w", req.chat, err), m.now()}
 			}
-			turns++
+			served = true
 			if err := m.limits.wait(ctx, HISTORY_PACE); err != nil {
 				return err
 			}
+			if req.pairing {
+				break
+			}
 		}
-		if turns == 0 {
+		if behind {
+			if err := m.limits.wait(ctx, HISTORY_AHEAD_WAIT); err != nil {
+				return err
+			}
+		} else if !served {
 			var errs []error
-			for _, err := range failed {
-				errs = append(errs, err)
+			for _, last := range failed {
+				errs = append(errs, last.err)
 			}
 			return errors.Join(errs...)
 		}
