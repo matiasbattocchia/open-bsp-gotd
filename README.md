@@ -54,8 +54,8 @@ SQLite store:
 
 Everything else was tried only against gotd's own test server and fakes: groups,
 channels and chats with other people, pairing by phone number, polls, history, changes
-to a chat, moving a session. No real account was on a Postgres store, and Cloud KMS
-was never called.
+to a chat, moving a session. So was all that v0.2.0 adds. No real account was on a
+Postgres store, and Cloud KMS was never called.
 
 ## Architecture
 
@@ -158,6 +158,47 @@ A release carries a static binary per platform, `bridge-<os>-<arch>` for
 
 A store made by a build from before the first release does not open. Sign its accounts
 out with that build (`DELETE /sessions/{session}`), and start with a new store.
+
+## Upgrading to v0.2.0
+
+v0.2.0 opens a v0.1.0 store as it is, sealed or not, and every session goes on from
+where it was, with no account paired again. It serves contract 2.2, whose additions
+API.md lists ([Since 2.1](API.md#since-21)). Both versions hold the store with the same
+lock, so one started beside the other waits for it to stop, as two of either do.
+
+**On Postgres, look at `DATABASE_URL` first.** Behind a pooler in transaction mode
+v0.1.0 ran with a lock that kept nobody out, and v0.2.0 does not start: it says why and
+ends with exit code 1. Name the database itself, or a pooler in session mode, which on
+hosted Supabase is port 5432 of its pooler and not 6543. v0.1.0 runs on either address,
+so change it before you upgrade. The lock v0.1.0 took in transaction mode may stay with
+the pooler after it stops: until the pooler closes that connection, whichever version
+starts at the new address answers `503 standby`.
+
+**What v0.1.0 ignored is now heeded**: `delivery`, `webhook_url` and `limit` in a
+`PATCH`, and `limit` in a pairing or an import, which beside `"delivery": "pull"` is now
+`400`. A session v0.1.0 made is posted 20 items at a time until a `PATCH` says otherwise.
+
+**A session says when it was paired**, in `paired_at`, and `null` when v0.1.0 paired it.
+
+**`ALLOW_IMPORT` and `TELEGRAM_TEST_DC` are read no more**, and do no harm where they are
+still set. `POST /sessions/import` is always served. Every session is Telegram's own, so
+a store of accounts of its test servers stays on v0.1.0.
+
+## Going back from v0.2.0 to v0.1.0
+
+Stop one and start the other: v0.1.0 opens the store as it is, sealed or not, no account
+is paired again, and v0.2.0 takes the store up again later. Meanwhile:
+
+- **A session whose delivery was changed stays changed**: it is pulled, or posted to the
+  address it named last.
+- **A post holds 20 items** whatever the session's `limit` says, which v0.2.0 finds as it
+  was. A consumer that asked for fewer because it can take no more is better off pulling
+  meanwhile.
+- **An account paired again there** has a `limit` of 20 and `paired_at: null`, in v0.2.0
+  too.
+- **`POST /sessions/import` answers `403`** unless `ALLOW_IMPORT=1` is set.
+- **Leave `DATABASE_URL` as v0.2.0 has it**: v0.1.0 starts behind a pooler in transaction
+  mode too, and nothing there keeps two processes apart.
 
 ## HTTP API
 
