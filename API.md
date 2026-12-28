@@ -377,7 +377,8 @@ open), `stopped` (imported, not started) or `restricted`. `address` is the accou
 own chat too, as items address it. `phone` is the account's phone number, digits
 without the `+`, on both platforms: a consumer reads the number there, and not in
 `address` or in the session's name. `connected` and `logged_in` are contract 1's
-fields. `webhook_url` and `limit`, the one in force, are there when `delivery` is `push`.
+fields. `webhook_url` and `limit`, the one in force, are there when the session's stream
+is posted.
 
 `paired_at` is when the session was made on this bridge, by a pairing or by an import
 (RFC 3339, to the millisecond). Pairing the account again moves it, and nothing else does:
@@ -1476,23 +1477,27 @@ operator chooses it:
 
 ### One process per store
 
-A Telegram session used by two processes at once is revoked for good
-(`AUTH_KEY_DUPLICATED`). So open-bsp-gotd takes an exclusive lock on its store
-before it opens any session, and holds it for its life: a Postgres advisory
-lock, or a lock file beside SQLite. A second process waits until it holds the lock:
-on SQLite it listens on nothing meanwhile, and on Postgres it answers `503 standby` to
-everything. A deploy therefore stops the old process before the new one serves; the
-consumer's calls fail for a few seconds, then it hears the `disconnected` the old one
-wrote as it stopped, and `connected`. On Postgres a process that ended without letting
-the store go (it was killed, or its connection dropped) is given 10 seconds more, since
-it may be running still: it takes at most 6 to notice, and stops. One that was frozen for
-longer than that (its machine paused, its container stopped) stops the moment it wakes,
-without asking.
+A session used by two processes at once is revoked for good on Telegram
+(`AUTH_KEY_DUPLICATED`), and on WhatsApp each of the two takes the other's place. So a
+bridge takes an exclusive lock on its store before it opens any session, and holds it
+for its life: a Postgres advisory lock, or a lock file beside SQLite. A second process
+waits until it holds the lock: on SQLite it listens on nothing meanwhile, and on
+Postgres it answers `503 standby` to everything. A deploy therefore stops the old
+process before the new one serves; the consumer's calls fail for a few seconds, then it
+hears the `disconnected` the old one wrote as it stopped, and `connected`. On Postgres a
+process that ended without letting the store go (it was killed, or its connection
+dropped) is given 10 seconds more, since it may be running still: it takes at most 6 to
+notice, and stops. One that was frozen for longer than that (its machine paused, its
+container stopped) stops the moment it wakes, without asking.
 
-open-bsp-whatsmeow holds a SQLite store the same way, and a second process listens
-only once it has the lock. On Postgres it takes none and tolerates the overlap: the old
-process hears WhatsApp's `StreamReplaced`, and `replaced` is said only if it outlives a
-two-minute grace.
+On Postgres the lock belongs to one server session. A pooler in transaction mode gives
+each statement whichever session is free, so there the lock keeps nobody out, and can
+stay with the pooler after the bridge ends. A bridge does not start behind one: it says
+why, and ends with exit code 1. `DATABASE_URL` names Postgres itself, or a pooler in
+session mode.
+
+The lock keeps out no copy of the store that runs elsewhere. WhatsApp's `replaced` says
+that there is one, if the other connection outlives a two-minute grace.
 
 Sessions start with a few seconds of jitter each, so a restart does not burst
 the platform.
@@ -1598,7 +1603,9 @@ contract 2 when it chooses:
   `/whatsapp-web-management/sessions/events`. Pairing the number again with
   `Bridge-Contract: 2` moves it to the stream, and so does a
   [`PATCH`](#changing-a-session) that names its `webhook_url`, with nothing scanned.
-  Either way, what it was still owed as before goes to the address it had.
+  Either way, what it was still owed as before goes to the address it had. Until then
+  the session answers `delivery: "push"` with no `webhook_url` and no `limit`, which is
+  how a consumer tells it from one on the stream.
 - **Its fields stay:** `organization_id` beside `owner`, `session_id` beside
   `pairing`, `device_jid` on `connected`, `connected` and `logged_in` on a
   session.
@@ -1623,6 +1630,7 @@ What contract 2.2 adds to 2.1, which open-bsp-whatsmeow v0.5.0 serves. A consume
 | `limit` of a session that is posted to ([Pairing](#pairing)), and `webhook_url` and `limit` in its answer ([A session](#a-session)) | yes | yes. At 2.1 a pairing's `limit` is ignored, and a post has 20 items at most |
 | `delivery`, `webhook_url` and `limit` in a `PATCH` ([Changing a session](#changing-a-session)) | yes | yes. At 2.1 they are ignored: it answers `200`, and the answer has no `limit` |
 | `paired_at` on a session ([A session](#a-session)) | yes | yes |
+| A start refused behind a pooler in transaction mode ([One process per store](#one-process-per-store)) | yes, with the lock on Postgres itself. At 2.1 there is none: stop the old process before the new one starts | yes. At 2.1 the bridge starts there, with a lock that holds nothing |
 
 ## Since 2.0
 

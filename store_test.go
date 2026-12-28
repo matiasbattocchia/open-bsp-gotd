@@ -4,12 +4,19 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgproto3"
 )
 
 // sqliteStore opens the SQLite store at path, sealed by sealer.
@@ -131,6 +138,103 @@ func TestOneProcessHoldsAPostgresStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	second.Close()
+}
+
+// poolerOf is the DSN of a Postgres that only says which session answers: the one session
+// names, for the number of the connection that asks.
+func poolerOf(t *testing.T, session func(connection int) int) string {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	var asking sync.Mutex
+	serve := func(connection int, conn net.Conn) {
+		defer conn.Close()
+		backend := pgproto3.NewBackend(conn, conn)
+		if _, err := backend.ReceiveStartupMessage(); err != nil {
+			return
+		}
+		backend.Send(&pgproto3.AuthenticationOk{})
+		backend.Send(&pgproto3.ParameterStatus{Name: "standard_conforming_strings", Value: "on"})
+		backend.Send(&pgproto3.ParameterStatus{Name: "client_encoding", Value: "UTF8"})
+		backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+		for backend.Flush() == nil {
+			if message, err := backend.Receive(); err != nil {
+				return
+			} else if _, simple := message.(*pgproto3.Query); !simple {
+				return // a prepared statement, which fails there
+			}
+			asking.Lock()
+			pid := session(connection)
+			asking.Unlock()
+			backend.Send(&pgproto3.RowDescription{Fields: []pgproto3.FieldDescription{{Name: []byte("pid"), DataTypeOID: 23, DataTypeSize: 4}}})
+			backend.Send(&pgproto3.DataRow{Values: [][]byte{[]byte(strconv.Itoa(pid))}})
+			backend.Send(&pgproto3.CommandComplete{CommandTag: []byte("SELECT 1")})
+			backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+		}
+	}
+	go func() {
+		for connection := 0; ; connection++ {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go serve(connection, conn)
+		}
+	}()
+	return fmt.Sprintf("postgres://t@%s/t?sslmode=disable", listener.Addr())
+}
+
+// Behind a pooler in transaction mode no lock lasts, whichever session it hands out, so the
+// bridge does not start there, and asks for no lock, which would stay with the pooler. It
+// starts where a connection has a session of its own, and its hold is gone once another
+// session is behind the connection. Catches two bridges on one store, and one that answers
+// 503 standby for ever to a lock nobody holds.
+func TestAPoolerThatSharesItsSessionsIsRefused(t *testing.T) {
+	ctx := context.Background()
+	for hands, session := range map[string]func(asked int) int{
+		"its only one":           func(int) int { return 11 }, // or the last one returned
+		"the oldest one of two":  func(asked int) int { return 11 + asked%2 },
+		"the oldest one of nine": func(asked int) int { return 11 + asked%9 },
+		"one others took first":  func(asked int) int { return 11 + min(asked, 1) },
+	} {
+		asked := -1
+		dsn := poolerOf(t, func(int) int { asked++; return session(asked) })
+		store, err := OpenStore(ctx, dsn, "", nil, quiet)
+		if err == nil {
+			store.Close()
+		}
+		if !errors.Is(err, errPooled) {
+			t.Errorf("one that hands out %s: %v", hands, err)
+		}
+	}
+
+	var moved atomic.Int64
+	db, err := sql.Open("pgx", poolerOf(t, func(connection int) int { return 11 + connection + int(moved.Load()) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := ownsSession(ctx, db, conn); err != nil {
+		t.Errorf("one with a session for each connection: %v", err)
+	}
+	holder, err := sessionOf(ctx, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := holds(ctx, conn, holder); err != nil {
+		t.Errorf("the session that took the lock: %v", err)
+	}
+	moved.Store(100)
+	if err := holds(ctx, conn, holder); err == nil {
+		t.Error("another session behind the connection holds the lock")
+	}
 }
 
 // A process that stood still for as long as the next holder waits, by its own clock or by

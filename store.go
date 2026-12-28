@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 )
@@ -269,22 +270,28 @@ var (
 
 // holdAdvisory holds the Postgres store: a session-level advisory lock, keyed by
 // the bridge's name and the search_path it runs on, on a connection kept for the
-// process's life. Postgres lets the lock go when that connection ends, so the
-// connection is checked, and lost is closed the moment it fails. bridge_hold says
-// whether the last holder let go itself, its clients closed. A pooler in
-// transaction mode hands each statement to another server session, where no
-// session lock holds: the store needs a direct connection, or a pooler in
-// session mode.
+// process's life. Postgres lets the lock go when that connection ends, or when a pooler
+// puts another session behind it, so the connection is checked, and lost is closed the
+// moment it fails. bridge_hold says whether the last holder let go itself, its clients
+// closed.
 func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() error, chan struct{}, error) {
 	every, answer, grace := HOLD_CHECK, HOLD_ANSWER, HOLD_GRACE
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("hold the store: %w", err)
 	}
+	if err := ownsSession(ctx, db, conn); err != nil {
+		conn.Close()
+		if errors.Is(err, errPooled) {
+			return nil, nil, err
+		}
+		return nil, nil, fmt.Errorf("hold the store: %w", err)
+	}
+	var holder int // the session that took the lock
 	err = waitForHold(ctx, log, func() (bool, error) {
 		var held bool
-		err := conn.QueryRowContext(ctx,
-			`select pg_try_advisory_lock(hashtext('open-bsp-gotd'), hashtext(current_setting('search_path')))`).Scan(&held)
+		err := conn.QueryRowContext(ctx, `
+			select pg_try_advisory_lock(hashtext('open-bsp-gotd'), hashtext(current_setting('search_path'))), pg_backend_pid()`).Scan(&held, &holder)
 		return held, err
 	})
 	if err != nil {
@@ -332,7 +339,7 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 		if err := watchHold(done, every, grace-every, time.Now, func() error {
 			check, cancel := context.WithTimeout(context.Background(), answer)
 			defer cancel()
-			return conn.PingContext(check)
+			return holds(check, conn, holder)
 		}); err != nil {
 			log.Error("the hold on the store is gone", "error", err)
 			close(lost)
@@ -344,6 +351,61 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 		_, _ = conn.ExecContext(context.Background(), `update bridge_hold set released = true`)
 		return letGo()
 	}, lost, nil
+}
+
+// errPooled refuses a DATABASE_URL no hold lasts on. open-bsp-whatsmeow says it in the same
+// words.
+var errPooled = errors.New("DATABASE_URL goes through a pooler in transaction mode, where no lock on the store holds, " +
+	"so a second bridge could run beside this one: connect to Postgres directly, or through a pooler in session mode")
+
+// sessionOf is the Postgres session that answers conn, by its pid. It is asked with the
+// simple protocol, since a statement prepared in one session is an error in another.
+func sessionOf(ctx context.Context, conn *sql.Conn) (pid int, err error) {
+	err = conn.QueryRowContext(ctx, `select pg_backend_pid()`, pgx.QueryExecModeSimpleProtocol).Scan(&pid)
+	return pid, err
+}
+
+// ownsSession answers errPooled for a conn whose statements go each to whichever session of
+// a pooler is free. It is asked before the lock is: one taken there stays with the pooler
+// after the bridge ends, and the next start waits for it.
+//
+// Two connections open at once that have a session each never answer the same pid, and each
+// always answers its own. A pooler that hands out the last session returned gives conn's to
+// the other, and one that hands out the oldest gives conn another at its second question.
+// The rounds are for a pooler that others use at the same moment.
+func ownsSession(ctx context.Context, db *sql.DB, conn *sql.Conn) error {
+	other, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer other.Close()
+	own, err := sessionOf(ctx, conn)
+	if err != nil {
+		return err
+	}
+	for range 5 {
+		again, err := sessionOf(ctx, conn)
+		if err != nil {
+			return err
+		}
+		others, err := sessionOf(ctx, other)
+		if err != nil {
+			return err
+		}
+		if again != own || others == own {
+			return errPooled
+		}
+	}
+	return nil
+}
+
+// holds answers nil while holder, the session that took the lock, is the one behind conn.
+func holds(ctx context.Context, conn *sql.Conn, holder int) error {
+	pid, err := sessionOf(ctx, conn)
+	if err == nil && pid != holder {
+		err = fmt.Errorf("its connection is on another Postgres session, %d, than the one that took the lock, %d", pid, holder)
+	}
+	return err
 }
 
 // watchHold asks every so often whether the store is held still, and returns why it is not,
