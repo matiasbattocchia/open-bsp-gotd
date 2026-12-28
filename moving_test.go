@@ -4,8 +4,10 @@ import (
 	"encoding/base64"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -233,6 +235,27 @@ func TestAnImportServesTheAccountItNames(t *testing.T) {
 	eventually(t, "it connects", func() bool { return wrong.Get(testKey).state() == stateConnected })
 }
 
+// A bridge whose operator sets no more than it requires takes a session moved in, and
+// declares that it does. Catches an import that waits for a setting.
+func TestAnImportNeedsNoSetting(t *testing.T) {
+	b := newBridge(t)
+	operatorSets(t, nil)
+	cfg, err := ConfigFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.server.Close()
+	bare := NewServer(cfg, quiet)
+	bare.hold(b.Manager)
+	b.server = httptest.NewServer(bare.routes())
+	if _, declared := b.request("GET", "/capabilities", ""); !strings.Contains(string(declared), `"sessions":{"import":true,`) {
+		t.Errorf("it declares %s", declared)
+	}
+	if code, body := b.importing(map[string]any{"auth": map[string]any{"dc": 2, "auth_key": make([]byte, 256)}}); code != http.StatusCreated {
+		t.Errorf("an import answered %d %s", code, body)
+	}
+}
+
 // An import that cannot be right is refused, naming why, and leaves nothing: no
 // session, no rule and no keys. Catches keys sealed for another owner's session
 // taken as this one's, keys sent in the clear to a bridge that seals, and a session
@@ -294,12 +317,6 @@ func TestWhatAnImportRefuses(t *testing.T) {
 	}
 	if code, body := b.importing(map[string]any{"auth": good, "state": state}); code != http.StatusConflict {
 		t.Errorf("the same again: %d %s", code, body)
-	}
-	b.cfg.AllowImport = false
-	var why refusal
-	code, body := b.importing(map[string]any{"auth": good})
-	if decode(t, []byte(body), &why); code != http.StatusForbidden || why.Code != "import_disabled" {
-		t.Errorf("import disabled: %d %s", code, body)
 	}
 }
 

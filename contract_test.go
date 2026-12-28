@@ -16,7 +16,7 @@ import (
 // in-memory store unless standby.
 func testServer(t *testing.T, standby bool) (*httptest.Server, *Server) {
 	t.Helper()
-	s := NewServer(&Config{BridgeToken: "t", WindowHours: 12, WindowMaxHours: 168, AllowImport: true}, quiet)
+	s := NewServer(&Config{BridgeToken: "t", WindowHours: 12, WindowMaxHours: 168}, quiet)
 	if !standby {
 		s.hold(testManager(t, s.cfg))
 	}
@@ -99,8 +99,8 @@ func documentedCapabilities(t *testing.T) map[string]any {
 }
 
 // GET /capabilities is API.md's Telegram declaration, key by key and value by value,
-// on a bridge whose operator took no default away (import is the operator's to
-// enable), and the contract it names is the one every response's header names.
+// on a bridge whose operator changed no default, and the contract it names is the one
+// every response's header names.
 // Catches a capability declared in the code and not in the document a consumer
 // reads, or in the document and not served.
 func TestCapabilitiesAreAPIMdsTelegramDeclaration(t *testing.T) {

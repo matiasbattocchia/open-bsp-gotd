@@ -128,7 +128,7 @@ open-bsp-gotd's:
 {
   "contract": "2.2",
   "platform": "telegram",
-  "bridge": "open-bsp-gotd/0.1.0",
+  "bridge": "open-bsp-gotd/0.2.0",
   "delivery": ["push", "pull"],
   "pairing": {"methods": ["qr", "phone"], "steps": ["code", "password"]},
   "window": {"default_hours": 12, "max_hours": 168},
@@ -167,7 +167,7 @@ open-bsp-gotd's:
 | `formatting` | not declared at 2.0; `inline` | `entities` | WhatsApp marks formatting inside the text, which the bridge writes as Markdown (`**bold**`); Telegram keeps it beside the text ([Formatting](#formatting)) |
 | `revokes.chatless` | no | yes | Telegram names some deletes by message id alone |
 | `feeds` | not declared at 2.0; all eight | all eight | The lists a batch may carry ([Items](#items)), by the names they have there. A server that leaves one out never sends it, and one that declares no `feeds` sends them all |
-| `sessions.import`, `release` | no | yes, `import` while the operator enables it | Moving a live Telegram session between holders ([below](#moving-a-session-import-start-release)) |
+| `sessions.import`, `release` | no | yes | Moving a live Telegram session between holders ([below](#moving-a-session-import-start-release)) |
 
 A server that hands over no files declares no `media`: every file it tells of
 arrives as `media_placeholder` ([Media](#media)).
@@ -189,7 +189,6 @@ sent nothing. `capability` comes with `501`.
 |---|---|---|
 | 400 | `bad_request`, `contract_unsupported` | The request cannot be read |
 | 401 | `unauthorized` | Bearer missing or wrong |
-| 403 | `import_disabled` | The operator has not enabled import |
 | 404 | `unknown_session` (with `ended`, when the platform ended it: [A session that ended](#a-session-that-ended)), `unknown_pairing`, `unknown_chat`, `unknown_peer`, `no_picture`, `gone` | No such thing; `gone` is a medium whose item was read; `not_found`, a path that is no route of the bridge's |
 | 405 | `method_not_allowed` | The path is a route's, and takes the methods `Allow` lists |
 | 409 | `push_session` | A pull read of a session that pushes |
@@ -1535,8 +1534,7 @@ the platform.
 Where `sessions.import` and `sessions.release` are declared, a live session
 moves between holders without pairing again.
 
-`POST /sessions/import`, enabled only while the operator sets
-`ALLOW_IMPORT=1` (else `403 import_disabled`):
+`POST /sessions/import`:
 
 ```json
 {
@@ -1662,6 +1660,7 @@ What contract 2.2 adds to 2.1, which open-bsp-whatsmeow v0.5.0 serves. A consume
 | `503 upstream` ([Errors](#errors)) | yes. At 2.1 it is `503 not_connected` too, and `connected` in `GET /sessions/{session}` tells the two apart | the same |
 | `timestamp` on a dispatch's answer ([Dispatch](#dispatch)) | yes. At 2.1 nothing says it | yes. At 2.1 only its line on the stream has it |
 | `text` in `left_out`, for words that had no place in what was sent ([Dispatch](#dispatch)) | yes. At 2.1 they are dropped and nothing says so | the same |
+| `sessions.import` with nothing to enable, and no `403 import_disabled` ([Moving a session](#moving-a-session-import-start-release)) | never declared | yes. At 2.1 the operator sets `ALLOW_IMPORT=1`, or it is declared `false` and answers `403 import_disabled` |
 | A start refused behind a pooler in transaction mode ([One process per store](#one-process-per-store)) | yes, with the lock on Postgres itself. At 2.1 there is none: stop the old process before the new one starts | yes. At 2.1 the bridge starts there, with a lock that holds nothing |
 
 ## Since 2.0

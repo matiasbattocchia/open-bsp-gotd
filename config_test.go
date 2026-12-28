@@ -1,41 +1,56 @@
 package main
 
-import "testing"
+import (
+	"maps"
+	"reflect"
+	"testing"
+)
+
+// operatorSets is the environment of an operator who sets what the bridge requires and
+// more, whose empty values are as good as unset.
+func operatorSets(t *testing.T, more map[string]string) {
+	t.Helper()
+	env := map[string]string{
+		"DATABASE_URL": "file:gotd.db", "BRIDGE_TOKEN": "t", "TELEGRAM_APP_ID": "12345",
+		"TELEGRAM_APP_HASH": "0123456789abcdef0123456789abcdef",
+		"LISTEN_ADDR":       "", "PORT": "", "WINDOW_HOURS": "", "WINDOW_MAX_HOURS": "", "SEALER": "",
+	}
+	maps.Copy(env, more)
+	for name, value := range env {
+		t.Setenv(name, value)
+	}
+}
 
 // The bridge stops at start without what every session needs: its store, its
 // bearer, and the operator's Telegram application.
 func TestConfigRequiresStoreTokenAndApplication(t *testing.T) {
-	full := map[string]string{
-		"DATABASE_URL":      "file:gotd.db",
-		"BRIDGE_TOKEN":      "t",
-		"TELEGRAM_APP_ID":   "12345",
-		"TELEGRAM_APP_HASH": "0123456789abcdef0123456789abcdef",
-	}
-	set := func(env map[string]string) {
-		for _, name := range []string{"DATABASE_URL", "BRIDGE_TOKEN", "TELEGRAM_APP_ID", "TELEGRAM_APP_HASH",
-			"LISTEN_ADDR", "PORT", "WINDOW_HOURS", "WINDOW_MAX_HOURS", "SEALER", "ALLOW_IMPORT"} {
-			t.Setenv(name, env[name])
-		}
-	}
-	set(full)
+	operatorSets(t, nil)
 	cfg, err := ConfigFromEnv()
 	if err != nil {
 		t.Fatalf("full: %v", err)
 	}
-	if cfg.AppID != 12345 || cfg.ListenAddr != "127.0.0.1:8082" || cfg.WindowHours != 12 || cfg.WindowMaxHours != 168 || cfg.AllowImport {
+	if cfg.AppID != 12345 || cfg.ListenAddr != "127.0.0.1:8082" || cfg.WindowHours != 12 || cfg.WindowMaxHours != 168 {
 		t.Errorf("defaults: %+v", cfg)
 	}
 	for _, missing := range []string{"DATABASE_URL", "BRIDGE_TOKEN", "TELEGRAM_APP_ID", "TELEGRAM_APP_HASH"} {
-		env := map[string]string{}
-		for k, v := range full {
-			if k != missing {
-				env[k] = v
-			}
-		}
-		set(env)
+		operatorSets(t, map[string]string{missing: ""})
 		if _, err := ConfigFromEnv(); err == nil {
 			t.Errorf("without %s the bridge started", missing)
 		}
+	}
+}
+
+// A setting that v0.1.0 had and this version does not changes nothing for an operator who
+// still sets it, whatever it says. Catches one that stops the bridge at start.
+func TestASettingThatIsGoneChangesNothing(t *testing.T) {
+	operatorSets(t, nil)
+	without, err := ConfigFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	operatorSets(t, map[string]string{"ALLOW_IMPORT": "1"})
+	if with, err := ConfigFromEnv(); err != nil || !reflect.DeepEqual(with, without) {
+		t.Errorf("with it the bridge runs on %+v (%v), not on %+v", with, err, without)
 	}
 }
 

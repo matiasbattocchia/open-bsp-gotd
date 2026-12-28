@@ -112,7 +112,6 @@ was never called.
 | `WINDOW_MAX_HOURS` | no | The longest window a session may ask. Default `168` |
 | `DEVICE_NAME` | no | What the account's list of active sessions calls the bridge. Default `OpenBSP` |
 | `TELEGRAM_TEST_DC` | no | `1`, `2` or `3`: every session runs on Telegram's test servers, dialled first at that data center |
-| `ALLOW_IMPORT` | no | Set: `POST /sessions/import` takes sessions moved from another holder (API.md, Moving a session). Unset, it answers `403` |
 | `SEALER` | no | What seals each session's keys: `kms`, `file`, or unset for none |
 | `SEALER_KMS_KEY` | with `kms` | The Cloud KMS key's resource name, `projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>`, called with the process's application default credentials |
 | `SEALER_KEY_FILE` | with `file` | A file holding a 32-byte key: raw, 64 hex digits or base64 (`openssl rand -base64 32`). Keep it off the store's disk |

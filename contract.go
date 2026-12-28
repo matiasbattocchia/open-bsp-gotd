@@ -141,7 +141,7 @@ func (s *Server) capabilities() map[string]any {
 		"formatting": "entities",
 		"dispatch":   map[string]bool{"sends": true, "idempotency": true},
 		"revokes":    map[string]bool{"chatless": true},
-		"sessions":   map[string]bool{"import": s.cfg.AllowImport, "release": true},
+		"sessions":   map[string]bool{"import": true, "release": true},
 		"feeds": []string{
 			"messages", "statuses", "contacts", "rooms", "edits", "revokes", "typing", "chat_seen",
 		},

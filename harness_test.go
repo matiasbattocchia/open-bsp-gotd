@@ -101,7 +101,7 @@ func (b *bridge) open() {
 	if b.sealer != nil {
 		store.sealer, store.sealerKind = b.sealer, sealerFile
 	}
-	cfg := &Config{BridgeToken: "t", AllowImport: true, WindowHours: 12, WindowMaxHours: 168, AppID: 1, AppHash: strings.Repeat("0", 32)}
+	cfg := &Config{BridgeToken: "t", WindowHours: 12, WindowMaxHours: 168, AppID: 1, AppHash: strings.Repeat("0", 32)}
 	b.Manager = NewManager(cfg, store, quiet)
 	b.ctx, b.stop = context.WithCancel(context.Background())
 	s := NewServer(cfg, quiet)

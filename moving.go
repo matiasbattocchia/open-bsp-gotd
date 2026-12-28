@@ -315,10 +315,6 @@ func (m *Manager) Release(ctx context.Context, session *Session) error {
 
 // handleImport is POST /sessions/import.
 func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
-	if !s.cfg.AllowImport {
-		apiError(w, http.StatusForbidden, "import_disabled", "this bridge takes no sessions: its operator has not set ALLOW_IMPORT", nil)
-		return
-	}
 	var ask importRequest
 	if err := json.NewDecoder(r.Body).Decode(&ask); err != nil {
 		badBody(w, err, nil)

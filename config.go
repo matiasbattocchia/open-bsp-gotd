@@ -40,9 +40,6 @@ type Config struct {
 	// longest one a session may ask (WINDOW_MAX_HOURS), in hours.
 	WindowHours    int
 	WindowMaxHours int
-	// ALLOW_IMPORT set: POST /sessions/import takes sessions moved from
-	// another holder (API.md, Moving a session). Off, it answers 403.
-	AllowImport bool
 	// What seals each session's keys (SEALER, sealer.go).
 	Sealer SealerConfig
 }
@@ -68,7 +65,6 @@ func ConfigFromEnv() (*Config, error) {
 		BridgeToken:   os.Getenv("BRIDGE_TOKEN"),
 		ListenAddr:    os.Getenv("LISTEN_ADDR"),
 		ExitWithStdin: os.Getenv("EXIT_WITH_STDIN") != "",
-		AllowImport:   os.Getenv("ALLOW_IMPORT") != "",
 		DeviceName:    os.Getenv("DEVICE_NAME"),
 	}
 	if cfg.DeviceName == "" {
