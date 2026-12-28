@@ -46,8 +46,9 @@ func (o *sending) press(ctx context.Context) (done sent, pressed bool, err error
 	titles := make([]string, 0, len(choices.Options))
 	for i := range choices.Options {
 		option := &choices.Options[i]
-		titles = append(titles, fmt.Sprintf("%q", option.Title))
-		if picked == nil && (strings.EqualFold(said, strings.TrimSpace(option.Title)) || (option.ID != "" && said == option.ID)) {
+		title := clean(option.Title) // as a consumer is given it
+		titles = append(titles, fmt.Sprintf("%q", title))
+		if picked == nil && (strings.EqualFold(said, strings.TrimSpace(title)) || (option.ID != "" && said == option.ID)) {
 			picked = option
 		}
 	}

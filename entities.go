@@ -11,7 +11,29 @@ import (
 )
 
 // Formatting entities, Telegram's into the contract's (CONTRACT.md, Formatting
-// entities). Offsets count UTF-16 units on both sides, and pass untouched.
+// entities). Offsets count UTF-16 units on both sides, and pass untouched, but where a NUL
+// is left out of the text.
+
+// words are a text and its entities, with no NUL: what comes after one is a unit nearer the
+// start without it.
+func (r *run) words(text string, from []tg.MessageEntityClass) (string, []TextEntity) {
+	entities := r.entities(from)
+	for {
+		before, after, found := strings.Cut(text, "\x00")
+		if !found {
+			return text, entities
+		}
+		at := utf16Len(before)
+		for i, entity := range entities {
+			if entity.Offset > at {
+				entities[i].Offset--
+			} else if entity.Offset+entity.Length > at {
+				entities[i].Length--
+			}
+		}
+		text = before + after
+	}
+}
 
 func (r *run) entities(from []tg.MessageEntityClass) []TextEntity {
 	var entities []TextEntity

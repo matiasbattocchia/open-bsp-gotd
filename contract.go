@@ -69,7 +69,7 @@ func apiError(w http.ResponseWriter, status int, code, message string, extra map
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	_ = json.NewEncoder(plainWriter{w}).Encode(body)
 }
 
 // BODY_MAX is the largest body a call may bring, a rule that names every chat of a large
@@ -173,5 +173,5 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(v)
+	_ = json.NewEncoder(plainWriter{w}).Encode(v)
 }

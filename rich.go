@@ -196,6 +196,7 @@ func (d *richText) said() *RichDocument {
 }
 
 func (d *richText) put(text string) {
+	text = clean(text)
 	d.text.WriteString(text)
 	d.units += len(utf16.Encode([]rune(text)))
 }
@@ -260,9 +261,9 @@ func (d *richText) lay(own *RichBlock, class tg.PageBlockClass, indent string) {
 	as := func(kind string, text tg.RichTextClass) {
 		d.line(indent, func() { d.marked(TextEntity{Type: kind}, func() { d.rich(text) }) })
 	}
-	put := func(words string) { d.line(indent, func() { d.put(clean(words)) }) }
+	put := func(words string) { d.line(indent, func() { d.put(words) }) }
 	link := func(words, url string) {
-		d.line(indent, func() { d.marked(TextEntity{Type: "link", URL: url}, func() { d.put(clean(words)) }) })
+		d.line(indent, func() { d.marked(TextEntity{Type: "link", URL: url}, func() { d.put(words) }) })
 	}
 	caption := func(c tg.PageCaption) { say(c.Text); say(c.Credit) }
 	switch block := class.(type) {
@@ -511,7 +512,7 @@ func (d *richText) rich(class tg.RichTextClass) {
 	under := func(entity TextEntity, text tg.RichTextClass) { d.marked(entity, func() { d.rich(text) }) }
 	switch text := class.(type) {
 	case *tg.TextPlain:
-		d.put(clean(text.Text))
+		d.put(text.Text)
 	case *tg.TextConcat:
 		for _, one := range text.Texts {
 			d.rich(one)

@@ -213,12 +213,6 @@ func personName(user *tg.User) string {
 	return strings.TrimSpace(clean(user.FirstName + " " + user.LastName))
 }
 
-// clean is a name as every store takes it: what is no UTF-8 is replaced, and a NUL,
-// which Postgres refuses in any text, is taken out.
-func clean(name string) string {
-	return strings.ReplaceAll(strings.ToValidUTF8(name, "\uFFFD"), "\x00", "")
-}
-
 // handleOf is the @handle somebody goes by: the one Telegram gives, or the first
 // in use of those it lists.
 func handleOf(username string, listed []tg.Username) string {

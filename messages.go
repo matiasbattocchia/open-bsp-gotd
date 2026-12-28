@@ -314,7 +314,8 @@ func (r *run) envelope(ctx context.Context, chat string, msg *tg.Message, conten
 			content.ReMessageID = r.session.messageID(in, reply.ReplyToMsgID)
 		}
 		if reply.QuoteText != "" {
-			content.Quote = &Quote{Text: reply.QuoteText, Entities: r.entities(reply.QuoteEntities), Offset: reply.QuoteOffset}
+			content.Quote = &Quote{Offset: reply.QuoteOffset}
+			content.Quote.Text, content.Quote.Entities = r.words(reply.QuoteText, reply.QuoteEntities)
 		}
 	}
 	if fwd, ok := msg.GetFwdFrom(); ok {
@@ -383,7 +384,7 @@ func (r *run) part(ctx context.Context, chat string, msg *tg.Message) part {
 	if p.content.Type == "" {
 		p.content = MessageContent{Version: "1", Type: "text", Kind: "text"}
 	}
-	p.content.Text, p.content.Entities = msg.Message, r.entities(msg.Entities)
+	p.content.Text, p.content.Entities = r.words(msg.Message, msg.Entities)
 	p.choices = choicesOf(msg.ReplyMarkup)
 	if document != nil {
 		p.content.Text, p.content.Entities, p.content.Rich = document.text.String(), document.entities, document.said()
@@ -767,7 +768,7 @@ func (r *run) ephemeral(ctx context.Context, msg tg.EphemeralMessage) error {
 		return err
 	}
 	content := unsupportedPart("ephemeral")
-	content.Text, content.Entities = msg.Message, r.entities(msg.Entities)
+	content.Text, content.Entities = r.words(msg.Message, msg.Entities)
 	line := WebhookMessage{
 		ExternalID: fmt.Sprintf("tgd.%s.%s.e%d", r.session.Address, chat, msg.ID), ConversationAddress: chat,
 		Content: content, Timestamp: stamp(at),

@@ -1582,7 +1582,7 @@ delivered, and `timestamp`, when it was said.
 |---|---|---|---|
 | `connected` | `device` on a pairing, none on a reconnect | yes (`device_jid` too, contract 1) | yes |
 | `disconnected` | `cause` when it is not a dropped link: `keys_unavailable` | The socket dropped, and whatsmeow redials; or the bridge stopped, heard once it is back | The connection dropped, and gotd redials; or the bridge stopped, heard once it is back |
-| `logged_out` | `cause`; `reason`, the platform's own code, if it said one | `unlinked` (from the phone, or its device is gone from the store), `replaced` (to contract 1's receiver alone: the owner paired the account again, delivered elsewhere) | `revoked` (`AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`), `expired` (`SESSION_EXPIRED`), `duplicated` (`AUTH_KEY_DUPLICATED`), `deleted` (`USER_DEACTIVATED`), `unlinked` (its keys are gone from the store, or are another account's than its import said) |
+| `logged_out` | `cause`; `reason`, the platform's own code, if it said one | `unlinked` (from the phone, or its device is gone from the store), `replaced` (the owner paired the account again, delivered elsewhere, from or to contract 1's push: the new pairing speaks for it) | `revoked` (`AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`), `expired` (`SESSION_EXPIRED`), `duplicated` (`AUTH_KEY_DUPLICATED`), `deleted` (`USER_DEACTIVATED`), `unlinked` (its keys are gone from the store, or are another account's than its import said) |
 | `temporary_ban` | `code`, `expire` (seconds) | yes | none |
 | `banned` | | none | `USER_DEACTIVATED_BAN` |
 | `restricted` | | none | `FROZEN_METHOD_INVALID`: reads work, sends do not |

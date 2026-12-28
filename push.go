@@ -252,7 +252,7 @@ func (m *Manager) postAnswer(ctx context.Context, url string, answer pullAnswer)
 	}
 	ctx, done := context.WithTimeout(ctx, PUSH_WAIT)
 	defer done()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(plainJSON(body)))
 	if err != nil {
 		return withoutLink(err)
 	}

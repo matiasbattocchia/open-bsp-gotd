@@ -330,22 +330,36 @@ func TestASessionSaysWhenItWasMade(t *testing.T) {
 	}
 	says("an import", imported)
 
-	b.restart(func() { // the first release's store
-		for _, column := range []string{"bridge_sessions drop column paired_at", "bridge_pushes drop column items"} {
-			if _, err := b.store.DB.Exec(`alter table ` + column); err != nil {
+	// The first release, gone back to for a while, writes a pairing's device, and neither its
+	// date nor the most a post of it carries. Its own store has no place for them.
+	for _, wrote := range [][]string{
+		{`update bridge_sessions set device = 'another'`},
+		{
+			`alter table bridge_sessions drop column paired_at`, `alter table bridge_sessions drop column paired_as`,
+			`alter table bridge_pushes drop column items`,
+		},
+	} {
+		if resp, raw := b.request("PATCH", "/sessions/"+testKey.String(), `{"delivery":"push","webhook_url":"http://127.0.0.1:1/in","limit":1}`); resp.StatusCode != http.StatusOK {
+			t.Fatalf("the change answers %d %s", resp.StatusCode, raw)
+		}
+		b.restart()
+		if got := b.status(); got.Limit != 1 {
+			t.Errorf("after a restart it is posted as %+v", got)
+		}
+		b.restart(func() {
+			for _, statement := range wrote {
+				if _, err := b.store.DB.Exec(statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := b.store.createTables(b.ctx); err != nil {
 				t.Fatal(err)
 			}
+		})
+		says("one the first release paired", "null")
+		if got := b.status(); got.Limit != STREAM_LIMIT || got.Delivery != deliveryPush {
+			t.Errorf("one the first release paired is posted as %+v", got)
 		}
-		if _, err := b.store.DB.Exec(`insert into bridge_pushes (session, url) values ($1, 'http://127.0.0.1:1/in')`, testKey.String()); err != nil {
-			t.Fatal(err)
-		}
-		if err := b.store.createTables(b.ctx); err != nil {
-			t.Fatal(err)
-		}
-	})
-	says("one of the first release", "null")
-	if got := b.status(); got.Limit != STREAM_LIMIT || got.Delivery != deliveryPush {
-		t.Errorf("and it is posted as %+v", got)
 	}
 }
 

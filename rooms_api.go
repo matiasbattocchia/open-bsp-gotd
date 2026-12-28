@@ -978,7 +978,7 @@ func (s *Server) handleChatRemove(w http.ResponseWriter, r *http.Request) {
 }
 
 // takeOut takes somebody out of a `-100` chat: banned, and the ban lifted, so they
-// may come back.
+// may come back. They are out once banned, whatever becomes of the lift.
 func (m *Manager) takeOut(ctx context.Context, session *Session, chat string, one seat) error {
 	channel, err := session.peers.channel(ctx, chat)
 	if err != nil {
@@ -988,14 +988,17 @@ func (m *Manager) takeOut(ctx context.Context, session *Session, chat string, on
 	if err != nil {
 		return err
 	}
-	for _, rights := range []tg.ChatBannedRights{
-		{ViewMessages: true, UntilDate: int(m.now().Add(REMOVED_FOR).Unix())}, {},
-	} {
-		if _, err := m.asked(ctx, session, chat, func(ctx context.Context, api *tg.Client) (tg.UpdatesClass, error) {
+	ban := func(rights tg.ChatBannedRights) error {
+		_, err := m.asked(ctx, session, chat, func(ctx context.Context, api *tg.Client) (tg.UpdatesClass, error) {
 			return api.ChannelsEditBanned(ctx, &tg.ChannelsEditBannedRequest{Channel: channel, Participant: peer, BannedRights: rights})
-		}); err != nil {
-			return err
-		}
+		})
+		return err
+	}
+	if err := ban(tg.ChatBannedRights{ViewMessages: true, UntilDate: int(m.now().Add(REMOVED_FOR).Unix())}); err != nil {
+		return err
+	}
+	if err := ban(tg.ChatBannedRights{}); err != nil {
+		m.log.Warn("somebody taken out of a chat cannot come back at once", "session", session.key(), "chat", chat, "for", REMOVED_FOR, "error", err)
 	}
 	return nil
 }

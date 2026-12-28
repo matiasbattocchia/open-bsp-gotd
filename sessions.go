@@ -523,12 +523,12 @@ type sessionRow struct {
 // SaveSession keeps a session's row, and how its stream is delivered from here on.
 func (s *Store) SaveSession(ctx context.Context, db execer, row sessionRow) error {
 	_, err := db.ExecContext(ctx, `
-		insert into bridge_sessions (session, owner, address, agent_id, device, window_hours, stopped, claimed, ended, paired_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		insert into bridge_sessions (session, owner, address, agent_id, device, window_hours, stopped, claimed, ended, paired_at, paired_as)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $5)
 		on conflict (session) do update set
 			agent_id = excluded.agent_id, device = excluded.device,
 			window_hours = excluded.window_hours, stopped = excluded.stopped, claimed = excluded.claimed,
-			ended = excluded.ended, paired_at = excluded.paired_at`,
+			ended = excluded.ended, paired_at = excluded.paired_at, paired_as = excluded.paired_as`,
 		row.key.String(), row.key.owner, row.key.address, row.agentID, row.device, row.windowHours, row.stopped, row.claimed,
 		row.ended, millis(row.pairedAt))
 	if err == nil {

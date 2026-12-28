@@ -723,6 +723,23 @@ func TestAChatIsChanged(t *testing.T) {
 		t.Errorf("somebody nobody met answered %d %s, and %v were banned", code, body, bans)
 	}
 
+	// Whom Telegram banned is out, and stays out for a minute when it will not lift the ban.
+	refusal := error(tgerr.New(500, "RPC_CALL_FAIL"))
+	when(f, func(req *tg.ChannelsEditBannedRequest) (bin.Encoder, error) {
+		if !req.BannedRights.ViewMessages {
+			return nil, refusal
+		}
+		return done(), nil
+	})
+	for _, refusal = range []error{refusal, tgerr.New(400, "CHAT_ADMIN_REQUIRED"), tgerr.New(420, "FLOOD_WAIT_60")} {
+		if code, body := b.writes("DELETE", "/chats/"+forumChat+"/members", `{"members":["5001"]}`); code != 200 {
+			t.Errorf("somebody taken out whose ban is not lifted, for %v, answered %d %s", refusal, code, body)
+		}
+	}
+	b.limits.mu.Lock()
+	b.limits.until = nil
+	b.limits.mu.Unlock()
+
 	when(f, func(req *tg.MessagesGetFullChatRequest) (bin.Encoder, error) {
 		return &tg.MessagesChatFull{Users: users, FullChat: &tg.ChatFull{ID: req.ChatID, Participants: &tg.ChatParticipants{
 			ChatID: req.ChatID, Participants: []tg.ChatParticipantClass{&tg.ChatParticipant{UserID: bea.ID}, &tg.ChatParticipantAdmin{UserID: carl.ID}},

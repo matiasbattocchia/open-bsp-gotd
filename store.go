@@ -735,6 +735,7 @@ func (s *Store) createTables(ctx context.Context) error {
 	// What the tables have had since the first release, whose stores have them without it.
 	for _, column := range []struct{ table, name, is string }{
 		{"bridge_sessions", "paired_at", "bigint not null default 0"}, // when the session was made, 0 when nobody noted it
+		{"bridge_sessions", "paired_as", "text not null default ''"},  // and its device then
 		{"bridge_pushes", "items", fmt.Sprintf("integer not null default %d", STREAM_LIMIT)},
 	} {
 		if _, err := s.DB.ExecContext(ctx, `select `+column.name+` from `+column.table+` where 1 = 0`); err == nil {
@@ -743,6 +744,21 @@ func (s *Store) createTables(ctx context.Context) error {
 		if _, err := s.DB.ExecContext(ctx, `alter table `+column.table+` add column `+column.name+` `+column.is); err != nil {
 			return fmt.Errorf("add %s to %s: %w", column.name, column.table, err)
 		}
+	}
+	// The first release, gone back to for a while, pairs an account again and leaves both as
+	// the pairing before had them. Nobody noted this one's.
+	if err := s.write(ctx, func(tx *sql.Tx) error {
+		for _, statement := range []string{
+			fmt.Sprintf(`update bridge_pushes set items = %d where session in (select session from bridge_sessions where paired_as <> device)`, STREAM_LIMIT),
+			`update bridge_sessions set paired_at = 0, paired_as = device where paired_as <> device`,
+		} {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("tell the pairings the first release made: %w", err)
 	}
 	return nil
 }
