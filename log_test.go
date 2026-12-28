@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -141,6 +142,30 @@ func TestALineNamesNobody(t *testing.T) {
 	for _, words := range []string{"level=DEBUG", "method=users.getUsers", "dc_id=2", "RPC_CALL_FAIL"} {
 		if !strings.Contains(said, words) {
 			t.Errorf("gotd's line does not say %s: %s", words, said)
+		}
+	}
+}
+
+// What gotd calls an error is logged as one, but for what it left undone because its client
+// was closed. Catches a failure hidden because the client was closing, or because it was
+// cut by something else.
+func TestOnlyWhatAClosedClientLeftIsNoError(t *testing.T) {
+	closed, cancel := context.WithCancel(t.Context())
+	cancel()
+	left := fmt.Errorf("get difference: %w", context.Canceled)
+	for name, tc := range map[string]struct {
+		ctx   context.Context
+		err   error
+		level string
+	}{
+		"what a closed client left": {closed, left, "level=DEBUG"},
+		"a failure as it closed":    {closed, errors.New("disk full"), "level=ERROR"},
+		"what an open client left":  {t.Context(), left, "level=ERROR"},
+	} {
+		var line bytes.Buffer
+		newGotdLog(newLogger(&line, "DEBUG")).Log(tc.ctx, log.LevelError, "Handle updates error", log.Error(tc.err))
+		if !strings.Contains(line.String(), tc.level) {
+			t.Errorf("%s is logged as %s", name, line.String())
 		}
 	}
 }

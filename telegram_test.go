@@ -59,6 +59,10 @@ type lineDrops struct{ bin.Encoder }
 // the call.
 type lineCut struct{ bin.Encoder }
 
+// unanswered is one that never comes on a line that stays: Telegram took the call, says
+// so, and nothing more.
+type unanswered struct{ bin.Encoder }
+
 var telegramTypes = tg.TypesConstructorMap()
 
 func typeOf(req any) string {
@@ -243,6 +247,8 @@ func (f *fakeTelegram) serve(more ...int) {
 		case lineCut:
 			server.ForceDisconnect(req.Session)
 			return nil
+		case unanswered:
+			return server.SendAck(context.Background(), req.Session, req.MsgID)
 		}
 		return server.SendResult(req, answer)
 	}))

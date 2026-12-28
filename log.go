@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -122,6 +123,7 @@ var gotdSays = map[string]bool{
 }
 
 func (g gotdLog) Log(ctx context.Context, level log.Level, msg string, attrs ...log.Attr) {
+	level = g.level(level)
 	kept := make([]log.Attr, 0, len(attrs))
 	for _, attr := range attrs {
 		switch attr.Value.Kind() {
@@ -130,9 +132,16 @@ func (g gotdLog) Log(ctx context.Context, level log.Level, msg string, attrs ...
 			if gotdSays[attr.Key] {
 				kept = append(kept, attr)
 			}
+		case log.KindError:
+			// A client that is closed leaves what it was doing. Nothing failed, and gotd
+			// may call it an error.
+			if ctx.Err() != nil && errors.Is(attr.Value.Error(), context.Canceled) {
+				level = log.LevelDebug
+			}
+			kept = append(kept, attr)
 		default:
 			kept = append(kept, attr)
 		}
 	}
-	g.next.Log(ctx, g.level(level), msg, kept...)
+	g.next.Log(ctx, level, msg, kept...)
 }

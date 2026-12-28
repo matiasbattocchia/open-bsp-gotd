@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gotd/td/bin"
+	"github.com/gotd/td/proto"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
@@ -247,6 +248,36 @@ func TestDeletingASessionLogsItOut(t *testing.T) {
 	}
 	if said := b.said(session); !slices.Equal(said, []string{"connected"}) {
 		t.Errorf("the stream says %v", said)
+	}
+}
+
+// A sign-out that finds a call to Telegram under way closes the client in the middle of it,
+// and no line of the log calls that an error. Catches an ERROR at every sign-out of an
+// account whose updates were being asked for.
+func TestASignOutIsNoErrorInTheLog(t *testing.T) {
+	b, f := newWiredBridge(t)
+	log := overhearing{private: map[string]bool{"level=ERROR": true}}
+	b.log = newLogger(&log, "DEBUG")
+	session := b.signIn(f, "acme")
+	eventually(t, "the session is caught up", func() bool { return f.count("updates.getDifference") > 0 })
+	asked := make(chan struct{}, 9)
+	when(f, func(*tg.UpdatesGetDifferenceRequest) (bin.Encoder, error) {
+		asked <- struct{}{}
+		return unanswered{}, nil
+	})
+	f.mu.Lock()
+	line := f.live[session.Device]
+	f.mu.Unlock()
+	if err := f.server.Send(b.ctx, line, proto.MessageFromServer, &tg.UpdatesTooLong{}); err != nil {
+		t.Fatal(err)
+	}
+	<-asked
+	when(f, func(*tg.AuthLogOutRequest) (bin.Encoder, error) { return &tg.AuthLoggedOut{}, nil })
+	if resp, body := b.request("DELETE", "/sessions/"+testKey.String(), ""); resp.StatusCode != http.StatusOK {
+		t.Fatalf("the logout answered %d %s", resp.StatusCode, body)
+	}
+	if lines := log.said(); len(lines) > 0 {
+		t.Errorf("the log says %q", lines)
 	}
 }
 
