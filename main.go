@@ -60,6 +60,13 @@ func serve(ctx context.Context, cfg *Config, log *slog.Logger) {
 			}
 			return
 		}
+		// A hold lost means another process may hold the store now: nothing of this one may
+		// touch a session again, whether it starts, runs or stops.
+		go func() {
+			<-store.Lost()
+			log.Error("the store's hold is lost: stopping")
+			os.Exit(1)
+		}()
 		if sealed, err := store.SealClear(ctx); err != nil {
 			log.Error("sealing the sessions found in the clear", "error", err)
 		} else if sealed > 0 {
@@ -72,14 +79,7 @@ func serve(ctx context.Context, cfg *Config, log *slog.Logger) {
 		}
 		server.hold(manager)
 		close(held)
-		// A hold lost while running means another process may hold the store
-		// now: nothing of this one may touch a session again.
-		select {
-		case <-store.Lost():
-			log.Error("the store's hold is lost: stopping")
-			os.Exit(1)
-		case <-ctx.Done():
-		}
+		<-ctx.Done()
 		// Every client closed, then the store let go: the next process opens the same
 		// keys the moment it holds it.
 		manager.Stop()

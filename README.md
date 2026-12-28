@@ -55,7 +55,12 @@ with it.
   second process waits until the first lets go, which it does on `SIGTERM`: on SQLite
   it listens on nothing meanwhile, and on Postgres it answers `503 standby`, for 10
   seconds more if the first was killed or lost its connection. A deploy stops the old
-  process before the new one serves.
+  process before the new one serves. A bridge that loses its hold, as when Postgres
+  fails over, ends at once with exit code 1, so on Postgres its container has to restart
+  by itself. And there a health check over HTTP that the new container has to pass before
+  the old one is stopped blocks the deploy, since the one that waits answers `503`: check
+  that its port takes a TCP connection. On SQLite it takes none, so there the old one is
+  stopped first.
 - **One stream per session, pulled or posted.** Each item is written to the store
   first, and stays until the consumer acknowledges it or the session's window ends,
   so a restart loses none. The pairing says who starts the conversation: the consumer

@@ -1496,9 +1496,12 @@ Postgres it answers `503 standby` to everything. A deploy therefore stops the ol
 process before the new one serves; the consumer's calls fail for a few seconds, then it
 hears the `disconnected` the old one wrote as it stopped, and `connected`. On Postgres a
 process that ended without letting the store go (it was killed, or its connection
-dropped) is given 10 seconds more, since it may be running still: it takes at most 6 to
+dropped) is given 10 seconds more, since it may be running still: it takes at most 9 to
 notice, and stops. One that was frozen for longer than that (its machine paused, its
-container stopped) stops the moment it wakes, without asking.
+container stopped) stops the moment it wakes, without asking. A connection may be cut
+with Postgres hearing nothing of it: the bridge has it end the session, and the lock with
+it, after 30 seconds of silence. A Postgres older than 14 cannot, and there the lock lasts
+as long as the server's TCP does, two hours unless somebody set less.
 
 On Postgres the lock belongs to one server session. A pooler in transaction mode gives
 each statement whichever session is free, so there the lock keeps nobody out, and can

@@ -259,13 +259,19 @@ func openPostgres(ctx context.Context, databaseURL string, log *slog.Logger) (*S
 // Postgres lets a lock go the moment the connection holding it dies, which its holder
 // only learns by asking. So each asks every HOLD_CHECK, takes no answer within
 // HOLD_ANSWER for a no, and stops at once; and whoever takes a store that was not
-// let go on purpose waits HOLD_GRACE before it dials anybody, longer than both, for
-// the last holder to have stopped. A holder that stood still itself stops as it wakes
-// (watchHold).
+// let go on purpose waits HOLD_GRACE before it dials anybody, for the last holder to have
+// stopped: however slow the answers, a holder with no yes to what it asked in HOLD_GRACE
+// less HOLD_CHECK holds nothing (watchHold). One that stood still itself stops as it wakes.
+//
+// Postgres does not hear of a connection that is cut without a word, and would keep its lock
+// for as long as TCP keeps the connection: two hours, where nobody set less. So it is asked
+// to end the hold's session after HOLD_IDLE with nothing said, and no process that has one
+// is silent for as long.
 var (
 	HOLD_CHECK  = time.Second
 	HOLD_ANSWER = 5 * time.Second
 	HOLD_GRACE  = 10 * time.Second
+	HOLD_IDLE   = 30 * time.Second
 )
 
 // holdAdvisory holds the Postgres store: a session-level advisory lock, keyed by
@@ -287,21 +293,39 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 		}
 		return nil, nil, fmt.Errorf("hold the store: %w", err)
 	}
+	// A process that waits may have its own connection cut: it ends, to be started again, and
+	// does not wait for TCP to say so.
+	exec := func(ctx context.Context, statement string) error {
+		ctx, enough := context.WithTimeout(ctx, answer)
+		defer enough()
+		_, err := conn.ExecContext(ctx, statement)
+		return err
+	}
+	ask := func(query string, into ...any) error {
+		ctx, enough := context.WithTimeout(ctx, answer)
+		defer enough()
+		return conn.QueryRowContext(ctx, query).Scan(into...)
+	}
+	// The session may be a pooler's, which lends it to somebody else next: it is left with
+	// neither the lock nor the timeout.
+	letGo := func(first ...string) error {
+		for _, statement := range append(first, `discard all`) {
+			_ = exec(context.Background(), statement) // once one has no answer, the rest fail at once
+		}
+		return conn.Close()
+	}
+	if err := exec(ctx, fmt.Sprintf(`set idle_session_timeout = %d`, HOLD_IDLE.Milliseconds())); err != nil {
+		log.Warn("a holder whose connection is cut may keep the store from everybody for hours: Postgres ends a silent session since version 14", "error", err)
+	}
 	var holder int // the session that took the lock
-	err = waitForHold(ctx, log, func() (bool, error) {
-		var held bool
-		err := conn.QueryRowContext(ctx, `
-			select pg_try_advisory_lock(hashtext('open-bsp-gotd'), hashtext(current_setting('search_path'))), pg_backend_pid()`).Scan(&held, &holder)
+	err = waitForHold(ctx, log, func() (held bool, err error) {
+		err = ask(`
+			select pg_try_advisory_lock(hashtext('open-bsp-gotd'), hashtext(current_setting('search_path'))), pg_backend_pid()`, &held, &holder)
 		return held, err
 	})
 	if err != nil {
-		conn.Close()
+		letGo()
 		return nil, nil, fmt.Errorf("hold the store: %w", err)
-	}
-	letGo := func() error {
-		_, _ = conn.ExecContext(context.Background(),
-			`select pg_advisory_unlock(hashtext('open-bsp-gotd'), hashtext(current_setting('search_path')))`)
-		return conn.Close()
 	}
 
 	released := true
@@ -309,21 +333,31 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 		"create schema if not exists " + schemaName,
 		"create table if not exists bridge_hold (one integer primary key, released boolean not null)",
 	} {
-		if _, err = conn.ExecContext(ctx, statement); err != nil {
+		if err = exec(ctx, statement); err != nil {
 			break
 		}
 	}
 	if err == nil {
-		if err = conn.QueryRowContext(ctx, `select released from bridge_hold`).Scan(&released); errors.Is(err, sql.ErrNoRows) {
+		if err = ask(`select released from bridge_hold`, &released); errors.Is(err, sql.ErrNoRows) {
 			err = nil
 		}
 	}
 	if err == nil && !released {
 		log.Warn("the store's last holder did not let it go: giving it time to notice", "wait", grace)
-		err = sleep(ctx, grace)
+		if err = sleep(ctx, grace); err == nil {
+			// It has stopped. Where its connections were cut without a word, a transaction it was
+			// in the middle of is open still, and createTables would wait for it as long as TCP.
+			if err := exec(ctx, `
+				select pg_terminate_backend(pid) from pg_stat_activity
+				where state = 'idle in transaction' and usename = current_user and datname = current_database() and pid in (
+					select pg_locks.pid from pg_locks join pg_class on pg_class.oid = relation
+					join pg_namespace on pg_namespace.oid = relnamespace where nspname = current_schema())`); err != nil {
+				log.Warn("a transaction the last holder left open may keep the store waiting", "error", err)
+			}
+		}
 	}
 	if err == nil { // which asks once more whether the hold is still there
-		_, err = conn.ExecContext(ctx, `
+		err = exec(ctx, `
 			insert into bridge_hold (one, released) values (1, false) on conflict (one) do update set released = false`)
 	}
 	if err != nil {
@@ -336,9 +370,11 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 	checking := make(chan struct{})
 	go func() {
 		defer close(checking)
-		if err := watchHold(done, every, grace-every, time.Now, func() error {
-			check, cancel := context.WithTimeout(context.Background(), answer)
+		if err := watchHold(done, every, grace-every, time.Now, func(by time.Time) error {
+			inTime, cancel := context.WithDeadline(context.Background(), by)
 			defer cancel()
+			check, enough := context.WithTimeout(inTime, answer)
+			defer enough()
 			return holds(check, conn, holder)
 		}); err != nil {
 			log.Error("the hold on the store is gone", "error", err)
@@ -348,8 +384,7 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 	return func() error {
 		close(done)
 		<-checking
-		_, _ = conn.ExecContext(context.Background(), `update bridge_hold set released = true`)
-		return letGo()
+		return letGo(`update bridge_hold set released = true`)
 	}, lost, nil
 }
 
@@ -413,9 +448,17 @@ func holds(ctx context.Context, conn *sql.Conn, holder int) error {
 // store after it waits: its machine paused, its container frozen. It has asked nothing
 // meanwhile, and wakes with every client it had. So one that wakes most or later after the
 // last time it asked and was told yes holds nothing, and does not ask: each second it did
-// would be one of two clients on one key.
-func watchHold(done <-chan struct{}, every, most time.Duration, now func() time.Time, ask func() error) error {
+// would be one of two clients on one key. Nor does an answer that comes as late count, and
+// ask is told by when it is to have one.
+func watchHold(done <-chan struct{}, every, most time.Duration, now func() time.Time, ask func(by time.Time) error) error {
 	last := now()
+	stoodStill := func(at time.Time) error {
+		// By either clock: a paused machine's own may have stood still with it.
+		if away := max(at.Sub(last), at.Round(0).Sub(last.Round(0))); away >= most {
+			return fmt.Errorf("the process stood still for %s", away)
+		}
+		return nil
+	}
 	for {
 		select {
 		case <-done:
@@ -423,11 +466,13 @@ func watchHold(done <-chan struct{}, every, most time.Duration, now func() time.
 		case <-time.After(every):
 		}
 		asked := now()
-		// By either clock: a paused machine's own may have stood still with it.
-		if away := max(asked.Sub(last), asked.Round(0).Sub(last.Round(0))); away >= most {
-			return fmt.Errorf("the process stood still for %s", away)
+		if err := stoodStill(asked); err != nil {
+			return err
 		}
-		if err := ask(); err != nil {
+		if err := ask(last.Add(most)); err != nil {
+			return err
+		}
+		if err := stoodStill(now()); err != nil {
 			return err
 		}
 		last = asked
