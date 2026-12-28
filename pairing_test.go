@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gotd/td/bin"
+	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 )
@@ -969,6 +971,56 @@ func TestPairingAgainGoesOnWhereTheSessionWas(t *testing.T) {
 	if len(devices) != 2 || devices[0] != before || devices[1] != second.Device {
 		t.Errorf("the stream names the devices %v", devices)
 	}
+}
+
+// A session whose account was paired again, or that was deleted, says no more, whatever of
+// it was still about to: that Telegram froze it, that what it held is past its window, that
+// it ended. Catches a new session taken for one that is down, or over, on the word of the
+// one before.
+func TestASessionThatIsGoneSaysNothing(t *testing.T) {
+	b, f := newWiredBridge(t)
+	first := b.signIn(f, "acme")
+	second := b.signIn(f, "acme")
+	second.halt() // its link takes in what is held, and says the gap itself
+	quiet := func(when string, gone *Session) {
+		t.Helper()
+		if _, err := b.store.DB.Exec(`insert into bridge_held (session, chat, updates, held_at) values ($1, $2, '', 1)`, gone.key().String(), teamChat); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(b.ctx, 20*time.Second)
+		defer cancel()
+		told := make(chan struct{})
+		go func() {
+			defer close(told)
+			b.froze(gone, telegram.FreezeState{Since: time.Unix(1000, 0)})
+		}()
+		select {
+		case <-told:
+		case <-ctx.Done():
+			t.Fatalf("%s, a word of the session's is tried forever", when)
+		}
+		if err := b.expireHeld(ctx, gone); !errors.Is(err, errSessionGone) {
+			t.Errorf("%s, what it held is let go: %v", when, err)
+		}
+		b.ended(ctx, gone, tgerr.New(401, "SESSION_REVOKED"))
+		for _, word := range []string{"restricted", "gap", "logged_out"} {
+			if b.wordOf(gone, word) != nil {
+				t.Errorf("%s, it still says %s", when, word)
+			}
+		}
+	}
+	quiet("its account paired again", first)
+	if ended, err := b.store.Ended(b.ctx, ""); err != nil || len(ended) != 0 || !b.holds(second) {
+		t.Errorf("the new session ended with the old one: %+v (%v)", ended, err)
+	}
+	if err := b.expireHeld(b.ctx, second); err != nil || b.wordOf(second, "gap") == nil {
+		t.Errorf("what was held is not said to be lost: %v", err)
+	}
+	b.drain(second)
+	if resp, raw := b.request("DELETE", "/sessions/"+testKey.String()+"?logout=false", ""); resp.StatusCode != http.StatusOK {
+		t.Fatalf("deleted: %d %s", resp.StatusCode, raw)
+	}
+	quiet("deleted", second)
 }
 
 // What a pairing learned is written whole or not at all: while the store refuses,

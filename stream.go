@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -207,13 +208,24 @@ func (s *Stream) Append(ctx context.Context, session *Session, entries []streamE
 	return nil
 }
 
-// Say keeps a lifecycle word, in its place among the session's batches.
+// Say keeps a lifecycle word, in its place among the session's batches. A session that was
+// deleted, or whose account was paired again, has none to say: its consumer would take it
+// for the new one's. It is errSessionGone, and nothing is kept.
 func (s *Stream) Say(ctx context.Context, session *Session, word SessionEvent, with ...storeWrite) error {
 	entry, err := s.wordEntry(word)
 	if err != nil {
 		return err
 	}
-	return s.Append(ctx, session, []streamEntry{entry}, with...)
+	// Asked last, since the word of a pairing is written with the row that makes it the session.
+	return s.Append(ctx, session, []streamEntry{entry}, slices.Concat(with, []storeWrite{func(ctx context.Context, tx *sql.Tx) error {
+		var its int
+		err := tx.QueryRowContext(ctx, `
+			select count(*) from bridge_sessions where session = $1 and device = $2`, session.key().String(), session.Device).Scan(&its)
+		if err == nil && its == 0 {
+			err = errSessionGone
+		}
+		return err
+	}})...)
 }
 
 // write runs do in a transaction, committed unless it fails, while nothing else is

@@ -27,12 +27,13 @@ var (
 )
 
 // persist runs write until it succeeds, or ctx ends: what intake writes must land,
-// however long the store takes, since what brought it is let go after.
+// however long the store takes, since what brought it is let go after. A word of a session
+// that is gone never will (Stream.Say).
 func (m *Manager) persist(ctx context.Context, what string, write func(context.Context) error) error {
 	for wait := PERSIST_RETRY; ; wait = min(2*wait, PERSIST_RETRY_MAX) {
 		err := write(ctx)
-		if err == nil {
-			return nil
+		if err == nil || errors.Is(err, errSessionGone) {
+			return err
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
