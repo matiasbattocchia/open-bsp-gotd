@@ -251,12 +251,13 @@ func (p *PendingSession) open() bool {
 	return p.state.Status != pairPaired && p.state.Status != pairError
 }
 
-// join has the pairing answer another call for its owner's same number: what that one
-// asks for is what the pairing asks for from here on. Another owner's does not join it.
+// join has the pairing answer another call for its number, by the same owner and for the
+// same agent: what that one asks for is what the pairing asks for from here on. No other
+// joins it: whoever brings the code would sign in to a session that is somebody else's.
 func (p *PendingSession) join(ask PairingAsk) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.ask.Owner != ask.Owner {
+	if p.ask.Owner != ask.Owner || p.ask.AgentID != ask.AgentID {
 		return false
 	}
 	p.ask = ask
@@ -294,7 +295,7 @@ func (m *Manager) Pair(ask PairingAsk) *PendingSession {
 		state: PairingState{Pairing: id, SessionID: id, Status: pairPending},
 	}
 	m.mu.Lock()
-	var other *PendingSession // another owner's, open for the number
+	var other *PendingSession // another owner's or agent's, open for the number
 	for id, old := range m.pending {
 		if m.now().Sub(old.createdAt) > 3*PAIRING_TTL { // long over, and asked about no more
 			delete(m.pending, id)

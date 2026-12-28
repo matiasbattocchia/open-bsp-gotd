@@ -287,10 +287,14 @@ one scanned after an `error` leaves no device on the account.
 
 Where the platform sends a code (`pairing.steps` has `code`), a number has one pairing
 open at a time, since a number that is sent many codes is soon sent none. A `POST
-/sessions` made again by its owner, after a timeout for one, asks for no other code: it
-answers the pairing that is open, which from there on is the one this call describes
-(its delivery, window, filter and `agent_id`). A code is sent again by the `resend` step.
-Another owner's `POST` for the number meanwhile is `error`, `reason: "flood"`.
+/sessions` made again for the same owner and `agent_id`, after a timeout for one, asks for
+no other code: it answers the pairing that is open, which from there on is the one this
+call describes (its delivery, window, filter and history). A code is sent again by the
+`resend` step. Any other `POST` for the number meanwhile, another owner's or one for
+another `agent_id` or none, is `error`, `reason: "flood"`: whoever types the code signs in
+to the session they started, and to no other. So a consumer that asks again for the
+organization what it asked for a member waits until the first pairing ends, 10 minutes at
+most (`retry_after`).
 
 ### Pairing steps
 

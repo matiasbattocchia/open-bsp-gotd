@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -203,6 +204,51 @@ func TestAPairingAskedForAgainIsTheOneThatIsOpen(t *testing.T) {
 	if _, next, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491100000100"}`); next.Status != pairNeedsCode ||
 		next.Pairing == state.Pairing || f.count("auth.sendCode") != 2 {
 		t.Errorf("a pairing after it answers %+v, with %d codes asked for", next, f.count("auth.sendCode"))
+	}
+}
+
+// A number that is being paired for a member of an organization is that member's: a call
+// for the same number on another member's behalf, or on the organization's, does not join
+// the pairing, nor one of a member's the organization's. It is told to wait, no code is
+// sent, and whoever started gets their session. Catches a member who takes a colleague's
+// account by asking for its number while the colleague types the code.
+func TestAPairingIsJoinedForItsOwnAgentAlone(t *testing.T) {
+	const ana, bob = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	for name, who := range map[string]struct{ first, then string }{
+		"a colleague's":                      {ana, bob},
+		"the organization's over a member's": {ana, ""},
+		"a member's over the organization's": {"", bob},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, f := newWiredBridge(t)
+			f.takesCode("12345", false)
+			asks := func(agent string) PairingState {
+				t.Helper()
+				_, state, _ := b.step("POST", "/sessions",
+					fmt.Sprintf(`{"delivery":"pull","owner":"acme","agent_id":%q,"phone_number":"5491100000100"}`, agent))
+				return state
+			}
+			mine := asks(who.first)
+			if mine.Status != pairNeedsCode {
+				t.Fatalf("the pairing answers %+v", mine)
+			}
+			if theirs := asks(who.then); theirs.Pairing == mine.Pairing || theirs.Status != pairError || theirs.Reason != failFlood ||
+				theirs.RetryAfter <= 0 || theirs.RetryAfter > 600 {
+				t.Errorf("a call for somebody else answers %+v", theirs)
+			}
+			if again := asks(who.first); again.Pairing != mine.Pairing || again.Status != pairNeedsCode {
+				t.Errorf("the same call made again answers %+v", again)
+			}
+			if n := f.count("auth.sendCode"); n != 1 {
+				t.Errorf("Telegram is asked for %d codes", n)
+			}
+			if _, state, _ := b.step("POST", "/sessions/pending/"+mine.Pairing, `{"code":"12345"}`); state.Status != pairPaired {
+				t.Fatalf("the code answers %+v", state)
+			}
+			if session := b.Get(testKey); session == nil || session.AgentID != who.first {
+				t.Errorf("the session is %+v, not of %q", session, who.first)
+			}
+		})
 	}
 }
 
