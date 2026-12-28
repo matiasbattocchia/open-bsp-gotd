@@ -39,9 +39,23 @@ The contract comes first, then the code. What is here:
 - A live session moved in from another holder and out to one, without its account
   signing in again.
 
-That is API.md's Telegram declaration whole. Nothing is released yet: it was
-built against gotd's own test server and fakes, and no account has been signed in
-with it.
+That is API.md's Telegram declaration whole. Before v0.1.0, its first release, it was
+tried with one real account, in that account's Saved Messages, on Linux with a sealed
+SQLite store:
+
+- a pairing by QR, with the two-step password;
+- messages, an edit and a deletion made on the phone, read by pull, and a message and a
+  photo by push;
+- messages sent, edited, deleted and answered, a formatted text and a file each way,
+  and one send asked twice, which went out once;
+- a stop of a minute, with two messages and an edit made meanwhile: nothing was lost, and
+  nothing came twice;
+- a sign-out, which left nothing on the phone's list of devices.
+
+Everything else was tried only against gotd's own test server and fakes: groups,
+channels and chats with other people, pairing by phone number, polls, history, changes
+to a chat, moving a session. No real account was on a Postgres store, and Cloud KMS
+was never called.
 
 ## Architecture
 
@@ -139,10 +153,10 @@ A store put back from a backup logs out, at its start, the logins the backup had
 nobody's. One taken in the middle of a pairing has that login so: if its session has moved
 to another bridge since, it is logged out there too, and is to be paired again.
 
-A release will carry a static binary per platform, `bridge-<os>-<arch>` for
+A release carries a static binary per platform, `bridge-<os>-<arch>` for
 `linux` and `darwin` on `amd64` and `arm64`, with `SHA256SUMS`, and an image,
 `ghcr.io/matiasbattocchia/open-bsp-gotd:<tag>`, for `linux/amd64` and
-`linux/arm64`. None is published yet.
+`linux/arm64`.
 
 A store made by a build from before the first release does not open. Sign its accounts
 out with that build (`DELETE /sessions/{session}`), and start with a new store.
