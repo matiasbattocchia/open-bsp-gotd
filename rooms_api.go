@@ -64,9 +64,10 @@ func (s *Store) chatStates(ctx context.Context, session string) (map[string]*cha
 	return states, rows.Err()
 }
 
-// everyChat is the address of every chat the account has, in the order the list
-// answers them, by address, which no traffic moves: a chat active between two
-// pages' reads is neither skipped nor answered twice.
+// everyChat is the address of every chat the account has, but for those where Telegram
+// hands out codes (codes.go), in the order the list answers them, by address, which no
+// traffic moves: a chat active between two pages' reads is neither skipped nor answered
+// twice.
 func (m *Manager) everyChat(ctx context.Context, session *Session) ([]string, error) {
 	if err := m.listOnce(ctx, session); err != nil {
 		return nil, err
@@ -94,6 +95,7 @@ func (m *Manager) everyChat(ctx context.Context, session *Session) ([]string, er
 			chats = append(chats, chat)
 		}
 	}
+	chats = slices.DeleteFunc(chats, handsOutCodes)
 	slices.Sort(chats)
 	return chats, nil
 }

@@ -84,7 +84,7 @@ func (l *loss) span(from, to time.Time) {
 }
 
 func (l *loss) chat(chat string) {
-	if chat == "" || l.seen[chat] {
+	if chat == "" || l.seen[chat] || handsOutCodes(chat) {
 		return
 	}
 	if l.seen == nil {

@@ -359,7 +359,7 @@ func (m *Manager) contactsOf(ctx context.Context, session *Session) ([]bookEntry
 			return nil, err
 		}
 		for _, class := range all.Users {
-			if user, ok := class.(*tg.User); ok && user.Contact {
+			if user, ok := class.(*tg.User); ok && user.Contact && !handsOutCodes(userAddress(user.ID)) {
 				people = append(people, bookEntry{Address: userAddress(user.ID), Name: personName(user), Username: handleOf(user.Username, user.Usernames), phone: user.Phone})
 			}
 		}

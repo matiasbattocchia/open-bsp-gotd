@@ -473,6 +473,9 @@ func (r *run) admits(ctx context.Context, line itemLine, chat string, at time.Ti
 	verdict, err := r.m.admit(ctx, r.session, sighting{
 		chat: chat, kind: kind, line: line, at: at, name: name, members: members, message: message, role: r.roleIn(chat),
 	})
+	if verdict == refuseCodes && message != 0 {
+		r.note(messageKey{chat, message}, indexed{at: at}) // its delete will say the number alone
+	}
 	return verdict.admits(), err
 }
 

@@ -44,7 +44,7 @@ type resolution struct {
 
 // resolve is the address of whoever, or whatever chat, a consumer writes: an
 // address as it is, a handle or a number as Telegram answers it (errNobody when
-// it is nobody's).
+// it is nobody's). A chat where Telegram hands out codes is refused by either.
 func (m *Manager) resolve(ctx context.Context, session *Session, raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	number, phone := strings.CutPrefix(raw, "+")
@@ -56,6 +56,9 @@ func (m *Manager) resolve(ctx context.Context, session *Session, raw string) (st
 	default:
 		if _, _, err := mapping.ParseChatAddress(raw); err != nil {
 			return "", fmt.Errorf("%q %w", raw, errNoChat)
+		}
+		if handsOutCodes(raw) {
+			return "", codesKept(raw)
 		}
 		return raw, nil
 	}
@@ -78,6 +81,9 @@ func (m *Manager) resolve(ctx context.Context, session *Session, raw string) (st
 	}
 	if have.address == "" {
 		return "", fmt.Errorf("%s: %w", raw, errNobody)
+	}
+	if handsOutCodes(have.address) {
+		return "", codesKept(raw)
 	}
 	return have.address, nil
 }
@@ -142,7 +148,7 @@ func (s *Server) chatOf(w http.ResponseWriter, r *http.Request, session *Session
 	case errors.Is(err, errNoChat):
 		apiError(w, http.StatusBadRequest, "", err.Error(), nil)
 		return "", false
-	case errors.Is(err, errNobody):
+	case errors.Is(err, errNobody), errors.Is(err, errUnknownPeer):
 		apiError(w, http.StatusNotFound, "unknown_chat", err.Error(), nil)
 		return "", false
 	case err != nil:

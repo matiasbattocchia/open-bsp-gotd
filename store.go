@@ -83,6 +83,10 @@ func OpenStore(ctx context.Context, databaseURL string, sealerKind string, seale
 		st.Close()
 		return nil, err
 	}
+	if err := st.dropCodes(ctx); err != nil {
+		st.Close()
+		return nil, err
+	}
 	return st, nil
 }
 

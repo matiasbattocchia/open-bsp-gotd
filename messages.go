@@ -244,7 +244,9 @@ func (r *run) introduce(ctx context.Context, chat string, id int, sender string)
 // errNoMessage is a message Telegram no longer has.
 var errNoMessage = errors.New("Telegram has no such message")
 
-// messageAt reads one message from Telegram, meeting whom it names.
+// messageAt reads one message from Telegram, meeting whom it names. A number out of a
+// channel is the account's own whatever the chat, so another chat's message may answer
+// for it, which is not the one asked for.
 func (r *run) messageAt(ctx context.Context, at messageKey) (tg.MessageClass, error) {
 	msgs, err := r.m.readMessages(ctx, r.session, at.chat, []int{at.id})
 	if err != nil {
@@ -254,11 +256,11 @@ func (r *run) messageAt(ctx context.Context, at messageKey) (tg.MessageClass, er
 	for _, msg := range msgs.GetMessages() {
 		switch msg := msg.(type) {
 		case *tg.Message:
-			if msg.ID == at.id {
+			if at == (messageKey{peerAddress(msg.PeerID), msg.ID}) {
 				return msg, nil
 			}
 		case *tg.MessageService:
-			if msg.ID == at.id {
+			if at == (messageKey{peerAddress(msg.PeerID), msg.ID}) {
 				return msg, nil
 			}
 		}

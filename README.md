@@ -159,6 +159,16 @@ A release carries a static binary per platform, `bridge-<os>-<arch>` for
 A store made by a build from before the first release does not open. Sign its accounts
 out with that build (`DELETE /sessions/{session}`), and start with a new store.
 
+## Upgrading to v0.2.1
+
+Telegram sends an account's login codes as messages of a chat, and v0.1.0 and v0.2.0 pass
+them on as any other chat's: whoever reads what a consumer stores can sign in to its
+accounts. v0.2.1 lets nothing out of the chats where codes are handed out
+([API.md](API.md#chats-that-hand-out-codes)). It opens the store of either version as it
+is, and takes out of it what was still owed of those chats. **What a consumer has already
+stored of them stays there**, to be deleted there. An earlier version, gone back to, passes
+the codes on again.
+
 ## Upgrading to v0.2.0
 
 v0.2.0 opens a v0.1.0 store as it is, sealed or not, and every session goes on from

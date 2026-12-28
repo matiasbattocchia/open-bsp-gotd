@@ -175,6 +175,7 @@ const (
 	refuseMode      // mode none, and not watched
 	refuseWatchOnly // mode all, a channel or a group too large, not watched
 	refuseFollowed  // a channel the account follows and does not run, not watched
+	refuseCodes     // a chat where Telegram hands out codes, whatever the rule
 )
 
 func (v filterVerdict) admits() bool {
@@ -182,7 +183,7 @@ func (v filterVerdict) admits() bool {
 }
 
 func (v filterVerdict) String() string {
-	return [...]string{"no rule", "always", "watched", "mode", "ignored", "unwatched", "watch_only", "followed"}[v]
+	return [...]string{"no rule", "always", "watched", "mode", "ignored", "unwatched", "watch_only", "followed", "codes"}[v]
 }
 
 // admit judges an item by the rule, in API.md's order, the first step that applies
@@ -234,6 +235,9 @@ func (m *Manager) admit(ctx context.Context, session *Session, s sighting) (filt
 	if err != nil {
 		return verdict, fmt.Errorf("%w: %w", errUnjudged, err)
 	}
+	if verdict == refuseCodes { // nobody could watch it: it is not announced
+		return verdict, nil
+	}
 	s.members = members // a size read is kept: it is read once
 	return verdict, m.sawChat(ctx, session, s, verdict)
 }
@@ -247,12 +251,17 @@ func (m *Manager) judgeChat(ctx context.Context, session *Session, s sighting) (
 }
 
 // judge is judgeChat, answering beside the verdict the size it was made with, 0 when
-// nobody knows it. Over the rule stands what a channel is: one the account only follows
-// is somebody else's paper and no conversation of its own, and passes when a rule's
-// watch names it and not otherwise. It is announced as any refused chat is, to a consumer
-// with no rule too, which learns by it that it could watch it (open-bsp-whatsmeow drops
-// them all, and is silent of them: nobody can watch one there).
+// nobody knows it. Over the rule stand two things. A chat where Telegram hands out codes
+// never passes (codes.go), and is asked about first, so that nothing it waits for or reads
+// comes of one. And what a channel is: one the account only follows is somebody else's paper
+// and no conversation of its own, and passes when a rule's watch names it and not otherwise.
+// It is announced as any refused chat is, to a consumer with no rule too, which learns by it
+// that it could watch it (open-bsp-whatsmeow drops them all, and is silent of them: nobody
+// can watch one there).
 func (m *Manager) judge(ctx context.Context, session *Session, s sighting) (filterVerdict, int, error) {
+	if handsOutCodes(s.chat) {
+		return refuseCodes, 0, nil
+	}
 	verdict, members, err := m.judgeByRule(ctx, session, s)
 	if err != nil || s.kind != chatChannel || (verdict != admitNoRule && verdict != admitMode) || s.role == roleRuns {
 		return verdict, members, err

@@ -18,7 +18,8 @@ import (
 // alone, and what an edit moved it does not say at all. So the index says which chat
 // a delete is in when Telegram does not, whether a message is a voice note that was
 // just listened to, whether an edit changed its medium, and what a reply to a bot's
-// buttons presses.
+// buttons presses. Of a chat where Telegram hands out codes it has the numbers alone, so that
+// a delete there is told from one nobody can place, and is not said (codes.go).
 
 // INDEX_KEPT is how long a message is remembered.
 const INDEX_KEPT = 30 * 24 * time.Hour
@@ -139,10 +140,14 @@ func (r *run) chatOf(ctx context.Context, id int) (string, error) {
 			}
 		}
 	}
+	return r.m.store.chatOf(ctx, r.session.key().String(), id)
+}
+
+func (s *Store) chatOf(ctx context.Context, session string, id int) (string, error) {
 	var chat string
-	err := r.m.store.DB.QueryRowContext(ctx, `
+	err := s.DB.QueryRowContext(ctx, `
 		select chat from bridge_messages where session = $1 and id = $2 and shared order by at desc limit 1`,
-		r.session.key().String(), id).Scan(&chat)
+		session, id).Scan(&chat)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

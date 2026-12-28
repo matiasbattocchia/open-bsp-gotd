@@ -128,7 +128,7 @@ open-bsp-gotd's:
 {
   "contract": "2.2",
   "platform": "telegram",
-  "bridge": "open-bsp-gotd/0.2.0",
+  "bridge": "open-bsp-gotd/0.2.1",
   "delivery": ["push", "pull"],
   "pairing": {"methods": ["qr", "phone"], "steps": ["code", "password"]},
   "window": {"default_hours": 12, "max_hours": 168},
@@ -853,16 +853,19 @@ throw away.
 
 In order, the first that applies decides:
 
-1. **Always passes:** lifecycle words; `gap`; a group's upgrade (Telegram moves
+1. **A chat where the platform hands out codes never leaves the bridge:** refused,
+   whatever the rule says, and with no rule too
+   ([Chats that hand out codes](#chats-that-hand-out-codes)).
+2. **Always passes:** lifecycle words; `gap`; a group's upgrade (Telegram moves
    a basic group to a new id; the line arrives on both ids); a delete that names
    no chat (Telegram, `revokes.chatless`).
-2. A chat on `ignore` is refused, even when it is also on `watch`.
-3. A chat on `watch` is admitted.
-4. Mode `none`: refused.
-5. A channel the account follows and does not run, where
+3. A chat on `ignore` is refused, even when it is also on `watch`.
+4. A chat on `watch` is admitted.
+5. Mode `none`: refused.
+6. A channel the account follows and does not run, where
    `filter.followed_channels` is `watched`: refused, with no rule too. While the bridge
    cannot learn whether the account runs it, its items wait, as a group's do below.
-6. Mode `all`: admitted, unless `watch_only` refuses it. A group whose member
+7. Mode `all`: admitted, unless `watch_only` refuses it. A group whose member
    count the bridge does not know is read once to learn it, and admitted if
    the platform refuses that read; while it asks to wait, or is out of reach,
    the group's items wait too, in their order, and the other chats' go on. A message
@@ -876,7 +879,7 @@ The account's own chat (Telegram's Saved Messages, WhatsApp's chat with itself) 
 judged as any other: under mode `none` it passes only when watched, as `self` or by
 its address.
 
-No rule: everything passes, but what step 5 refuses. A rule that exists but cannot be read stops the
+No rule: everything passes, but what steps 1 and 6 refuse. A rule that exists but cannot be read stops the
 session's intake until it can be, as a failed write does
 ([Intake and delivery guarantees](#intake-and-delivery-guarantees)): nothing is
 judged without it. Messages wait for it, uncounted; what the platform takes as
@@ -888,6 +891,22 @@ its LID, whichever the bridge knows it by; a consumer may list both.
 
 After an upgrade, the new id takes the old one's verdict until the consumer
 writes a rule that names it. That changes no stored rule and no revision.
+
+### Chats that hand out codes
+
+A code is a key: whoever reads the login code of an account can sign in to it. So a
+chat where the platform hands out codes never leaves the bridge. No item says anything of
+it, nor does `chat_seen`; no list has it; and to every call it is a chat, or a person,
+the account never met (`404`), a dispatch that forwards a message of it included. One
+that answers a message of it goes out as no answer (`left_out`). There is no setting for
+it. A rule may name such a chat, which changes nothing.
+
+| Platform | Chats |
+|---|---|
+| Telegram | `777000` ("Telegram", which sends the account's login codes), `333000` and `42777` (the same, older), `489000` ("Verification Codes", where other services' codes arrive) |
+| WhatsApp | None. Its own code comes by SMS, by a call or by email, not in a chat. The codes other businesses send through its API as authentication messages are, by default, shown on the phone alone, and reach a linked device with no code in them |
+
+A code that somebody writes or forwards in any other chat is a message of that chat.
 
 ### What decides for each item
 
@@ -1010,7 +1029,8 @@ Conventions:
   is `503 upstream`. A link that dropped unnoticed gives a few of them before
   `not_connected`, so give a thing time before letting it go.
 - **Reads keep nothing.** A read answers what the consumer asked for, filter or
-  not, and stores nothing in the stream but the profile a person's read posts
+  not (but for [chats that hand out codes](#chats-that-hand-out-codes)), and
+  stores nothing in the stream but the profile a person's read posts
   on the contacts feed ([People](#people)). Only a history *request* is intake,
   and answers `409 outside_filter` for a chat the rule refuses.
 

@@ -461,6 +461,9 @@ func (o *sending) replyTo(ctx context.Context) tg.InputReplyToClass {
 		return nil
 	}
 	at, err := o.session.parseMessageID(content.ReMessageID)
+	if err == nil {
+		err = o.leaves(ctx, at)
+	}
 	if err != nil {
 		o.without("re_message_id")
 		return nil
@@ -607,6 +610,9 @@ func (o *sending) forward(ctx context.Context) (sent, error) {
 	at, err := o.session.parseMessageID(o.content.ReMessageID)
 	if err != nil {
 		return sent{}, invalid("a forward of no message: %q", o.content.ReMessageID)
+	}
+	if err := o.leaves(ctx, at); err != nil {
+		return sent{}, err
 	}
 	if ignored, err := o.m.ignores(ctx, o.session, at.chat); err != nil {
 		return sent{}, &unsendable{http.StatusServiceUnavailable, "filter_unavailable", "the session's rule cannot be read: " + err.Error()}

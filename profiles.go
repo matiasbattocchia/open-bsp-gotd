@@ -204,16 +204,16 @@ func personLine(address string, person metPerson) WebhookContact {
 }
 
 // admitsPerson judges a person's line on the contacts feed, a name or a profile.
-// Somebody whose direct chat is on ignore never passes; else somebody the account
-// met in a chat the rule admitted, in this process or read since, passes, and
-// anybody else passes as the direct chat with them does. Not for the account
-// itself, whose profile is the profile word, which always passes.
+// Somebody whose direct chat is on ignore, or hands out codes, never passes; else
+// somebody the account met in a chat the rule admitted, in this process or read
+// since, passes, and anybody else passes as the direct chat with them does. Not for
+// the account itself, whose profile is the profile word, which always passes.
 func (m *Manager) admitsPerson(ctx context.Context, session *Session, address string, met bool) (bool, error) {
 	verdict, err := m.judgeChat(ctx, session, sighting{chat: address, kind: chatDirect, line: lineTraffic})
 	switch {
 	case err != nil:
 		return false, fmt.Errorf("%w: %w", errUnjudged, err)
-	case verdict == refuseIgnored:
+	case verdict == refuseIgnored, verdict == refuseCodes:
 		return false, nil
 	case verdict.admits() || met:
 		return true, nil

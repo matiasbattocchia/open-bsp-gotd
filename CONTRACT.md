@@ -49,6 +49,11 @@ Bot API use:
 
 Telegram has no broadcast lists, so no chat is of kind `list`.
 
+Telegram hands out codes in the direct chats `777000`, `333000`, `42777` and `489000`, by
+the ids its own clients have for them, and nothing of those is sent or answered (API.md,
+Chats that hand out codes). Of a message there the bridge's index keeps the number alone,
+so that its deletion, which names no chat, is known for theirs and is not sent either.
+
 **People** are their user id, the account itself among them: that id is the
 session's address, and its own chat's. An account keeps it for its life, and may
 change its phone number: a session's `phone` is what Telegram last said it is, and is
