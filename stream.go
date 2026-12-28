@@ -70,6 +70,12 @@ const (
 	STREAM_LIMIT_MAX = 100
 )
 
+// STREAM_BYTES is what an answer's items add up to at most, which with what goes
+// around them is under the 16 MB a consumer takes: one that refused a post for its size
+// would be posted the same again until the window ends. An item larger than that by
+// itself is answered alone; none is (BATCH_BYTES).
+var STREAM_BYTES = 15 << 20
+
 // STREAM_SWEEP is how often items past their session's window are looked for.
 const STREAM_SWEEP = time.Minute
 
@@ -384,7 +390,8 @@ func (s *Stream) acknowledge(ctx context.Context, session string, after int64) (
 	return after, tx.Commit()
 }
 
-// items reads session's oldest items after a cursor, and the id of the last.
+// items reads session's oldest items after a cursor, at most limit and STREAM_BYTES of
+// them, and the id of the last.
 func (s *Stream) items(ctx context.Context, session string, after int64, limit int) (items []StreamItem, last int64, err error) {
 	rows, err := s.db.QueryContext(ctx, `
 		select id, kind, payload from bridge_stream
@@ -396,6 +403,7 @@ func (s *Stream) items(ctx context.Context, session string, after int64, limit i
 	}
 	defer rows.Close()
 
+	size := 0
 	for rows.Next() {
 		var (
 			id      int64
@@ -404,6 +412,9 @@ func (s *Stream) items(ctx context.Context, session string, after int64, limit i
 		)
 		if err := rows.Scan(&id, &item.Type, &payload); err != nil {
 			return nil, 0, err
+		}
+		if size += len(payload); size > STREAM_BYTES && len(items) > 0 {
+			return items, last, nil
 		}
 		item.Cursor, last = strconv.FormatInt(id, 10), id
 		item.Body = json.RawMessage(payload)

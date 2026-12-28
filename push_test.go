@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -175,6 +176,30 @@ func TestAPushPostsWhatAPullAnswers(t *testing.T) {
 	if r := refusalOf(t, resp, data); resp.StatusCode != http.StatusConflict || r.Code != "push_session" {
 		t.Errorf("a pull beside the posts answers %d %s", resp.StatusCode, data)
 	}
+}
+
+// A post is under 16 MB, whatever its items add up to, and an item that is larger goes
+// alone: nothing is left behind and the order holds. Catches a post a consumer refuses
+// for its size, and is posted again until the window drops all of it.
+func TestAPostIsUnder16MB(t *testing.T) {
+	if whole := STREAM_BYTES + 1<<16; whole > 16_000_000 { // 100 cursors, and the answer around the items
+		t.Errorf("a post may be %d bytes", whole)
+	}
+	most := STREAM_BYTES
+	t.Cleanup(func() { STREAM_BYTES = most })
+	STREAM_BYTES = 15_000
+
+	b := newBridge(t)
+	session := b.pair(testOwner)
+	for id, thousands := range []int{6, 6, 6, 1, 17, 1, 1} {
+		batch := messageBatch(beaChat, fmt.Sprint(id))
+		batch.Messages[0].Content.Text = strings.Repeat("a", thousands*1000)
+		b.deliver(session, batch)
+	}
+	c := newConsumer(t, nil)
+	b.pushTo(testKey.String(), c.at.URL)
+	c.hears([]string{"0", "1"}, []string{"2", "3"}, []string{"4"}, []string{"5", "6"})
+	b.owesNothing(session)
 }
 
 // Nothing refuses an item: whatever is no 2xx means later, and the same items are posted

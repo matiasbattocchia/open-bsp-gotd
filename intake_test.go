@@ -737,6 +737,42 @@ func TestAnUpdateWaitsForItsRule(t *testing.T) {
 	}
 }
 
+// Long messages go in as many batches as keep each small, in their order and none left out,
+// and one that is larger by itself goes alone. Catches an item no consumer has room for.
+func TestABatchIsSmall(t *testing.T) {
+	b := newBridge(t)
+	session, _ := b.talking("acme")
+	r := b.newRun(session, nil, nil)
+	for i := range 60 {
+		line, size := messageBatch(teamChat, fmt.Sprint(i)).Messages[0], 30_000
+		if i == 40 {
+			size = BATCH_BYTES
+		}
+		line.Content.Text = strings.Repeat("a", size)
+		r.message(line)
+	}
+	if err := r.write(b.ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	next := 0
+	for _, item := range b.items(session) {
+		var batch WebhookBatch
+		decode(t, item.Body, &batch)
+		if len(item.Body) > BATCH_BYTES && len(batch.Messages) > 1 {
+			t.Errorf("a batch of %d messages takes %d bytes", len(batch.Messages), len(item.Body))
+		}
+		for _, message := range batch.Messages {
+			if message.ExternalID != fmt.Sprint(next) {
+				t.Fatalf("message %s comes where %d is", message.ExternalID, next)
+			}
+			next++
+		}
+	}
+	if next != 60 {
+		t.Errorf("%d messages come of 60", next)
+	}
+}
+
 // A run the store refuses every time while it takes others is let go with a gap.
 // Catches a session that waits on one bad write forever.
 func TestARunTheStoreRefusesIsAGap(t *testing.T) {

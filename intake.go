@@ -34,8 +34,12 @@ import (
 // INTAKE_TRIES is how many times one update is tried before it is let go.
 const INTAKE_TRIES = 5
 
-// BATCH_LINES is the most lines a batch carries.
-const BATCH_LINES = 100
+// BATCH_LINES is the most lines a batch carries, and BATCH_BYTES the most they take as
+// JSON: a line larger than that is a batch of its own.
+const (
+	BATCH_LINES = 100
+	BATCH_BYTES = 1 << 20
+)
 
 // run is what one run of updates becomes: its items, in order, and what is
 // remembered with them. An update is converted in a run of its own, under the
@@ -195,24 +199,37 @@ func (r *run) entries(mark func(*WebhookBatch)) ([]streamEntry, error) {
 			entries, i = append(entries, entry), i+1
 			continue
 		}
-		var (
-			batch WebhookBatch
-			media []StreamMedium
-		)
-		for n := 0; i < len(r.items) && n < BATCH_LINES && r.items[i].word == nil && r.items[i].feed == first.feed; i, n = i+1, n+1 {
-			r.items[i].put(&batch)
-			media = append(media, r.items[i].media...)
+		n := 1
+		for i+n < len(r.items) && n < BATCH_LINES && r.items[i+n].word == nil && r.items[i+n].feed == first.feed {
+			n++
 		}
-		if mark != nil {
-			mark(&batch)
+		entry, err := r.batch(r.items[i:i+n], mark)
+		for err == nil && len(entry.payload) > BATCH_BYTES && n > 1 {
+			n = (n + 1) / 2
+			entry, err = r.batch(r.items[i:i+n], mark)
 		}
-		entry, err := batchEntry(r.session.key(), batch, media...)
 		if err != nil {
 			return nil, err
 		}
-		entries = append(entries, entry)
+		entries, i = append(entries, entry), i+n
 	}
 	return entries, nil
+}
+
+// batch is lines of one feed as an item.
+func (r *run) batch(lines []outItem, mark func(*WebhookBatch)) (streamEntry, error) {
+	var (
+		batch WebhookBatch
+		media []StreamMedium
+	)
+	for _, line := range lines {
+		line.put(&batch)
+		media = append(media, line.media...)
+	}
+	if mark != nil {
+		mark(&batch)
+	}
+	return batchEntry(r.session.key(), batch, media...)
 }
 
 // remember are the writes that go with the run's items.
