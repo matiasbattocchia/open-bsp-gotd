@@ -1145,8 +1145,9 @@ what it was, and no bytes.
     else, a [`gap`](#gaps) says so, and the import goes on once that is read. A
     `history_done` counts the messages put on the stream, not the ones read.
   - Pairing again asks for it anew, by what the new pairing says. A session the bridge still
-    holds is told only what is missing, by the same rule; one that had ended, or was logged
-    out, is told everything, as read.
+    holds is told, of the last 30 days, only what is missing, by the same rule; what is
+    older comes again, as read. One that had ended, or was logged out, is told everything,
+    as read.
   - Moving the session elsewhere ([below](#moving-a-session-import-start-release)) leaves
     behind whatever was not brought yet.
 
