@@ -93,6 +93,40 @@ func TestAMediumIsServedUntilItsItemIsRead(t *testing.T) {
 	}
 }
 
+// A file's type and name are its sender's to write, and what no header carries goes in
+// none: the file is answered as bytes nobody knows, or with no name, and its message says
+// both all the same. Catches an answer that a consumer's client refuses whole for one
+// header, so that a stranger's file is never fetched.
+func TestAFilesTypeAndNameNeverBreakItsAnswer(t *testing.T) {
+	const unknown = "application/octet-stream"
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	f.holdsFile([]byte("data"), "new")
+	for i, c := range []struct{ mimeType, name, typed, named string }{
+		{"audio/ogg; codecs=opus", "nota.ogg", "audio/ogg; codecs=opus", "attachment; filename=nota.ogg"},
+		{"application/pdf; name=\"\x01\"", "año.pdf", unknown, "attachment; filename*=utf-8''a%C3%B1o.pdf"},
+		{"text/plain\r\nX-Stray: 1", "a\r\nX-Stray: 1.txt", unknown, ""},
+		{"text/pla\u00f1n", "a\x7f.txt", unknown, ""},
+		{"pdf", strings.Repeat("a", 255), unknown, "attachment; filename=" + strings.Repeat("a", 255)},
+		{"text/" + strings.Repeat("a", 251), strings.Repeat("a", 256), unknown, ""},
+		{"", "", unknown, ""},
+	} {
+		msg := b.withFile(5+i, inTeam(), 4, "new")
+		document := msg.Media.(*tg.MessageMediaDocument).Document.(*tg.Document)
+		document.MimeType = c.mimeType
+		document.Attributes = []tg.DocumentAttributeClass{&tg.DocumentAttributeFilename{FileName: c.name}}
+		b.hears(session, message(msg))
+		resp, data := b.request("GET", b.fileIn(session), "")
+		typed, named := resp.Header.Get("Content-Type"), resp.Header.Get("Content-Disposition")
+		if resp.StatusCode != http.StatusOK || string(data) != "data" || typed != c.typed || named != c.named || resp.Header.Get("X-Stray") != "" {
+			t.Errorf("a file of type %.40q named %.40q answers %d %q, %.60q %.60q", c.mimeType, c.name, resp.StatusCode, data, typed, named)
+		}
+		if said := b.says(session); len(said.Messages) != 1 || said.Messages[0].Content.File.MimeType != c.mimeType || said.Messages[0].Content.File.Name != c.name {
+			t.Errorf("a file of type %.40q named %.40q is told as %.300s", c.mimeType, c.name, jsonOf(t, said))
+		}
+	}
+}
+
 // A medium whose message is gone is gone; one cut short is seen to be. Catches half
 // a file taken for a whole one.
 func TestAMediumThatFailsIsNotTakenForWhole(t *testing.T) {

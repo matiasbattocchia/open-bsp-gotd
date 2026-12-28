@@ -7,7 +7,9 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
@@ -273,13 +275,41 @@ func (s *Server) handleMedium(w http.ResponseWriter, r *http.Request) {
 		return manager.stream.SetMediumSource(r.Context(), ref, id, source)
 	}}
 	header := func() {
-		w.Header().Set("Content-Type", medium.MimeType)
+		w.Header().Set("Content-Type", headerType(medium.MimeType))
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if medium.Name != "" {
-			w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": medium.Name}))
+		if name := headerName(medium.Name); name != "" {
+			w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 		}
 	}
 	d.serve(w, r, medium.Size, most, header)
+}
+
+// A file's type and name are its sender's words, and an HTTP client may refuse a whole
+// answer for one header it cannot read. So a header carries them only as headerType and
+// headerName have them, as on open-bsp-whatsmeow; the message says both all the same.
+
+// HEADER_WORDS_MAX is the longest type or name a header carries, in bytes.
+const HEADER_WORDS_MAX = 255
+
+// headerType is a file's type for a header: the sender's where it is a media type in
+// printable ASCII and no longer than HEADER_WORDS_MAX, else that of bytes nobody knows.
+func headerType(mimeType string) string {
+	unprintable := func(r rune) bool { return r < ' ' || r > '~' }
+	if len(mimeType) <= HEADER_WORDS_MAX && !strings.ContainsFunc(mimeType, unprintable) {
+		if kind, _, err := mime.ParseMediaType(mimeType); err == nil && strings.Contains(kind, "/") {
+			return mimeType
+		}
+	}
+	return "application/octet-stream"
+}
+
+// headerName is a file's name for a header, "" where it has none or cannot go in one: it
+// has a control character, or is longer than HEADER_WORDS_MAX.
+func headerName(name string) string {
+	if strings.ContainsFunc(name, unicode.IsControl) || len(name) > HEADER_WORDS_MAX {
+		return ""
+	}
+	return name
 }
 
 // picturesHeld bounds the pictures of more than one part held at once, over every

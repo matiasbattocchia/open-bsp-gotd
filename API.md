@@ -1370,6 +1370,12 @@ the same bearer.
   reference is renewed by the bridge. A flood answers `429`.
 - `?max_bytes=N` answers `413 too_large` with `{size}` for anything larger, on both: no
   byte of it is sent, nor downloaded where the bridge does not hold it yet.
+- `Content-Type` is the file's type and `Content-Disposition` its name. The sender writes
+  both, and one header that a client cannot read can cost it the whole answer. So a type
+  that is no media type, or is not all printable ASCII, or is over 255 characters, is
+  answered as `application/octet-stream`; and a name with a control character, or over 255
+  bytes, is left out. The item's `mime_type` and `name` are still the sender's own words:
+  check them before putting them in a header, a path or a page.
 - No `media` among the capabilities: the server hands over no files. Each arrives as
   `media_placeholder` (`type: "data"`), its `file` with `mime_type`, `name` and `size`
   as far as they are known and no `uri`, its caption in `text`, and what the server
@@ -1630,6 +1636,7 @@ What contract 2.2 adds to 2.1, which open-bsp-whatsmeow v0.5.0 serves. A consume
 | `limit` of a session that is posted to ([Pairing](#pairing)), and `webhook_url` and `limit` in its answer ([A session](#a-session)) | yes | yes. At 2.1 a pairing's `limit` is ignored, and a post has 20 items at most |
 | `delivery`, `webhook_url` and `limit` in a `PATCH` ([Changing a session](#changing-a-session)) | yes | yes. At 2.1 they are ignored: it answers `200`, and the answer has no `limit` |
 | `paired_at` on a session ([A session](#a-session)) | yes | yes |
+| The headers of a file, whatever its sender wrote as its type and name ([Media](#media)) | always readable. At 2.1 they are the sender's words, which a client may refuse with the whole answer | the same |
 | A start refused behind a pooler in transaction mode ([One process per store](#one-process-per-store)) | yes, with the lock on Postgres itself. At 2.1 there is none: stop the old process before the new one starts | yes. At 2.1 the bridge starts there, with a lock that holds nothing |
 
 ## Since 2.0
