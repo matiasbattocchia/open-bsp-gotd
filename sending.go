@@ -146,10 +146,13 @@ func dispatchRefused(w http.ResponseWriter, err error) {
 }
 
 // sent is what came of a dispatch: the external id of what it made, "" when nobody
-// can tell, and what a bot answered on the spot.
+// can tell; when, by Telegram's clock, zero when it does not say; whether Telegram made
+// the message with no words in it; and what a bot answered on the spot.
 type sent struct {
-	id     string
-	answer *pressAnswer
+	id       string
+	at       time.Time
+	wordless bool
+	answer   *pressAnswer
 }
 
 // send sends a dispatch for the session and answers it.
@@ -197,6 +200,9 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, session *Session, 
 		answer := map[string]any{"status": "sent"}
 		if done.id != "" {
 			answer["external_id"] = done.id
+		}
+		if !done.at.IsZero() {
+			answer["timestamp"] = stamp(done.at)
 		}
 		if done.answer != nil {
 			answer["answer"] = done.answer
@@ -560,19 +566,24 @@ func (o *sending) text(ctx context.Context, content MessageContent) (sent, error
 }
 
 // media sends what a message carries beside its text, under a caption when it has
-// one.
+// one. Which kinds take none is Telegram's to say: a caption missing from the message
+// it made was left out.
 func (o *sending) media(ctx context.Context, media tg.InputMediaClass) (sent, error) {
 	text, entities := o.words(ctx, o.content)
 	req := &tg.MessagesSendMediaRequest{Peer: o.peer, Media: media, Message: text, ReplyTo: o.replyTo(ctx)}
 	if len(entities) > 0 {
 		req.SetEntities(entities)
 	}
-	return o.say(ctx, func(msg *tg.Message) bool {
+	done, err := o.say(ctx, func(msg *tg.Message) bool {
 		return msg.Media != nil && strings.TrimSpace(msg.Message) == strings.TrimSpace(text)
 	}, &req.ReplyTo, func(ctx context.Context, randomID int64) (tg.UpdatesClass, error) {
 		req.RandomID = randomID
 		return o.api.MessagesSendMedia(ctx, req)
 	})
+	if done.wordless && strings.TrimSpace(text) != "" {
+		o.without("text")
+	}
+	return done, err
 }
 
 // brings names what a content carries of its own.
@@ -655,34 +666,44 @@ func (o *sending) say(
 		o.m.log.Error("whom a send's answer names is not kept", "session", o.session.key(), "error", err)
 	}
 	o.m.heard(o.session, o.chat, answer)
-	if id := messageIn(answer, randomID); id != 0 {
-		return sent{id: o.session.messageID(o.chat, id)}, nil
+	if id, at, wordless := messageIn(answer, randomID); id != 0 {
+		return sent{id: o.session.messageID(o.chat, id), at: at, wordless: wordless}, nil
 	}
 	o.m.log.Error("Telegram sent a message and did not name it", "session", o.session.key(), "chat", o.chat)
 	return sent{}, nil
 }
 
-// messageIn is the number of the message a send made, by the answer to it, 0 when
-// it does not say.
-func messageIn(answer tg.UpdatesClass, randomID int64) int {
+// messageIn is what the answer to a send says of the message it made: its number, 0
+// when it does not name it; its time, zero when it does not give it; and whether it
+// shows the message and there are no words in it.
+func messageIn(answer tg.UpdatesClass, randomID int64) (id int, at time.Time, wordless bool) {
 	if short, ok := answer.(*tg.UpdateShortSentMessage); ok {
-		return short.ID
+		return short.ID, unix(short.Date), false
 	}
 	updates, _, _ := named(answer)
 	for _, update := range updates {
 		if made, ok := update.(*tg.UpdateMessageID); ok && made.RandomID == randomID {
-			return made.ID
+			id = made.ID
+			break
 		}
 	}
 	for _, update := range updates {
+		var made tg.MessageClass
 		switch update := update.(type) {
 		case *tg.UpdateNewMessage:
-			return update.Message.GetID()
+			made = update.Message
 		case *tg.UpdateNewChannelMessage:
-			return update.Message.GetID()
+			made = update.Message
 		}
+		if made == nil || (id != 0 && made.GetID() != id) {
+			continue
+		}
+		if msg, ok := made.(*tg.Message); ok {
+			return msg.ID, unix(msg.Date), strings.TrimSpace(msg.Message) == ""
+		}
+		return made.GetID(), time.Time{}, false
 	}
-	return 0
+	return id, time.Time{}, false
 }
 
 // ALREADY_SEARCHED is how many of a chat's newest messages are searched for one that an
@@ -703,7 +724,7 @@ func (o *sending) already(ctx context.Context, like func(*tg.Message) bool) (sen
 		return sent{}, &unconfirmed{cause: fmt.Errorf("the message sent before is not looked for: %w", err)}
 	}
 	var (
-		found string
+		found sent
 		away  time.Duration
 	)
 	for _, class := range slices.Backward(read.messages) {
@@ -717,14 +738,15 @@ func (o *sending) already(ctx context.Context, like func(*tg.Message) bool) (sen
 		} else if another {
 			continue
 		}
-		if off := unix(msg.Date).Sub(since).Abs(); found == "" || off < away {
-			found, away = id, off
+		at := unix(msg.Date)
+		if off := at.Sub(since).Abs(); found.id == "" || off < away {
+			found, away = sent{id: id, at: at}, off
 		}
 	}
-	if found == "" {
+	if found.id == "" {
 		return sent{}, &unconfirmed{cause: errors.New("Telegram has this message already, and the bridge does not find it in the chat")}
 	}
-	return sent{id: found}, nil
+	return found, nil
 }
 
 // location sends a place, with its name when it has one.
@@ -864,11 +886,11 @@ func (o *sending) react(ctx context.Context) (sent, error) {
 		return sent{}, err
 	}
 	id := o.session.reactionID(at, reacted{who: o.session.Address, emoji: emoji, at: int(o.m.now().Unix())}, action)
-	line, err := o.m.reactionMade(ctx, o.session, at, answer, emoji, action)
+	line, when, err := o.m.reactionMade(ctx, o.session, at, answer, emoji, action)
 	if err != nil {
 		o.m.log.Error("a reaction made is not said on the stream", "session", o.session.key(), "error", err)
 	}
-	return sent{id: cmp.Or(line, id)}, nil
+	return sent{id: cmp.Or(line, id), at: when}, nil
 }
 
 func reactionOf(emoji string) (tg.ReactionClass, error) {
@@ -885,8 +907,11 @@ func reactionOf(emoji string) (tg.ReactionClass, error) {
 
 // reactionMade takes in the reactions the answer to one says the message has now,
 // which Telegram tells the client that reacted nowhere else, and answers the id of
-// the line that says it.
-func (m *Manager) reactionMade(ctx context.Context, session *Session, at messageKey, answer tg.UpdatesClass, emoji, action string) (id string, err error) {
+// the line that says it, and when it was made, zero when Telegram does not say: it
+// dates a reaction it lists, and none that is taken back.
+func (m *Manager) reactionMade(
+	ctx context.Context, session *Session, at messageKey, answer tg.UpdatesClass, emoji, action string,
+) (id string, when time.Time, err error) {
 	updates, users, chats := named(answer)
 	err = m.inTurn(ctx, session, func(r *run) error {
 		if err := session.peers.meet(ctx, users, chats); err != nil {
@@ -912,12 +937,15 @@ func (m *Manager) reactionMade(ctx context.Context, session *Session, at message
 			var data struct{ Action, Name string }
 			if line.SenderAddress == session.Address && json.Unmarshal(line.Content.Data, &data) == nil &&
 				data.Action == action && data.Name == emoji {
-				id = line.ExternalID
+				id, when = line.ExternalID, time.Time{}
+				if !line.undated && action == "added" {
+					when, _ = time.Parse(time.RFC3339, line.Timestamp)
+				}
 			}
 		}
 		return nil
 	})
-	return id, err
+	return id, when, err
 }
 
 // edit gives a message of the account's a new text, or a new caption.
@@ -960,7 +988,8 @@ func (o *sending) edit(ctx context.Context) (sent, error) {
 				o.m.log.Error("whom an edit's answer names is not kept", "session", o.session.key(), "error", err)
 			}
 			o.m.heard(o.session, o.chat, answer)
-			return sent{id: editID(original, unix(msg.EditDate), r.standing(ctx, at.chat, msg).content)}, nil
+			when := unix(msg.EditDate)
+			return sent{id: editID(original, when, r.standing(ctx, at.chat, msg).content), at: when}, nil
 		}
 	}
 	if answer != nil {

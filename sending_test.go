@@ -121,7 +121,7 @@ func TestAReplyNamingAnOptionPressesIt(t *testing.T) {
 		return saying("5003", fmt.Sprintf(`{"type":"text","text":%q,"re_message_id":"tgd.777000111.5003.%d"}`, words, id))
 	}
 	pressed := b.dispatch(session, "k1", reply(5, " option 1"))
-	if pressed.code != 200 || pressed.Answer == nil || *pressed.Answer != (pressAnswer{Text: "Booked", Alert: true}) ||
+	if pressed.code != 200 || pressed.At != "" || pressed.Answer == nil || *pressed.Answer != (pressAnswer{Text: "Booked", Alert: true}) ||
 		!strings.HasPrefix(pressed.ID, "tgd.777000111.5003.5/press/") {
 		t.Errorf("a press answered %d %s", pressed.code, pressed.raw)
 	}
@@ -405,6 +405,132 @@ func TestTheAccountReacts(t *testing.T) {
 	})
 	if wrong := b.dispatch(session, "", saying(teamChat, `{"type":"data","kind":"reaction","re_message_id":"tgd.777000111.-4001.9","data":{"action":"added","unicode":"x"}}`)); wrong.code != 422 || wrong.Code != "refused" {
 		t.Errorf("no emoji of Telegram's answered %d %s", wrong.code, wrong.raw)
+	}
+}
+
+// A dispatch answers when Telegram says it was done, which is what its line on the stream
+// says, and no time where Telegram gives none. Telegram's clock here is not the bridge's.
+// Catches the bridge's own time, or another message's, given as the platform's.
+func TestADispatchIsDatedByTelegram(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	users, chats := everybody()
+	at := b.date() - 40
+	answers := func(updates ...tg.UpdateClass) (bin.Encoder, error) {
+		return &tg.Updates{Updates: updates, Users: users, Chats: chats, Date: at + 9}, nil
+	}
+	about := func(kind, more string) string {
+		return saying(teamChat, fmt.Sprintf(`{"type":"data","kind":%q,"re_message_id":"tgd.777000111.-4001.9"%s}`, kind, more))
+	}
+	dated := func(what, body string, want bool) {
+		t.Helper()
+		answer, says := b.dispatch(session, "", body), ""
+		if want {
+			says = stamp(unix(at))
+		}
+		if answer.code != 200 || answer.ID == "" || answer.At != says {
+			t.Errorf("%s answered %d %s, not dated %q", what, answer.code, answer.raw, says)
+		}
+	}
+
+	when(f, func(*tg.MessagesSendMessageRequest) (bin.Encoder, error) {
+		return &tg.UpdateShortSentMessage{Out: true, ID: 70, Pts: 11, PtsCount: 1, Date: at}, nil
+	})
+	dated("a text to a person", saying(beaChat, text("hi")), true)
+	when(f, func(req *tg.MessagesSendMessageRequest) (bin.Encoder, error) {
+		other, own := b.wrote(71, inTeam(), testUser, "before it"), b.wrote(72, inTeam(), testUser, req.Message)
+		other.Date, own.Date = at-3, at
+		return answers(&tg.UpdateMessageID{ID: 72, RandomID: req.RandomID}, message(other), message(own))
+	})
+	dated("a text to a group", saying(teamChat, text("hi")), true)
+	when(f, func(req *tg.MessagesSendMessageRequest) (bin.Encoder, error) {
+		return answers(&tg.UpdateMessageID{ID: 73, RandomID: req.RandomID})
+	})
+	dated("a text Telegram names and does not show", saying(teamChat, text("hi")), false)
+
+	when(f, func(req *tg.MessagesEditMessageRequest) (bin.Encoder, error) {
+		msg := b.wrote(req.ID, inTeam(), testUser, req.Message)
+		msg.SetEditDate(at)
+		return answers(&tg.UpdateEditMessage{Message: msg})
+	})
+	dated("an edit", about("edit", `,"text":"new"`), true)
+	when(f, func(*tg.MessagesEditMessageRequest) (bin.Encoder, error) {
+		return nil, tgerr.New(400, "MESSAGE_NOT_MODIFIED")
+	})
+	dated("an edit that changes nothing", about("edit", `,"text":"new"`), false)
+
+	b.says(session)
+	var set tg.MessageReactions
+	when(f, func(*tg.MessagesSendReactionRequest) (bin.Encoder, error) {
+		return answers(&tg.UpdateMessageReactions{Peer: inTeam(), MsgID: 9, Reactions: set})
+	})
+	counted := func(emoji string) tg.MessageReactions {
+		return tg.MessageReactions{Results: []tg.ReactionCount{{Reaction: &tg.ReactionEmoji{Emoticon: emoji}, Count: 1}}}
+	}
+	listed := func(emoji string) tg.MessageReactions {
+		set := counted(emoji)
+		set.SetRecentReactions([]tg.MessagePeerReaction{{PeerID: &tg.PeerUser{UserID: testUser}, Date: at, Reaction: &tg.ReactionEmoji{Emoticon: emoji}}})
+		return set
+	}
+	lines := func() (said []string) {
+		for _, line := range b.says(session).Messages {
+			said = append(said, line.Timestamp)
+		}
+		return said
+	}
+	set = listed("👍")
+	thumb := about("reaction", `,"data":{"action":"added","unicode":"👍"}`)
+	dated("a reaction", thumb, true)
+	if said := lines(); !slices.Equal(said, []string{stamp(unix(at))}) {
+		t.Errorf("the reaction's line is dated %s", said)
+	}
+	dated("a reaction it has already", thumb, false)
+	set = listed("❤") // which another of the account's devices put
+	dated("a reaction taken back", about("reaction", `,"data":{"action":"removed","unicode":"👍"}`), false)
+	set = counted("🔥")
+	dated("a reaction only counted", about("reaction", `,"data":{"action":"added","unicode":"🔥"}`), false)
+	lines()
+	set = counted("🎉")
+	set.ReactionsAsTags = true
+	dated("a tag, listed with no date", about("reaction", `,"data":{"action":"added","unicode":"🎉"}`), false)
+	if said := lines(); !slices.Equal(said, []string{stamp(b.now()), stamp(b.now())}) {
+		t.Errorf("the heart gone and the tag are dated %s", said)
+	}
+
+	when(f, func(*tg.MessagesDeleteMessagesRequest) (bin.Encoder, error) {
+		return &tg.MessagesAffectedMessages{Pts: 12, PtsCount: 1}, nil
+	})
+	dated("a revoke", about("revoke", ""), false)
+}
+
+// Words sent under what Telegram gives none are named as left out, as the message it
+// made shows; under what keeps them, and where there were none, nothing is. Catches a
+// text dropped with nobody told.
+func TestWordsTelegramDropsAreLeftOut(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	f.takes(b, 70)
+	take := f.answers["messages.sendMedia"]
+	f.answers["messages.sendMedia"] = func(req bin.Object, key string) (bin.Encoder, error) {
+		bare := *req.(*tg.MessagesSendMediaRequest)
+		if _, venue := bare.Media.(*tg.InputMediaVenue); !venue {
+			bare.Message = ""
+		}
+		return take(&bare, key)
+	}
+	for what, c := range map[string]struct {
+		content string
+		left    []string
+	}{
+		"a place, dropped": {`{"type":"data","kind":"location","text":"*here*","data":{"latitude":-34.6,"longitude":-58.4}}`, []string{"text"}},
+		"a venue, kept":    {`{"type":"data","kind":"location","text":"*here*","data":{"latitude":-34.6,"longitude":-58.4,"name":"Office"}}`, nil},
+		"a place alone":    {`{"type":"data","kind":"location","data":{"latitude":-34.6,"longitude":-58.4}}`, nil},
+	} {
+		if answer := b.dispatch(session, "", saying(teamChat, c.content)); answer.code != 200 || !slices.Equal(answer.LeftOut, c.left) {
+			t.Errorf("%s answered %d %s", what, answer.code, answer.raw)
+		}
 	}
 }
 

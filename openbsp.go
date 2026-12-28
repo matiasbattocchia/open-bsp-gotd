@@ -199,6 +199,7 @@ type WebhookMessage struct {
 	// so that a consumer's automation leaves them alone.
 	Status    map[string]any `json:"status,omitempty"`
 	Timestamp string         `json:"timestamp"`
+	undated   bool           // Telegram gave no time: Timestamp is the bridge's own clock
 	// The chat's marks when this message arrived, the account's own mute and
 	// archive. Live traffic only.
 	Muted    bool `json:"muted,omitempty"`

@@ -28,6 +28,7 @@ func text(words string) string {
 type dispatched struct {
 	Status  string         `json:"status"`
 	ID      string         `json:"external_id"`
+	At      string         `json:"timestamp"`
 	Chat    string         `json:"conversation_address"`
 	Name    string         `json:"name"`
 	Answer  *pressAnswer   `json:"answer"`
@@ -193,7 +194,7 @@ func TestASendCutShortIsFoundAgain(t *testing.T) {
 		return &tg.MessagesMessagesSlice{Count: 4, Messages: history, Users: users, Chats: chats}, nil
 	})
 	found := b.dispatch(session, "k1", body)
-	if found.code != 200 || found.ID != "tgd.777000111.5001.72" {
+	if found.code != 200 || found.ID != "tgd.777000111.5001.72" || found.At != stamp(unix(sentAt+1)) {
 		t.Errorf("sent again, it answered %d %s", found.code, found.raw)
 	}
 	if again := b.dispatch(session, "k1", body); again.raw != found.raw || f.count("messages.sendMessage") != 1 {

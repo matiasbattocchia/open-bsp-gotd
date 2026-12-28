@@ -167,7 +167,8 @@ func (s *Session) reactionID(at messageKey, one reacted, action string) string {
 // reactionLine is somebody adding an emoji to a message, or taking it back: now,
 // when Telegram does not say when.
 func (r *run) reactionLine(ctx context.Context, at messageKey, f facts, one reacted, action string) WebhookMessage {
-	if one.at == 0 {
+	undated := one.at == 0
+	if undated {
 		one.at = int(r.m.now().Unix())
 	}
 	when := unix(one.at)
@@ -175,7 +176,7 @@ func (r *run) reactionLine(ctx context.Context, at messageKey, f facts, one reac
 	content.ReMessageID = r.session.messageID(at.chat, at.id)
 	line := WebhookMessage{
 		ExternalID: r.session.reactionID(at, one, action), ConversationAddress: at.chat,
-		Content: content, Timestamp: stamp(when),
+		Content: content, Timestamp: stamp(when), undated: undated,
 	}
 	r.author(ctx, &line, one.who)
 	f.on(&line)

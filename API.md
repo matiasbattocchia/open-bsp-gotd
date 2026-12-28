@@ -1254,7 +1254,7 @@ Idempotency-Key: 7f3a9c2e-6b1d-4e8a-9c0f-2d5b8e1a4c60
             "content": {"type": "text", "text": "See you at 5"}}}
 ```
 
-→ `200 {"external_id": "…", "status": "sent"}`
+→ `200 {"external_id": "…", "status": "sent", "timestamp": "2026-12-28T14:03:12Z"}`
 
 - `type` is `message` (text, a file with `media_url`, a reaction, an edit, a
   revoke, a location, contact cards, a press on a bot's button), `status` (read,
@@ -1262,11 +1262,18 @@ Idempotency-Key: 7f3a9c2e-6b1d-4e8a-9c0f-2d5b8e1a4c60
 - A chat written another way than the platform files it (a respelled number, a
   first message to `@handle`) is answered with `conversation_address`, the chat
   the platform filed it under; what comes back from that person comes from it.
+- **`timestamp`** is the platform's own time for what was sent or done. It is absent
+  where the platform gives none: from a `status` and a `contact`, and on Telegram from a
+  revoke, a press on a bot's button, a reaction taken back or only counted, and an edit
+  or a reaction that changed nothing. An answer a version before this one kept for its
+  key has none either.
 - **`left_out`** lists what of the content the platform would not take, the rest
   sent without it: `re_message_id` (the message it answers is gone), `quote` (its
   words are not the message's), `forwarded` (words of one's own cannot be marked as
-  forwarded there), `text`, `file` or `data` (the message named was forwarded in their
-  place). Absent, all of it went.
+  forwarded there), `text` (what was sent has no place for words: on WhatsApp a sound, a
+  sticker, a place or contact cards, on Telegram whatever it made without them), and
+  `text`, `file` or `data` where the message named was forwarded in their place. Absent,
+  all of it went.
 - **To forward a message on either platform,** send its content with `forwarded: true`
   and `re_message_id` set to the forwarded message's own `external_id`, in place of any
   its content came with: that one names the message it answered, and Telegram would
@@ -1334,14 +1341,15 @@ the same file. Nor is another `engaged_until`.
 The platform's own send id is derived from the key: Telegram's `random_id`,
 WhatsApp's message id. A resend after a crash between the send and its answer, or
 after an answer that was lost, carries the same id, so the platform keeps one
-message, and the answer and the echo carry one external id. Telegram does not say
-which message had the id: the bridge finds it in the chat, and one it does not
-find is `504 unconfirmed` again, never `sent`.
+message, and the answer, and the echo where one comes, carry one external id. Telegram
+does not say which message had the id: the bridge finds it in the chat, and one it does
+not find is `504 unconfirmed` again, never `sent`. WhatsApp's `timestamp` for one sent
+again may be that of the last try.
 
 **`504 unconfirmed`** is a send whose outcome nobody knows. Sent with a key, send it
-again with that key. Sent with none, it may be said twice: the chat, or its echo
-on the stream, tells whether it went out. A consumer of 2.0 takes a `504` for a
-bridge out of reach, which leaves it as unsure.
+again with that key. Sent with none, it may be said twice: the chat tells whether it
+went out, and on Telegram its echo on the stream does too. A consumer of 2.0 takes a
+`504` for a bridge out of reach, which leaves it as unsure.
 
 ### Errors
 
@@ -1430,8 +1438,15 @@ A consumer deduplicates:
   answer was lost, and a history read that overlaps live traffic.
 - **Room lines, `chat_seen`, words**: they state a fact, so applying one twice
   changes nothing.
-- **Its own sends**: the echo arrives on the stream under the external id the
-  dispatch answered.
+- **Its own sends**: on Telegram the echo arrives on the stream, under the external id
+  the dispatch answered and with its `timestamp`, if it answered one. WhatsApp returns
+  nothing to the device that sent it, so what the bridge sends there does not come on the
+  stream, only its statuses do; what the phone sends does. That is certain of a direct
+  chat, where the bridge's library encrypts nothing for its own device; of a group it is
+  how WhatsApp is known to behave, and neither was tried with a real number. A server
+  that serves this contract in front of a bridge may hand a send back on either platform.
+  So a consumer merges its own send by its `external_id` if it comes, before or after the
+  dispatch is answered, and never waits for it.
 
 ## Driving a session
 
@@ -1645,6 +1660,8 @@ What contract 2.2 adds to 2.1, which open-bsp-whatsmeow v0.5.0 serves. A consume
 | `paired_at` on a session ([A session](#a-session)) | yes | yes |
 | The headers of a file, whatever its sender wrote as its type and name ([Media](#media)) | always readable. At 2.1 they are the sender's words, which a client may refuse with the whole answer | the same |
 | `503 upstream` ([Errors](#errors)) | yes. At 2.1 it is `503 not_connected` too, and `connected` in `GET /sessions/{session}` tells the two apart | the same |
+| `timestamp` on a dispatch's answer ([Dispatch](#dispatch)) | yes. At 2.1 nothing says it | yes. At 2.1 only its line on the stream has it |
+| `text` in `left_out`, for words that had no place in what was sent ([Dispatch](#dispatch)) | yes. At 2.1 they are dropped and nothing says so | the same |
 | A start refused behind a pooler in transaction mode ([One process per store](#one-process-per-store)) | yes, with the lock on Postgres itself. At 2.1 there is none: stop the old process before the new one starts | yes. At 2.1 the bridge starts there, with a lock that holds nothing |
 
 ## Since 2.0

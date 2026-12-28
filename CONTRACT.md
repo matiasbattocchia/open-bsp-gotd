@@ -558,6 +558,14 @@ a cell says what is Telegram's own.
   id without the access hash that comes with meeting them. It answers `404
   unknown_peer`, and may be sent again: a handle or a number (`@ana`,
   `+5491100000200`) meets them.
+- **`timestamp`** is the message's own `date`, the edit's `edit_date`, or the date
+  Telegram lists the account's reaction with, which are what the echo has. Telegram dates
+  no revoke, no press on a button and no reaction taken back, nor a reaction it only
+  counts or a tag on a saved message: those are answered with none, and a line the
+  stream has of one is dated by the bridge's clock.
+- **Words under what takes none.** The bridge has no list of the media that carry a
+  caption: it sends the words with any, and where the message Telegram answers has none,
+  `left_out` names `text`.
 - **A resend that Telegram refuses** (`RANDOM_ID_DUPLICATE`, after a crash between
   a send and its answer, or an answer that was lost) went out the first time.
   Telegram does not say as which message, so the bridge looks for it among the
