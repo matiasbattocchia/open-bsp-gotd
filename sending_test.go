@@ -335,8 +335,8 @@ func TestAPlaceAndACardGoOutAsTheirs(t *testing.T) {
 		at.Title != "Office" || at.Address != "Main 1" {
 		t.Errorf("a named place went out as %+v", at)
 	}
-	card, ok := sent(`{"type":"data","kind":"contacts","data":[{"name":{"formatted_name":"Ana; Pérez"},"phones":[{"phone":"+54 9 11 6666-0200"}]}]}`).(*tg.InputMediaContact)
-	if !ok || card.PhoneNumber != "+54 9 11 6666-0200" || card.FirstName != "Ana; Pérez" || !strings.Contains(card.Vcard, `FN:Ana\; Pérez`) {
+	card, ok := sent(`{"type":"data","kind":"contacts","data":[{"name":{"formatted_name":"Ana; Pérez"},"phones":[{"phone":"+54 9 11 0000-0200"}]}]}`).(*tg.InputMediaContact)
+	if !ok || card.PhoneNumber != "+54 9 11 0000-0200" || card.FirstName != "Ana; Pérez" || !strings.Contains(card.Vcard, `FN:Ana\; Pérez`) {
 		t.Errorf("a card went out as %+v", card)
 	}
 }

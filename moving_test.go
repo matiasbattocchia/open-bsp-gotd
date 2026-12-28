@@ -262,7 +262,7 @@ func TestWhatAnImportRefuses(t *testing.T) {
 		"a chat with no place": {map[string]any{"auth": good, "state": map[string]any{"pts": 7, "date": 1, "channels": []any{map[string]any{"id": 5, "access_hash": "1"}}}}, 422, "invalid"},
 		"a rule that is none":  {map[string]any{"auth": good, "filter": map[string]any{"mode": "most"}}, 422, "invalid"},
 		"a window too long":    {map[string]any{"auth": good, "window_hours": 1000}, 422, "invalid"},
-		"a number spelled out": {map[string]any{"auth": good, "address": "+54 9 11 5555-0100"}, 400, "bad_request"},
+		"a number spelled out": {map[string]any{"auth": good, "address": "+54 9 11 0000-0100"}, 400, "bad_request"},
 		"no owner":             {map[string]any{"auth": good, "owner": ""}, 400, "bad_request"},
 		"a push session":       {map[string]any{"auth": good, "delivery": "push"}, 400, "bad_request"},
 	} {

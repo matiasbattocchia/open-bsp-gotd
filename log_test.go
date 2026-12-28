@@ -121,7 +121,7 @@ func TestALineNamesNobody(t *testing.T) {
 	var line bytes.Buffer
 	logger := newLogger(&line, "DEBUG")
 	logger.With("session", testKey).Warn("it failed", "chat", newsChat, "message", external(beaChat, 7),
-		"error", fmt.Errorf("history of %s: %w", testKey, errors.New(`"@ana_b" or +54 9 11 6666-0200: nobody`)),
+		"error", fmt.Errorf("history of %s: %w", testKey, errors.New(`"@ana_b" or +54 9 11 0000-0200: nobody`)),
 		"extra", map[string]any{"of": testKey.String()}, "wait", 41)
 	want := `session=777000111@acme chat=-1000000008001 message=tgd.777000111.5001.7 ` +
 		`error="history of 777000111@acme: \"@…\" or +…: nobody" extra=map[of:777000111@acme] wait=41`

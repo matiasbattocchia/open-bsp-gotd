@@ -48,7 +48,7 @@ func (b *bridge) step(method, path, body string) (int, PairingState, map[string]
 func (b *bridge) signIn(f *fakeTelegram, owner string) *Session {
 	b.t.Helper()
 	f.takesCode("12345", false)
-	_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"`+owner+`","phone_number":"+54 9 11 5555-0100"}`)
+	_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"`+owner+`","phone_number":"+54 9 11 0000-0100"}`)
 	if state.Status != pairNeedsCode {
 		b.t.Fatalf("the pairing answered %+v", state)
 	}
@@ -69,7 +69,7 @@ func (b *bridge) signIn(f *fakeTelegram, owner string) *Session {
 func TestPairingByPhoneTakesACodeThenAPassword(t *testing.T) {
 	b, f := newWiredBridge(t)
 	f.takesCode("12345", true)
-	status, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","agent_id":"ana","phone_number":"+54 9 11 5555-0100"}`)
+	status, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","agent_id":"ana","phone_number":"+54 9 11 0000-0100"}`)
 	if status != http.StatusOK || state.Status != pairNeedsCode || state.Code == nil ||
 		*state.Code != (PairingCode{Type: "app", NextType: "sms", Length: 5, Timeout: 60}) {
 		t.Fatalf("the pairing answered %d %+v", status, state)
@@ -179,7 +179,7 @@ func TestAPairingAskedForAgainIsTheOneThatIsOpen(t *testing.T) {
 	}
 	again := make(chan PairingState, 1)
 	go func() {
-		_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"+54 9 11 5555-0100","window_hours":48}`)
+		_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"+54 9 11 0000-0100","window_hours":48}`)
 		again <- state
 	}()
 	time.Sleep(300 * time.Millisecond) // gotd meanwhile sends its call again, twice or more
@@ -549,7 +549,16 @@ func TestTheNextStartEndsTheLoginsNobodyHolds(t *testing.T) {
 func TestAStopClosesItsSessionsWhileALogoutWaits(t *testing.T) {
 	b, f := newWiredBridge(t)
 	first := b.signIn(f, "acme")
-	when(f, func(*tg.AuthLogOutRequest) (bin.Encoder, error) { return lineDrops{}, nil })
+	unanswered := func() (cut func()) { // Telegram takes a logout, and says nothing until cut
+		hold := make(chan struct{})
+		when(f, func(*tg.AuthLogOutRequest) (bin.Encoder, error) {
+			<-hold
+			return lineCut{}, nil
+		})
+		return sync.OnceFunc(func() { close(hold) })
+	}
+	cut := unanswered()
+	defer func() { cut() }()
 	session := b.signIn(f, "acme")
 	eventually(t, "the old login is asked to end", func() bool { return f.count("auth.logOut") > 0 })
 
@@ -574,6 +583,8 @@ func TestAStopClosesItsSessionsWhileALogoutWaits(t *testing.T) {
 		t.Errorf("the stream says %v", said)
 	}
 
+	cut()
+	cut = unanswered()
 	asked := f.count("auth.logOut")
 	b.restart()
 	eventually(t, "the next start asks for it again", func() bool { return f.count("auth.logOut") > asked })
@@ -583,6 +594,7 @@ func TestAStopClosesItsSessionsWhileALogoutWaits(t *testing.T) {
 	if took := time.Since(began); took > UNLINK_WAIT/2 {
 		t.Errorf("the stop took %s", took)
 	}
+	cut()
 	out := make(chan string, 9)
 	whenBy(f, func(_ *tg.AuthLogOutRequest, key string) (bin.Encoder, error) {
 		out <- key
