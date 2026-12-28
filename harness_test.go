@@ -294,10 +294,11 @@ func (b *bridge) acknowledges(session *Session, items []StreamItem) {
 	}
 }
 
-// eventually waits for what another goroutine is to bring about.
+// eventually waits for what another goroutine is to bring about: longer than any takes with
+// the race detector on, on a machine busy with something else.
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(3 * time.Minute); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 		if ok() {
 			return
 		}
