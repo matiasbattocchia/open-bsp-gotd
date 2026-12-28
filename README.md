@@ -52,10 +52,10 @@ with it.
   `AUTH_KEY_DUPLICATED`, which revokes the session for good. So before it opens
   any session the bridge takes an exclusive hold on its store and keeps it for
   its life: a lock file beside SQLite, a session advisory lock on Postgres. A
-  second process waits, answering `503 standby`, until the first lets go (and, on
-  Postgres, 10 seconds more if the first was killed or lost its connection), which
-  it does on `SIGTERM`. A deploy stops the old process before the new one
-  serves.
+  second process waits until the first lets go, which it does on `SIGTERM`: on SQLite
+  it listens on nothing meanwhile, and on Postgres it answers `503 standby`, for 10
+  seconds more if the first was killed or lost its connection. A deploy stops the old
+  process before the new one serves.
 - **One stream per session, pulled or posted.** Each item is written to the store
   first, and stays until the consumer acknowledges it or the session's window ends,
   so a restart loses none. The pairing says who starts the conversation: the consumer

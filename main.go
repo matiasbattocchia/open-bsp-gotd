@@ -38,8 +38,18 @@ func main() {
 		})
 	}
 
+	serve(ctx, cfg, log)
+}
+
+// serve is the bridge from its hold on the store to its stop, when ctx ends.
+//
+// Another process that holds a SQLite store is on this machine, most likely at the address
+// this one is to answer on: nothing is listened on until it ends. One that holds a Postgres
+// may be anywhere, and whoever replaces it may want to reach this one before they stop it,
+// so calls are answered 503 standby meanwhile.
+func serve(ctx context.Context, cfg *Config, log *slog.Logger) {
 	server := NewServer(cfg, log.With("part", "http"))
-	closed := make(chan struct{})
+	held, closed := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(closed)
 		store, err := OpenStore(ctx, cfg.DatabaseURL, cfg.Sealer.Kind, newSealer(cfg.Sealer), log.With("part", "store"))
@@ -61,6 +71,7 @@ func main() {
 			os.Exit(1)
 		}
 		server.hold(manager)
+		close(held)
 		// A hold lost while running means another process may hold the store
 		// now: nothing of this one may touch a session again.
 		select {
@@ -75,6 +86,13 @@ func main() {
 		store.Close()
 	}()
 
+	if isSQLite(cfg.DatabaseURL) {
+		select {
+		case <-held:
+		case <-closed: // stopped before the store was this process's
+			return
+		}
+	}
 	if err := server.Serve(ctx); err != nil {
 		log.Error("http", "error", err)
 		os.Exit(1)

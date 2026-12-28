@@ -1395,15 +1395,15 @@ operator chooses it:
 A Telegram session used by two processes at once is revoked for good
 (`AUTH_KEY_DUPLICATED`). So open-bsp-gotd takes an exclusive lock on its store
 before it opens any session, and holds it for its life: a Postgres advisory
-lock, or a lock file beside SQLite. A second process waits, answering
-`503 standby` to everything until it holds the lock. A deploy therefore stops
-the old process before the new one serves; the consumer's calls fail for a few
-seconds, then it hears the `disconnected` the old one wrote as it stopped, and
-`connected`. On Postgres a process that ended without letting the store go (it was
-killed, or its connection dropped) is given 10 seconds more, since it may be running
-still: it takes at most 6 to notice, and stops. One that was frozen for longer than
-that (its machine paused, its container stopped) stops the moment it wakes, without
-asking.
+lock, or a lock file beside SQLite. A second process waits until it holds the lock:
+on SQLite it listens on nothing meanwhile, and on Postgres it answers `503 standby` to
+everything. A deploy therefore stops the old process before the new one serves; the
+consumer's calls fail for a few seconds, then it hears the `disconnected` the old one
+wrote as it stopped, and `connected`. On Postgres a process that ended without letting
+the store go (it was killed, or its connection dropped) is given 10 seconds more, since
+it may be running still: it takes at most 6 to notice, and stops. One that was frozen for
+longer than that (its machine paused, its container stopped) stops the moment it wakes,
+without asking.
 
 open-bsp-whatsmeow holds a SQLite store the same way, and a second process listens
 only once it has the lock. On Postgres it takes none and tolerates the overlap: the old
