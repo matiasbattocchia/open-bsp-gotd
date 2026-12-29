@@ -1719,6 +1719,8 @@ on working, and is wrong about nothing for not knowing them.
 |---|---|---|
 | `name` and `username` beside `profile` on the `profile` word ([People](#people)) | yes. At 2.3 `GET …/people/self` alone says them | the same |
 | `birthday` in a profile ([People](#people)) | never | when it shows the account one |
+| A `reaction` that the platform tells of with an edit of its message, with a message that was missed, or, in a direct chat, without naming who left it ([Items](#items)) | as at 2.3 | yes, the account's own from its other devices among them. At 2.3 these go unsaid |
+| An edit that leaves its message as it was delivered ([Items](#items)) | as at 2.3 | not said. At 2.3 a reaction to a message that was edited before says that edit again |
 
 ## Since 2.2
 
