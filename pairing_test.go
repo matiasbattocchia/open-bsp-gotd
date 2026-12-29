@@ -307,7 +307,7 @@ func TestASignInThatIsNotFinishedIsSignedOut(t *testing.T) {
 	whenBy(f, func(_ *tg.AuthSignInRequest, key string) (bin.Encoder, error) {
 		f.admit(key)
 		if named {
-			return &tg.AuthAuthorization{User: f.account}, nil
+			return &tg.AuthAuthorization{User: f.who()}, nil
 		}
 		return &tg.AuthAuthorization{User: &tg.UserEmpty{ID: testUser}}, nil
 	})
@@ -322,7 +322,7 @@ func TestASignInThatIsNotFinishedIsSignedOut(t *testing.T) {
 		if fails.Load() {
 			return nil, tgerr.New(500, "RPC_CALL_FAIL")
 		}
-		return &tg.UserClassVector{Elems: []tg.UserClass{f.account}}, nil
+		return &tg.UserClassVector{Elems: []tg.UserClass{f.who()}}, nil
 	})
 	fails.Store(true)
 	bring := func() PairingState {
@@ -434,7 +434,7 @@ func (f *fakeTelegram) takesScans(lives time.Duration) *scan {
 			return s.answer, nil
 		case s.done:
 			s.told = true
-			return &tg.AuthLoginTokenSuccess{Authorization: &tg.AuthAuthorization{User: f.account}}, nil
+			return &tg.AuthLoginTokenSuccess{Authorization: &tg.AuthAuthorization{User: f.who()}}, nil
 		case s.late && s.shown[key]:
 			f.admit(key)
 		}
@@ -499,7 +499,7 @@ func TestAStopLeavesNoLoginUnheld(t *testing.T) {
 		<-asked
 		b.restart(func() {
 			when(f, func(*tg.UsersGetUsersRequest) (bin.Encoder, error) {
-				return &tg.UserClassVector{Elems: []tg.UserClass{f.account}}, nil
+				return &tg.UserClassVector{Elems: []tg.UserClass{f.who()}}, nil
 			})
 		})
 		if b.Get(testKey) == nil {
@@ -618,7 +618,7 @@ func TestAScanFromAnotherDataCenter(t *testing.T) {
 		var home string
 		b, f, path := pairs(t, func(_ *bridge, f *fakeTelegram, key string) bin.Encoder {
 			home = key
-			return &tg.AuthLoginTokenSuccess{Authorization: &tg.AuthAuthorization{User: f.account}}
+			return &tg.AuthLoginTokenSuccess{Authorization: &tg.AuthAuthorization{User: f.who()}}
 		})
 		eventually(t, "it is paired", func() bool {
 			_, state, _ := b.step("GET", path, "")
@@ -900,7 +900,7 @@ func TestAScannedCodeOutlivesAnothersFlood(t *testing.T) {
 		case finishing.Add(1) == 1:
 			return nil, tgerr.New(420, "FLOOD_WAIT_1")
 		}
-		return &tg.AuthLoginTokenSuccess{Authorization: &tg.AuthAuthorization{User: f.account}}, nil
+		return &tg.AuthLoginTokenSuccess{Authorization: &tg.AuthAuthorization{User: f.who()}}, nil
 	})
 	if state := pair(); state.Reason != failFlood {
 		t.Fatalf("another's pairing answers %+v", state)
@@ -926,12 +926,10 @@ func TestAScannedCodeOutlivesAnothersFlood(t *testing.T) {
 // consumer has not been told.
 func TestAnAccountIsNamedByItsID(t *testing.T) {
 	b, f := newWiredBridge(t)
-	numberless := *f.account
-	numberless.Phone = ""
-	f.account = &numberless
+	f.account.Phone = ""
 	whenBy(f, func(_ *tg.AuthExportLoginTokenRequest, by string) (bin.Encoder, error) {
 		f.admit(by)
-		return &tg.AuthLoginTokenSuccess{Authorization: &tg.AuthAuthorization{User: f.account}}, nil
+		return &tg.AuthLoginTokenSuccess{Authorization: &tg.AuthAuthorization{User: f.who()}}, nil
 	})
 	_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","filter":{"revision":"r1","mode":"none","watch":["self"]}}`)
 	eventually(t, "it is paired", func() bool {
@@ -985,13 +983,14 @@ func TestPairingAgainGoesOnWhereTheSessionWas(t *testing.T) {
 	})
 	before := first.Device
 
-	moved := *f.account
-	moved.Phone = "5491100000200"
+	const moved = "5491100000200"
 	when(f, func(*tg.UsersGetUsersRequest) (bin.Encoder, error) {
-		return &tg.UserClassVector{Elems: []tg.UserClass{&moved}}, nil
+		account := f.who()
+		account.Phone = moved
+		return &tg.UserClassVector{Elems: []tg.UserClass{account}}, nil
 	})
 	second := b.signIn(f, "acme")
-	if phone := b.status().Phone; phone != moved.Phone {
+	if phone := b.status().Phone; phone != moved {
 		t.Errorf("the session's number is %q", phone)
 	}
 	if second == first || b.holds(first) || !b.holds(other) || other.state() != stateConnected {

@@ -43,7 +43,7 @@ type fakeTelegram struct {
 	taken     map[[2]int64]bool         // by the client's session and the message's id
 	elsewhere int
 	first     func(call bin.Object) (bin.Encoder, error) // what those answer, nil for nothing (livesAt)
-	account   *tg.User
+	account   tg.User                                    // answered with who
 	state     tg.UpdatesState
 	// A data center in this one's place that knows none of its keys, and whether it is
 	// the one that answers who dials (losesKeys).
@@ -77,11 +77,11 @@ func newFakeTelegram(t *testing.T) *fakeTelegram {
 	f := &fakeTelegram{
 		t: t, answers: map[string]func(bin.Object, string) (bin.Encoder, error){},
 		live: map[string]tgtest.Session{}, signedIn: map[string]bool{}, twiceUsed: map[string]bool{}, taken: map[[2]int64]bool{},
-		account: &tg.User{Self: true, ID: testUser, AccessHash: 1, FirstName: "Ana", LastName: "Test", Phone: testPhone},
+		account: tg.User{Self: true, ID: testUser, AccessHash: 1, FirstName: "Ana", LastName: "Test", Phone: testPhone},
 		state:   tg.UpdatesState{Pts: 10, Qts: 0, Date: int(time.Now().Unix()), Seq: 1},
 	}
 	when(f, func(*tg.UsersGetUsersRequest) (bin.Encoder, error) {
-		return &tg.UserClassVector{Elems: []tg.UserClass{f.account}}, nil
+		return &tg.UserClassVector{Elems: []tg.UserClass{f.who()}}, nil
 	})
 	when(f, func(*tg.UpdatesGetStateRequest) (bin.Encoder, error) { state := f.state; return &state, nil })
 	when(f, func(*tg.UpdatesGetDifferenceRequest) (bin.Encoder, error) {
@@ -91,6 +91,13 @@ func newFakeTelegram(t *testing.T) *fakeTelegram {
 		return &tg.HelpAppConfig{Config: &tg.JSONObject{}}, nil
 	})
 	return f
+}
+
+// who is the account, a copy for each answer: encoding one writes its flags in it, and two
+// clients may be answered at once.
+func (f *fakeTelegram) who() *tg.User {
+	account := f.account
+	return &account
 }
 
 // when sets what a call of T's kind is answered.
@@ -409,7 +416,7 @@ func (f *fakeTelegram) takesCode(code string, password bool) {
 			return nil, tgerr.New(401, "SESSION_PASSWORD_NEEDED")
 		}
 		f.admit(key)
-		return &tg.AuthAuthorization{User: f.account}, nil
+		return &tg.AuthAuthorization{User: f.who()}, nil
 	})
 	f.takesPassword()
 }
@@ -422,7 +429,7 @@ func (f *fakeTelegram) takesPassword() {
 			return nil, tgerr.New(400, "PASSWORD_HASH_INVALID")
 		}
 		f.admit(key)
-		return &tg.AuthAuthorization{User: f.account}, nil
+		return &tg.AuthAuthorization{User: f.who()}, nil
 	})
 }
 

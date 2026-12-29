@@ -409,7 +409,7 @@ func TestPairingOverAnotherAccountsImportLeavesItsLogin(t *testing.T) {
 			users, _ := everybody()
 			return &tg.UserClassVector{Elems: users[:1]}, nil
 		}
-		return &tg.UserClassVector{Elems: []tg.UserClass{f.account}}, nil
+		return &tg.UserClassVector{Elems: []tg.UserClass{f.who()}}, nil
 	})
 	to := from.takesOver(f)
 	if code, body := to.importing(map[string]any{

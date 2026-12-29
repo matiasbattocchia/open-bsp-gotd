@@ -382,7 +382,7 @@ func TestARedirectDoesNotCostASessionItsKey(t *testing.T) {
 				if away.Load() {
 					return nil, tgerr.New(303, redirect)
 				}
-				return &tg.UserClassVector{Elems: []tg.UserClass{f.account}}, nil
+				return &tg.UserClassVector{Elems: []tg.UserClass{f.who()}}, nil
 			})
 			asked := func() int { f.mu.Lock(); defer f.mu.Unlock(); return f.elsewhere }
 			b.keyDoubtWait = 300 * time.Millisecond
@@ -593,7 +593,7 @@ func TestASealerOutOfReachHoldsNothingUp(t *testing.T) {
 
 	when(f, func(*tg.UsersGetUsersRequest) (bin.Encoder, error) { // what is kept beside the keys changes as it dials
 		f.account.Bot = !f.account.Bot
-		return &tg.UserClassVector{Elems: []tg.UserClass{f.account}}, nil
+		return &tg.UserClassVector{Elems: []tg.UserClass{f.who()}}, nil
 	})
 	f.drop(session.Device)
 	eventually(t, "it is down", func() bool { return session.state() != stateConnected })

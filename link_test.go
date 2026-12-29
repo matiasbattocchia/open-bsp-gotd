@@ -65,7 +65,7 @@ func TestAConnectionThatDoesNotAnswerAtFirstIsAskedAgain(t *testing.T) {
 		if _, again := asked.LoadOrStore("once", true); !again {
 			return nil, tgerr.New(500, "RPC_CALL_FAIL")
 		}
-		return &tg.UserClassVector{Elems: []tg.UserClass{f.account}}, nil
+		return &tg.UserClassVector{Elems: []tg.UserClass{f.who()}}, nil
 	})
 	f.drop(session.Device)
 	eventually(t, "it is asked, and fails", func() bool { _, failed := asked.Load("once"); return failed })
