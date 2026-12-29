@@ -672,7 +672,8 @@ func (s *Store) createTables(ctx context.Context) error {
 		`create index if not exists bridge_messages_id on bridge_messages (session, id)`,
 		`create index if not exists bridge_messages_medium on bridge_messages (session, medium)`,
 		`create index if not exists bridge_messages_at on bridge_messages (at)`,
-		// Who has what reaction on a message (reactions.go), as JSON.
+		// Who has what reaction on a message (reactions.go), as JSON, as are the dates each
+		// was said with, below.
 		`create table if not exists bridge_reactions (
 			session text not null,
 			chat    text not null,
@@ -742,6 +743,7 @@ func (s *Store) createTables(ctx context.Context) error {
 		{"bridge_sessions", "paired_as", "text not null default ''"},  // and its device then
 		{"bridge_pushes", "items", fmt.Sprintf("integer not null default %d", STREAM_LIMIT)},
 		{"bridge_history_requests", "pairing", "boolean not null default false"}, // whether the session's pairing asked for it
+		{"bridge_reactions", "dates", "text not null default ''"},                // when each reaction was said to be made
 	} {
 		if _, err := s.DB.ExecContext(ctx, `select `+column.name+` from `+column.table+` where 1 = 0`); err == nil {
 			continue

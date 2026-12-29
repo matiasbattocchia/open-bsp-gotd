@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -137,35 +138,32 @@ func (r *run) carried(ctx context.Context, msg *tg.Message) error {
 		return nil
 	}
 	at := messageKey{peerAddress(msg.PeerID), msg.ID}
-	named, whole := r.reactors(set)
-	if !whole && set.CanSeeList {
-		read, _, err := r.readReactors(ctx, at)
-		if err != nil {
-			return err
-		}
-		if len(read) > 0 {
-			named = read
-		}
+	named, _, err := r.whoReacted(ctx, at, set)
+	if err != nil {
+		return err
+	}
+	dated, err := r.datesOn(ctx, at)
+	if err != nil {
+		return err
 	}
 	f, err := r.factsOf(ctx, at.chat, unix(msg.Date))
 	if err != nil {
 		return err
 	}
-	is := make(reactionSet)
+	is, dates := make(reactionSet), make(map[string]int)
 	for _, one := range named {
 		if slices.Contains(is[one.who], one.emoji) {
 			continue
 		}
 		is[one.who] = append(is[one.who], one.emoji)
-		if one.at == 0 {
-			one.at = msg.Date
-		}
+		one.at = cmp.Or(dated[one.key()], one.at, msg.Date)
+		dates[one.key()] = one.at
 		r.message(r.reactionLine(ctx, at, f, one, "added"))
 	}
 	if known, err := r.reactionsOn(ctx, at); err != nil || known != nil || len(is) == 0 {
 		return err
 	}
-	r.reacted(at, is)
+	r.reacted(at, is, dates)
 	return nil
 }
 

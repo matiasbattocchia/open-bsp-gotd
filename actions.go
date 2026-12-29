@@ -32,7 +32,7 @@ func (r *run) take(ctx context.Context, class tg.UpdateClass) error {
 	case *tg.UpdateDeleteChannelMessages:
 		return r.deleted(ctx, channelAddress(update.ChannelID), update.Messages)
 	case *tg.UpdateMessageReactions:
-		return r.reactionsChanged(ctx, peerAddress(update.Peer), update.MsgID, update.Reactions)
+		return r.reactionsChanged(ctx, messageKey{peerAddress(update.Peer), update.MsgID}, update.Reactions)
 	case *tg.UpdateMessagePoll:
 		return r.tally(ctx, update)
 	case *tg.UpdateReadHistoryOutbox:
@@ -194,10 +194,14 @@ func isAdmin(class tg.ChannelParticipantClass) bool {
 }
 
 // edited is a message as it now stands. Telegram sends an edit for more than its
-// author's: a count, a tally, a live location's next point come as edits it marks
-// hidden, or with no date. Those say nothing, but for a bot's buttons when they
-// moved, or its words, which a bot may change under the same mark.
+// author's: a reaction, a count, a tally, a live location's next point come as edits it
+// marks hidden, or with no date, or with that of the author's last. Those say nothing but
+// what moved: the reactions (reactions.go), a bot's buttons, or its words, which a bot may
+// change under the same mark.
 func (r *run) edited(ctx context.Context, update tg.UpdateClass, class tg.MessageClass) error {
+	if msg, ok := class.(*tg.MessageService); ok && editsReactions(msg.PeerID) {
+		return r.reactionsChanged(ctx, messageKey{peerAddress(msg.PeerID), msg.ID}, msg.Reactions)
+	}
 	msg, ok := class.(*tg.Message)
 	if !ok {
 		return r.drop(update, "a service message's own bookkeeping")
@@ -211,6 +215,11 @@ func (r *run) edited(ctx context.Context, update tg.UpdateClass, class tg.Messag
 	if ok, err := r.admits(ctx, lineTraffic, chat, at, 0); !ok || err != nil {
 		return err
 	}
+	if editsReactions(msg.PeerID) {
+		if err := r.reactionsNow(ctx, key, msg.Reactions); err != nil {
+			return err
+		}
+	}
 	was, err := r.indexed(ctx, key)
 	if err != nil {
 		return err
@@ -220,7 +229,7 @@ func (r *run) edited(ctx context.Context, update tg.UpdateClass, class tg.Messag
 	buttons := (was == nil && now.choices != nil) || (was != nil && !sameChoices(was.choices, now.choices))
 	medium := was == nil || was.medium != now.medium
 	reworded := was != nil && was.words != wordsOf(now.content)
-	if (!dated || msg.EditHide || now.medium == "live") && !buttons && !reworded {
+	if (!dated || msg.EditHide || now.medium == "live" || !medium) && !buttons && !reworded {
 		return r.drop(update, "an edit nobody made")
 	}
 	sent := unix(msg.Date)
@@ -264,6 +273,14 @@ func (r *run) edited(ctx context.Context, update tg.UpdateClass, class tg.Messag
 	}
 	r.edit(line, now.media...)
 	return nil
+}
+
+// editsReactions answers whether a chat's edits say the reactions their message has now,
+// one with none that it has none. A `-100` chat's do not: it has updateMessageReactions
+// alone, and the edit that comes with a message's first reaction leaves it out.
+func editsReactions(peer tg.PeerClass) bool {
+	_, channel := peer.(*tg.PeerChannel)
+	return !channel
 }
 
 // standing is what a message says now, whole.

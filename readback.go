@@ -203,13 +203,6 @@ func (m *Manager) landReadBack(
 		if err := m.takeOrHold(ctx, r, &tg.UpdateNewChannelMessage{Message: msg}); err != nil {
 			return err
 		}
-		if msg, ok := msg.(*tg.Message); ok {
-			if set, reacted := msg.GetReactions(); reacted {
-				if err := m.takeOrHold(ctx, r, &tg.UpdateMessageReactions{Peer: msg.PeerID, MsgID: msg.ID, Reactions: set}); err != nil {
-					return err
-				}
-			}
-		}
 	}
 	r.writes = append(r.writes, movedReadBack(session.key().String(), chat, next))
 	return r.write(ctx, nil)

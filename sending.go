@@ -896,6 +896,9 @@ func (o *sending) react(ctx context.Context) (sent, error) {
 	if err != nil {
 		o.m.log.Error("a reaction made is not said on the stream", "session", o.session.key(), "error", err)
 	}
+	if answer != nil {
+		o.m.heard(o.session, o.chat, answer)
+	}
 	return sent{id: cmp.Or(line, id), at: when}, nil
 }
 
@@ -911,9 +914,10 @@ func reactionOf(emoji string) (tg.ReactionClass, error) {
 	return &tg.ReactionCustomEmoji{DocumentID: id}, nil
 }
 
-// reactionMade takes in the reactions the answer to one says the message has now,
-// which Telegram tells the client that reacted nowhere else, and answers the id of
-// the line that says it, and when it was made, zero when Telegram does not say: it
+// reactionMade takes in the reactions the answer to one says the message has now, in an
+// update of theirs or in an edit of the message, which Telegram tells the client that
+// reacted nowhere else. It answers the id of the line that says it, of the one that said it
+// before when it changes nothing, and when it was made, zero when Telegram does not say: it
 // dates a reaction it lists, and none that is taken back.
 func (m *Manager) reactionMade(
 	ctx context.Context, session *Session, at messageKey, answer tg.UpdatesClass, emoji, action string,
@@ -925,12 +929,29 @@ func (m *Manager) reactionMade(
 		}
 		r.name(users, chats)
 		for _, class := range updates {
-			update, ok := class.(*tg.UpdateMessageReactions)
-			if !ok || (messageKey{peerAddress(update.Peer), update.MsgID}) != at {
+			var of messageKey
+			switch update := class.(type) {
+			case *tg.UpdateMessageReactions:
+				of = messageKey{peerAddress(update.Peer), update.MsgID}
+			case *tg.UpdateEditMessage:
+				chat, _ := updateChat(update)
+				of = messageKey{chat, update.Message.GetID()}
+			}
+			if of != at {
 				continue
 			}
-			if err := m.takeOrHold(ctx, r, update); err != nil {
+			if err := m.takeOrHold(ctx, r, class); err != nil {
 				return err
+			}
+		}
+		if action == "added" { // said before, by whatever told of it first
+			dated, err := r.datesOn(ctx, at)
+			if err != nil {
+				return err
+			}
+			one := reacted{who: session.Address, emoji: emoji}
+			if one.at = dated[one.key()]; one.at != 0 {
+				id = session.reactionID(at, one, action)
 			}
 		}
 		var said WebhookBatch

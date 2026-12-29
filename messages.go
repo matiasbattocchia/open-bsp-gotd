@@ -151,6 +151,11 @@ func (r *run) content(ctx context.Context, msg *tg.Message) error {
 			return err
 		}
 	} else {
+		if set, reacted := msg.GetReactions(); reacted { // one the bridge missed, as it stands
+			if err := r.reactionsNow(ctx, messageKey{chat, msg.ID}, set); err != nil {
+				return err
+			}
+		}
 		r.newest(chat, msg.ID)
 	}
 	if r.m.now().Sub(at) < INDEX_KEPT {

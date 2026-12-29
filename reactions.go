@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -18,9 +19,14 @@ import (
 // difference: a line for each emoji somebody added, and for each one they took
 // back.
 //
-// Where many reacted, the set comes as counts with a few people named, and is read
-// whole. Where even that cannot be had, those it does name are news, and nobody is
-// said to have taken anything back: the ones it leaves out may only not be named.
+// It says them with an update of their own (updateMessageReactions), or, outside the
+// `-100` chats, with an edit of the message they are on; and a message the bridge missed
+// comes with those it has by then. Whichever brings a set, it is one set.
+//
+// A chat of two needs no names: what the account chose is its own, and the rest is the
+// other side's. In a group where many reacted, the set comes as counts with a few people
+// named, and is read whole. Where even that cannot be had, those it does name are news, and
+// nobody is said to have taken anything back: the ones it leaves out may only not be named.
 
 // REACTION_PAGES and REACTION_PAGE bound the read of a message's reactions.
 const (
@@ -39,6 +45,9 @@ type reacted struct {
 	at    int
 }
 
+// key names it among those of its message.
+func (one reacted) key() string { return one.who + " " + one.emoji }
+
 // customEmoji is how a reaction Telegram draws itself is named.
 const customEmoji = "custom:"
 
@@ -53,54 +62,77 @@ func emojiOf(class tg.ReactionClass) string {
 	return ""
 }
 
-// reactors are the people a set names, and whether that is everybody in it.
-func (r *run) reactors(set tg.MessageReactions) (named []reacted, whole bool) {
-	counted, people := 0, 0
-	for _, result := range set.Results {
-		if emojiOf(result.Reaction) != "" {
-			counted += result.Count
-		}
+// reactors are who has what in a set of chat's, and whether that is everybody in it: the
+// people it names, and in a chat of two, Saved Messages among them, whoever it does not
+// name, by what the account chose. One that leaves that out (`min`) tells only what both
+// have.
+func (r *run) reactors(chat string, set tg.MessageReactions) (named []reacted, whole bool) {
+	has := func(who, emoji string) bool {
+		return slices.ContainsFunc(named, func(one reacted) bool { return one.who == who && one.emoji == emoji })
 	}
 	for _, one := range set.RecentReactions {
 		if emoji := emojiOf(one.Reaction); emoji != "" {
 			named = append(named, reacted{who: peerAddress(one.PeerID), emoji: emoji, at: one.Date})
-			people++
 		}
 	}
-	// in a direct chat, and on tags, the set says which are the account's own and
-	// names nobody
-	if set.ReactionsAsTags && len(named) == 0 {
-		for _, result := range set.Results {
-			if emoji := emojiOf(result.Reaction); emoji != "" {
-				named = append(named, reacted{who: r.session.Address, emoji: emoji})
-			}
+	own, counted := r.session.Address, 0
+	for _, result := range set.Results {
+		emoji := emojiOf(result.Reaction)
+		if emoji == "" {
+			continue
 		}
-		return named, true
+		counted += result.Count
+		if !positive(chat) {
+			continue
+		}
+		if _, chosen := result.GetChosenOrder(); (chosen || result.Count > 1) && !has(own, emoji) {
+			named = append(named, reacted{who: own, emoji: emoji})
+		}
+		if (result.Count > 1 || !set.Min && !has(own, emoji)) && !has(chat, emoji) {
+			named = append(named, reacted{who: chat, emoji: emoji})
+		}
 	}
-	return named, !set.Min && people >= counted
+	return named, !set.Min && len(named) >= counted
 }
 
-// reactionsChanged says what moved in a message's reactions.
-func (r *run) reactionsChanged(ctx context.Context, chat string, id int, set tg.MessageReactions) error {
-	if ok, err := r.admits(ctx, lineTraffic, chat, r.m.now(), 0); !ok || err != nil {
-		return err
-	}
-	at := messageKey{chat, id}
-	named, whole := r.reactors(set)
+// whoReacted is reactors, read from Telegram where the set does not say it whole.
+func (r *run) whoReacted(ctx context.Context, at messageKey, set tg.MessageReactions) (named []reacted, whole bool, err error) {
+	named, whole = r.reactors(at.chat, set)
 	if !whole && set.CanSeeList {
 		read, all, err := r.readReactors(ctx, at)
 		if err != nil {
-			return err
+			return nil, false, err
 		}
 		if len(read) > 0 {
-			named, whole = read, all
+			return read, all, nil
 		}
 	}
+	return named, whole, nil
+}
+
+// reactionsChanged takes in a message's reactions, told on their own.
+func (r *run) reactionsChanged(ctx context.Context, at messageKey, set tg.MessageReactions) error {
+	if ok, err := r.admits(ctx, lineTraffic, at.chat, r.m.now(), 0); !ok || err != nil {
+		return err
+	}
+	return r.reactionsNow(ctx, at, set)
+}
+
+// reactionsNow says what moved in the reactions of a message, which now has set.
+func (r *run) reactionsNow(ctx context.Context, at messageKey, set tg.MessageReactions) error {
 	was, err := r.reactionsOn(ctx, at)
+	if err != nil || len(was) == 0 && len(set.Results) == 0 {
+		return err
+	}
+	named, whole, err := r.whoReacted(ctx, at, set)
 	if err != nil {
 		return err
 	}
-	f, err := r.factsOf(ctx, chat, r.m.now())
+	dated, err := r.datesOn(ctx, at)
+	if err != nil {
+		return err
+	}
+	f, err := r.factsOf(ctx, at.chat, r.m.now())
 	if err != nil {
 		return err
 	}
@@ -109,7 +141,7 @@ func (r *run) reactionsChanged(ctx context.Context, chat string, id int, set tg.
 	for _, one := range named {
 		if !slices.Contains(is[one.who], one.emoji) {
 			is[one.who] = append(is[one.who], one.emoji)
-			when[one.who+" "+one.emoji] = one.at
+			when[one.key()] = one.at
 		}
 	}
 	if !whole {
@@ -120,6 +152,15 @@ func (r *run) reactionsChanged(ctx context.Context, chat string, id int, set tg.
 				}
 			}
 		}
+	}
+	r.letGo(f.kind, set, is)
+	now := int(r.m.now().Unix())
+	say := func(one reacted, action string) {
+		undated := one.at == 0
+		one.at = cmp.Or(one.at, now)
+		line := r.reactionLine(ctx, at, f, one, action)
+		line.undated = undated
+		r.message(line)
 	}
 	// Taken back before added: a consumer that keeps one reaction a person has reads
 	// one emoji changed for another as that, and not as the person left with none.
@@ -132,27 +173,54 @@ func (r *run) reactionsChanged(ctx context.Context, chat string, id int, set tg.
 		}
 		for _, emoji := range was[who] {
 			if !slices.Contains(is[who], emoji) {
-				r.message(r.reactionLine(ctx, at, f, reacted{who, emoji, since}, "removed"))
+				say(reacted{who, emoji, since}, "removed")
 			}
 		}
 	}
+	dates := make(map[string]int)
 	for _, who := range sortedKeys(is) {
 		for _, emoji := range is[who] {
-			if !slices.Contains(was[who], emoji) {
-				r.message(r.reactionLine(ctx, at, f, reacted{who, emoji, when[who+" "+emoji]}, "added"))
+			one := reacted{who: who, emoji: emoji}
+			if one.at = when[one.key()]; slices.Contains(was[who], emoji) {
+				one.at = cmp.Or(dated[one.key()], one.at)
+			} else {
+				say(one, "added")
+				one.at = cmp.Or(one.at, now)
 			}
+			dates[one.key()] = one.at
 		}
 	}
-	r.reacted(at, is)
+	r.reacted(at, is, dates)
 	return nil
 }
 
-// reacted remembers who has what on a message from here on.
-func (r *run) reacted(at messageKey, set reactionSet) {
-	if r.reactions == nil {
-		r.reactions = make(map[messageKey]reactionSet)
+// letGo logs the reactions of a set that nobody can tell whose they are, by their number
+// and the kind of chat. A channel's are counted by design, and are none.
+func (r *run) letGo(kind chatKind, set tg.MessageReactions, is reactionSet) {
+	counted, told := 0, 0
+	for _, result := range set.Results {
+		if emoji := emojiOf(result.Reaction); emoji != "" {
+			have := 0
+			for _, emojis := range is {
+				if slices.Contains(emojis, emoji) {
+					have++
+				}
+			}
+			counted, told = counted+result.Count, told+min(have, result.Count)
+		}
 	}
-	r.reactions[at] = set
+	if told < counted && kind != chatChannel {
+		r.m.log.Info("reactions are let go: Telegram does not say whose they are", "kind", kind, "counted", counted, "told", told, "min", set.Min, "can_see_list", set.CanSeeList)
+	}
+}
+
+// reacted remembers who has what on a message from here on, and the second each was said
+// with.
+func (r *run) reacted(at messageKey, set reactionSet, dates map[string]int) {
+	if r.reactions == nil {
+		r.reactions, r.dates = make(map[messageKey]reactionSet), make(map[messageKey]map[string]int)
+	}
+	r.reactions[at], r.dates[at] = set, dates
 }
 
 // reactionID is a reaction's external id: its message's, who, what and when.
@@ -164,19 +232,14 @@ func (s *Session) reactionID(at messageKey, one reacted, action string) string {
 	return id
 }
 
-// reactionLine is somebody adding an emoji to a message, or taking it back: now,
-// when Telegram does not say when.
+// reactionLine is somebody adding an emoji to a message, or taking it back.
 func (r *run) reactionLine(ctx context.Context, at messageKey, f facts, one reacted, action string) WebhookMessage {
-	undated := one.at == 0
-	if undated {
-		one.at = int(r.m.now().Unix())
-	}
 	when := unix(one.at)
 	content := reactionPart(one.emoji, action)
 	content.ReMessageID = r.session.messageID(at.chat, at.id)
 	line := WebhookMessage{
 		ExternalID: r.session.reactionID(at, one, action), ConversationAddress: at.chat,
-		Content: content, Timestamp: stamp(when), undated: undated,
+		Content: content, Timestamp: stamp(when),
 	}
 	r.author(ctx, &line, one.who)
 	f.on(&line)
@@ -243,6 +306,36 @@ func (r *run) readReactors(ctx context.Context, at messageKey) (named []reacted,
 // reactionsOn is who had what on a message as of this run.
 func (r *run) reactionsOn(ctx context.Context, at messageKey) (reactionSet, error) {
 	return r.setOn(ctx, tableReactions, at, func(up *run) map[messageKey]reactionSet { return up.reactions })
+}
+
+// datesOn is the second each reaction on a message was said with, by its key, as of this
+// run: what its id has, which nothing else tells of one Telegram does not date.
+func (r *run) datesOn(ctx context.Context, at messageKey) (dates map[string]int, err error) {
+	for up := r; up != nil; up = up.parent {
+		if dates, ok := up.dates[at]; ok {
+			return dates, nil
+		}
+	}
+	var raw string
+	err = r.m.store.DB.QueryRowContext(ctx, `
+		select dates from bridge_reactions where session = $1 and chat = $2 and id = $3`,
+		r.session.key().String(), at.chat, at.id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && raw == "" {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read when a message was reacted to: %w", err)
+	}
+	return dates, json.Unmarshal([]byte(raw), &dates)
+}
+
+// writeDates keeps the second each reaction on a message was said with, over what was, or
+// only when nothing was.
+func writeDates(ctx context.Context, tx *sql.Tx, session string, at messageKey, dates map[string]int, over bool) error {
+	_, err := tx.ExecContext(ctx, `
+		update bridge_reactions set dates = $4 where session = $1 and chat = $2 and id = $3 and ($5 or dates = '')`,
+		session, at.chat, at.id, string(encoded(dates)), over)
+	return err
 }
 
 // The tables a set each is kept in: the reactions on a message, and the votes on a

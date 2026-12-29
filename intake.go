@@ -64,7 +64,8 @@ type run struct {
 	// after this run (index.go, reactions.go, chatstate.go).
 	index     map[messageKey]*indexed
 	reactions map[messageKey]reactionSet
-	votes     map[messageKey]reactionSet // polls.go
+	dates     map[messageKey]map[string]int // of each of those reactions
+	votes     map[messageKey]reactionSet    // polls.go
 	states    map[string]*chatState
 	met       map[string]metPerson // profiles.go
 
@@ -134,6 +135,7 @@ func (r *run) join(done *run) {
 	r.then = append(r.then, done.then...)
 	merge(&r.index, done.index)
 	merge(&r.reactions, done.reactions)
+	merge(&r.dates, done.dates)
 	merge(&r.votes, done.votes)
 	merge(&r.states, done.states)
 	merge(&r.met, done.met)
@@ -244,6 +246,9 @@ func (r *run) remember(ctx context.Context, tx *sql.Tx) error {
 	}
 	for at, set := range r.reactions {
 		if err := writeSet(ctx, tx, tableReactions, key, at, set, r.m.now(), !r.history); err != nil {
+			return err
+		}
+		if err := writeDates(ctx, tx, key, at, r.dates[at], !r.history); err != nil {
 			return err
 		}
 	}

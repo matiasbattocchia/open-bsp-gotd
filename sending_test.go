@@ -491,11 +491,13 @@ func TestADispatchIsDatedByTelegram(t *testing.T) {
 	set = counted("🔥")
 	dated("a reaction only counted", about("reaction", `,"data":{"action":"added","unicode":"🔥"}`), false)
 	lines()
-	set = counted("🎉")
-	set.ReactionsAsTags = true
-	dated("a tag, listed with no date", about("reaction", `,"data":{"action":"added","unicode":"🎉"}`), false)
-	if said := lines(); !slices.Equal(said, []string{stamp(b.now()), stamp(b.now())}) {
-		t.Errorf("the heart gone and the tag are dated %s", said)
+	when(f, func(*tg.MessagesSendReactionRequest) (bin.Encoder, error) {
+		return answers(&tg.UpdateMessageReactions{Peer: withBea(), MsgID: 9, Reactions: setOf(had("🎉", 1, true))})
+	})
+	direct := saying(beaChat, `{"type":"data","kind":"reaction","re_message_id":"tgd.777000111.5001.9","data":{"action":"added","unicode":"🎉"}}`)
+	dated("one a direct chat's set does not date", direct, false)
+	if said := lines(); !slices.Equal(said, []string{stamp(b.now())}) {
+		t.Errorf("its line is dated %s", said)
 	}
 
 	when(f, func(*tg.MessagesDeleteMessagesRequest) (bin.Encoder, error) {
