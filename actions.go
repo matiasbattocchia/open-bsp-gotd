@@ -216,7 +216,7 @@ func (r *run) edited(ctx context.Context, update tg.UpdateClass, class tg.Messag
 		return err
 	}
 	if editsReactions(msg.PeerID) {
-		if err := r.reactionsNow(ctx, key, msg.Reactions, date); err != nil {
+		if err := r.reactionsNow(ctx, key, msg.Reactions, touched(msg)); err != nil {
 			return err
 		}
 	}

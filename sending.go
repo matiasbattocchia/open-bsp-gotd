@@ -913,7 +913,8 @@ func reactionOf(emoji string) (tg.ReactionClass, error) {
 // none that is taken back.
 func (o *sending) reactionMade(ctx context.Context, at messageKey, answer tg.UpdatesClass, emoji, action string) sent {
 	r := o.m.newRun(o.session, nil, nil)
-	one := reacted{who: o.session.Address, emoji: emoji, at: int(o.m.now().Unix())}
+	answered := int(o.m.now().Unix())
+	one := reacted{who: o.session.Address, emoji: emoji, at: answered}
 	var of tg.UpdateClass
 	updates, _, _ := named(answer)
 	for _, class := range updates {
@@ -929,7 +930,7 @@ func (o *sending) reactionMade(ctx context.Context, at messageKey, answer tg.Upd
 				continue
 			}
 			if msg, ok := update.Message.(*tg.Message); ok {
-				set, one.at = msg.Reactions, cmp.Or(msg.EditDate, one.at)
+				set, one.at = msg.Reactions, cmp.Or(touched(msg), one.at)
 			}
 		default:
 			continue
@@ -946,7 +947,7 @@ func (o *sending) reactionMade(ctx context.Context, at messageKey, answer tg.Upd
 		o.m.heard(o.session, o.chat, answer)
 	}
 	if of != nil {
-		for _, line := range o.m.heardOut(ctx, o.session, o.chat, answer, of) {
+		for _, line := range o.m.heardOut(ctx, o.session, o.chat, answer, of, answered) {
 			var data struct{ Action, Name string }
 			if line.SenderAddress == one.who && json.Unmarshal(line.Content.Data, &data) == nil && data.Action == action && data.Name == emoji {
 				made := sent{id: line.ExternalID}

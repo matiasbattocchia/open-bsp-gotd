@@ -79,8 +79,9 @@ type run struct {
 	under    calls
 	fileless bool
 
-	// What is being taken in is the answer to a call of the account's (heardOut).
-	answers bool
+	// The second Telegram answered a call of the account's with what is being taken in
+	// (heardOut), 0 when it is no answer.
+	answered int
 
 	// The updates whose chat cannot be judged yet, and the row the run's own were held in,
 	// 0 when they come from Telegram (held.go).
@@ -127,7 +128,7 @@ func (r *run) name(users []tg.UserClass, chats []tg.ChatClass) {
 func (r *run) fork() *run {
 	return &run{
 		m: r.m, session: r.session, parent: r, users: r.users, chats: r.chats,
-		history: r.history, request: r.request, seen: r.seen, under: r.under, fileless: r.fileless, answers: r.answers,
+		history: r.history, request: r.request, seen: r.seen, under: r.under, fileless: r.fileless, answered: r.answered,
 	}
 }
 
@@ -342,24 +343,20 @@ func (m *Manager) intake(ctx context.Context, session *Session, u tg.UpdatesClas
 	}
 	for _, update := range batch.Updates {
 		before := len(r.items)
-		said, awaited := session.awaited.Load(update) // heardOut, in link.go
-		r.answers = awaited
+		kept, answer := session.awaited.LoadAndDelete(update) // heardOut, in link.go
+		waits, _ := kept.(awaited)
+		r.answered = waits.at
 		if err := m.takeOrHold(ctx, r, update); err != nil {
 			return err
 		}
-		if awaited {
+		if answer {
 			var became WebhookBatch
 			for _, item := range r.items[before:] {
 				if item.word == nil {
 					item.put(&became)
 				}
 			}
-			r.then = append(r.then, func() {
-				select {
-				case said.(chan []WebhookMessage) <- became.Messages:
-				default: // it was told already
-				}
-			})
+			r.then = append(r.then, func() { waits.said <- became.Messages }) // it has room for its one
 		}
 	}
 	return m.landRun(ctx, r)

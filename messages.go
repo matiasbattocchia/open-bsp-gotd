@@ -152,7 +152,7 @@ func (r *run) content(ctx context.Context, msg *tg.Message) error {
 		}
 	} else {
 		if set, reacted := msg.GetReactions(); reacted { // one the bridge missed, as it stands
-			if err := r.reactionsNow(ctx, messageKey{chat, msg.ID}, set, msg.EditDate); err != nil {
+			if err := r.reactionsNow(ctx, messageKey{chat, msg.ID}, set, touched(msg)); err != nil {
 				return err
 			}
 		}

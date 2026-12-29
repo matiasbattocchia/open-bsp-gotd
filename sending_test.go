@@ -503,15 +503,21 @@ func TestADispatchIsDatedByTelegram(t *testing.T) {
 	if said := lines(); !slices.Equal(said, []string{stamp(b.now())}) {
 		t.Errorf("its line is dated %s", said)
 	}
+	hidden, brought := true, setOf(had("🎉", 1, true), had("👍", 1, true))
 	when(f, func(*tg.MessagesSendReactionRequest) (bin.Encoder, error) {
 		msg := b.wrote(9, withBea(), bea.ID, "hi")
 		msg.SetEditDate(at)
-		msg.EditHide = true
-		msg.SetReactions(setOf(had("🎉", 1, true), had("👍", 1, true)))
+		msg.EditHide = hidden
+		msg.SetReactions(brought)
 		return answers(&tg.UpdateEditMessage{Message: msg})
 	})
 	dated("one the edit that brings it dates", direct("👍"), true)
 	if said := lines(); !slices.Equal(said, []string{stamp(unix(at))}) {
+		t.Errorf("its line is dated %s", said)
+	}
+	hidden, brought = false, setOf(had("🎉", 1, true), had("👍", 1, true), had("🔥", 1, true))
+	dated("one brought by an edit of its author's date", direct("🔥"), false)
+	if said := lines(); !slices.Equal(said, []string{stamp(b.now())}) {
 		t.Errorf("its line is dated %s", said)
 	}
 

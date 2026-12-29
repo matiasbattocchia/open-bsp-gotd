@@ -676,6 +676,7 @@ func TestAReactionIsAsOldAsTheEditThatBringsIt(t *testing.T) {
 	missed := b.wrote(6, withBea(), testUser, "still there?")
 	missed.SetReactions(setOf(had("👍", 1, false)))
 	missed.SetEditDate(b.date())
+	missed.EditHide = true
 	brings := []tg.UpdateClass{b.reactedTo(mine, setOf(had("❤", 1, false))), b.reactedTo(mine, setOf()), message(missed)}
 	made := stamp(b.now())
 	b.pass(time.Hour)
@@ -687,6 +688,137 @@ func TestAReactionIsAsOldAsTheEditThatBringsIt(t *testing.T) {
 		}
 		if line := lines[len(lines)-1]; line.Content.Kind != "reaction" || line.Timestamp != made {
 			t.Errorf("%s at %s, it said %s", what, made, jsonOf(t, line))
+		}
+	}
+}
+
+// A message its author edited is reacted to days later, one the bridge heard and one it
+// missed: Telegram shows the edit that brings the reaction, with the date of the author's.
+// The reaction is as old as when it was heard. Catches one dated by an edit before it.
+func TestAReactionIsNotAsOldAsItsMessagesEdit(t *testing.T) {
+	b := newBridge(t)
+	session, _ := b.talking("acme")
+	heard, missed := b.wrote(5, withBea(), testUser, "hi"), b.wrote(6, withBea(), testUser, "hello")
+	b.hears(session, message(heard))
+	heard.Message = "hello"
+	heard.SetEditDate(b.date())
+	missed.SetEditDate(b.date())
+	b.hears(session, &tg.UpdateEditMessage{Message: heard})
+	b.says(session)
+
+	b.pass(72 * time.Hour)
+	now := *heard
+	now.SetReactions(setOf(had("❤", 1, false)))
+	missed.SetReactions(setOf(had("❤", 1, false)))
+	for what, update := range map[string]tg.UpdateClass{"one it heard": &tg.UpdateEditMessage{Message: &now}, "one it missed": message(missed)} {
+		b.hears(session, update)
+		lines := b.says(session).Messages
+		if len(lines) == 0 {
+			t.Fatalf("%s: it said nothing", what)
+		}
+		if line := lines[len(lines)-1]; line.Content.Kind != "reaction" || line.Timestamp != stamp(b.now()) {
+			t.Errorf("%s: at %s it said %s", what, stamp(b.now()), jsonOf(t, line))
+		}
+	}
+}
+
+// queued is where a busy session with no client hears the answers to its calls: each waits
+// until the test has it taken in.
+type queued struct {
+	inItsTurn
+	waiting chan tg.UpdatesClass
+}
+
+func (to queued) Handle(_ context.Context, answer tg.UpdatesClass) error {
+	to.waiting <- answer
+	return nil
+}
+
+// reactsBusy has the account send a reaction while its session is busy, which update answers,
+// until the dispatch waits no more. It answers what the dispatch did, and what takes the
+// answer in.
+func (b *bridge) reactsBusy(session *Session, f *fakeTelegram, chat, action string, update tg.UpdateClass) (dispatched, func()) {
+	b.t.Helper()
+	to := queued{inItsTurn{b, session}, make(chan tg.UpdatesClass, 1)}
+	session.link.mu.Lock()
+	session.link.updates = to
+	session.link.mu.Unlock()
+	when(f, func(*tg.MessagesSendReactionRequest) (bin.Encoder, error) {
+		users, chats := everybody()
+		return &tg.Updates{Updates: []tg.UpdateClass{update}, Users: users, Chats: chats, Date: b.date()}, nil
+	})
+	answer := b.dispatch(session, "", saying(chat, `{"type":"data","kind":"reaction","re_message_id":"`+external(chat, 6)+`","data":{"action":"`+action+`","unicode":"👍"}}`))
+	if answer.code != 200 {
+		b.t.Fatal(answer.raw)
+	}
+	return answer, func() {
+		b.t.Helper()
+		if err := to.inItsTurn.Handle(b.ctx, <-to.waiting); err != nil {
+			b.t.Fatal(err)
+		}
+	}
+}
+
+// The account reacts in a group while its session is busy, for longer than the dispatch
+// waits, and somebody else's newer set is taken in before the answer. Nobody took anything
+// back. Catches an answer that is one no more once nobody waits for it.
+func TestAnAnswerTakenInLateIsStillOne(t *testing.T) {
+	t.Parallel()
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	b.met(session)
+	b.hears(session, message(b.wrote(6, inTeam(), bea.ID, "hi")))
+	b.says(session)
+	answer, takes := b.reactsBusy(session, f, teamChat, "added", b.reactedBy(inTeam(), 6, map[int64][]string{testUser: {"👍"}}))
+	b.hears(session, b.reactedBy(inTeam(), 6, map[int64][]string{testUser: {"👍"}, carl.ID: {"👍"}}))
+	takes()
+	said := b.says(session).Messages
+	if len(said) != 2 {
+		t.Errorf("it said %s", jsonOf(t, said))
+	}
+	for _, line := range said {
+		if strings.HasSuffix(line.ExternalID, "/removed") || line.SenderAddress == testAddress && line.ExternalID != answer.ID {
+			t.Errorf("answered %s, it said %s", answer.ID, jsonOf(t, line))
+		}
+	}
+}
+
+// A reaction Telegram may not date is taken in after its dispatch stopped waiting: the line
+// has the id the dispatch answered. Catches an echo its consumer cannot tell for its own.
+func TestAReactionTakenInLateHasTheIDAnswered(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		what, chat string
+		peer       tg.PeerClass
+		action     string
+		edit       bool
+	}{
+		{"taken back in a group", teamChat, inTeam(), "removed", false},
+		{"put in a direct chat, by a set of its own", beaChat, withBea(), "added", false},
+		{"put in a direct chat, by an edit", beaChat, withBea(), "added", true},
+		{"taken back in a direct chat, by an edit", beaChat, withBea(), "removed", true},
+	} {
+		b := newBridge(t)
+		session, f := b.talking("acme")
+		b.met(session)
+		msg := b.wrote(6, c.peer, testUser, "hi")
+		b.hears(session, message(msg))
+		set := setOf(had("👍", 1, true))
+		if c.action == "removed" {
+			b.hears(session, b.reactedBy(c.peer, 6, map[int64][]string{testUser: {"👍"}}))
+			set = setOf()
+		}
+		b.says(session)
+		b.pass(time.Minute)
+		var update tg.UpdateClass = &tg.UpdateMessageReactions{Peer: c.peer, MsgID: 6, Reactions: set}
+		if c.edit {
+			update = b.reactedTo(msg, set)
+		}
+		answer, takes := b.reactsBusy(session, f, c.chat, c.action, update)
+		b.pass(3 * time.Second)
+		takes()
+		if lines := b.says(session).Messages; len(lines) != 1 || lines[0].ExternalID != answer.ID {
+			t.Errorf("%s: answered %s, it said %s", c.what, answer.ID, jsonOf(t, lines))
 		}
 	}
 }

@@ -26,8 +26,9 @@ import (
 // in the session's order, that of the answer to a reaction the account sent among them: a
 // set is the whole of it, so an older one taken in after a newer would undo it.
 //
-// An edit may bring no more than counts, and has the second its message was last touched,
-// which is that of the reaction it comes for.
+// An edit may bring no more than counts. One Telegram hides has the second its message was
+// last touched, which is that of the reaction it comes for; one it shows, as any of a
+// message its author edited, may have that of the author's edit.
 //
 // A chat of two needs no names: what the account chose is its own, and the rest is the
 // other side's. In a group where many reacted, the set comes as counts with a few people
@@ -126,6 +127,15 @@ func (r *run) reactionsChanged(ctx context.Context, at messageKey, set tg.Messag
 	return r.reactionsNow(ctx, at, set, 0)
 }
 
+// touched is when a message last moved with no edit of its author's, 0 when Telegram does not
+// say.
+func touched(msg *tg.Message) int {
+	if !msg.EditHide {
+		return 0
+	}
+	return msg.EditDate
+}
+
 // reactionsNow says what moved in the reactions of a message, which now has set. moved is
 // when the message was last touched, which dates what the set does not, 0 when Telegram does
 // not say.
@@ -155,7 +165,7 @@ func (r *run) reactionsNow(ctx context.Context, at messageKey, set tg.MessageRea
 		}
 	}
 	for who, emojis := range was {
-		if whole && (who == r.session.Address || !r.answers) {
+		if whole && (who == r.session.Address || r.answered == 0) {
 			continue
 		}
 		for _, emoji := range emojis {
@@ -169,7 +179,7 @@ func (r *run) reactionsNow(ctx context.Context, at messageKey, set tg.MessageRea
 	maps.Copy(dates, dated)
 	say := func(one reacted, action string) {
 		undated := cmp.Or(one.at, moved) == 0
-		one.at = saidAt(cmp.Or(one.at, moved, int(r.m.now().Unix())), dated[one.key()], action)
+		one.at = saidAt(cmp.Or(one.at, moved, r.answered, int(r.m.now().Unix())), dated[one.key()], action)
 		dates[one.key()] = one.at
 		line := r.reactionLine(ctx, at, f, one, action)
 		line.undated = undated

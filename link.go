@@ -153,13 +153,25 @@ func (m *Manager) heard(session *Session, chat string, answer tg.UpdatesClass) {
 // is late holds back those after it for half a second, and is then asked for.
 const TURN_WAIT = time.Second
 
+// ANSWER_KEPT is how long an update is known for an answer's once nobody waits for it. It is
+// until its turn, however busy the session; but something else may bring what it says, and
+// then its turn never comes.
+const ANSWER_KEPT = 10 * time.Minute
+
+// awaited is an answer's update that was not taken in yet: the second it was answered, which
+// dates what Telegram does not, and where to say what it became.
+type awaited struct {
+	at   int
+	said chan []WebhookMessage
+}
+
 // heardOut is heard, waiting until update, one of the answer's, was taken in: it answers the
 // lines it became. None when something else brought what it says, as what was asked for in
-// place of a late update does, nor when the session is busy past TURN_WAIT.
-func (m *Manager) heardOut(ctx context.Context, session *Session, chat string, answer tg.UpdatesClass, update tg.UpdateClass) []WebhookMessage {
+// place of a late update does, nor when the session is busy past TURN_WAIT: it is taken in
+// as the answer it is all the same.
+func (m *Manager) heardOut(ctx context.Context, session *Session, chat string, answer tg.UpdatesClass, update tg.UpdateClass, at int) []WebhookMessage {
 	said := make(chan []WebhookMessage, 1)
-	session.awaited.Store(update, said)
-	defer session.awaited.Delete(update)
+	session.awaited.Store(update, awaited{at, said})
 	m.heard(session, chat, answer)
 	select {
 	case lines := <-said:
@@ -167,6 +179,7 @@ func (m *Manager) heardOut(ctx context.Context, session *Session, chat string, a
 	case <-ctx.Done():
 	case <-time.After(TURN_WAIT):
 	}
+	time.AfterFunc(ANSWER_KEPT, func() { session.awaited.Delete(update) })
 	return nil
 }
 
