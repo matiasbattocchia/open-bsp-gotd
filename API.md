@@ -1063,9 +1063,8 @@ it is the `profile` word's ([Lifecycle words](#lifecycle-words)). `on_platform: 
 answers a number with no account behind it.
 
 The `profile` word carries the account's `name`, `username` and `profile` as `self` is
-answered here, `name` and `username` always, `null` for none. A word without one of the two
-says nothing of it, so what was known stays: its bridge serves less than 2.4, or its
-platform does not say it.
+answered here, `name` and `username` always, `null` for none. A word without them says
+nothing of them, so what was known stays: its bridge serves less than 2.4.
 
 A profile's fields are the platform's. WhatsApp adds `verified_name`, `verified_level`,
 `lid` and `devices`, and sends every field, empty when WhatsApp says nothing. Telegram adds

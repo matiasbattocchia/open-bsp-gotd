@@ -60,20 +60,33 @@ func (p peer) chatKind() chatKind {
 	return chatDirect
 }
 
-// names are what a person goes by, as GET …/people and the `profile` word say it: nil for
-// what they have none of.
-func (p peer) names() (name, username *string) {
-	if p.name != "" {
-		name = &p.name
-	}
-	if p.username != "" {
-		username = &p.username
-	}
-	return name, username
-}
-
 // errUnknownPeer is a person or a chat the session never met.
 var errUnknownPeer = errors.New("this account has not met it")
+
+// namesOf are what a person goes by, as GET …/people and the `profile` word say it once
+// their profile is read: nil for what they have none of, and an error when that is not
+// known. An answer that leaves the account itself out adds nothing to what the session
+// knows of it, which may be only what its connection said: it met nobody of that address,
+// or kept a hash of theirs and no name.
+func (s *Session) namesOf(ctx context.Context, who string) (name, username *string, err error) {
+	known, met, err := s.peers.get(ctx, who)
+	if err != nil {
+		return nil, nil, err
+	}
+	if self := s.self.Load(); known.name == "" && who == s.Address && self != nil {
+		known, met = personPeer(self), true
+	}
+	if !met {
+		return nil, nil, fmt.Errorf("the name of %s is not known: %w", who, errUpstream)
+	}
+	if known.name != "" {
+		name = &known.name
+	}
+	if known.username != "" {
+		username = &known.username
+	}
+	return name, username, nil
+}
 
 // peerStore is a session's peers.
 type peerStore struct {

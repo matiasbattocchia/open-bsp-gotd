@@ -423,11 +423,10 @@ func (m *Manager) postOwnProfile(ctx context.Context, session *Session) error {
 	if user != nil {
 		session.learnSelf(user)
 	}
-	known, _, err := session.peers.get(ctx, session.Address) // as the read met it
+	name, username, err := session.namesOf(ctx, session.Address)
 	if err != nil {
 		return err
 	}
-	name, username := known.names()
 	r := m.newRun(session, nil, nil)
 	r.say(session.word("profile", map[string]any{"name": name, "username": username, "profile": profile}), media...)
 	r.writes = append(r.writes, func(ctx context.Context, tx *sql.Tx) error {

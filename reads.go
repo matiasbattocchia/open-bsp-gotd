@@ -141,14 +141,14 @@ func (s *Server) handlePerson(w http.ResponseWriter, r *http.Request) {
 	} else {
 		profile, err = manager.postProfile(r.Context(), session, address)
 	}
+	if err == nil {
+		answer.Name, answer.Username, err = session.namesOf(r.Context(), address)
+	}
 	if err != nil {
 		callRefused(w, err)
 		return
 	}
 	answer.Profile = &profile
-	if known, _, err := session.peers.get(r.Context(), address); err == nil { // as the read met them
-		answer.Name, answer.Username = known.names()
-	}
 	writeJSON(w, answer)
 }
 

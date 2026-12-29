@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -420,6 +421,66 @@ func TestTheAccountsOwnProfile(t *testing.T) {
 	says("a birthday", `"Anna"`, `"anna"`, `"about":"me","birthday":"1990-11-03"`)
 	changes(func() { user.FirstName, user.Username, full.Birthday = "", "", tg.Birthday{} }, &tg.UpdateUserName{UserID: testUser})
 	says("none of them any more", `null`, `null`, `"about":"me"`)
+}
+
+// leavesOut makes Telegram answer a read of the account's own profile without the account.
+func leavesOut(f *fakeTelegram) {
+	when(f, func(*tg.UsersGetFullUserRequest) (bin.Encoder, error) {
+		return &tg.UsersUserFull{FullUser: tg.UserFull{ID: testUser, About: "me"}}, nil
+	})
+}
+
+// A read whose name the store does not answer is an error. Catches a 200 with `null`, which
+// says that the account has no name.
+func TestANameTheStoreRefusesIsAnError(t *testing.T) {
+	b := newBridge(t)
+	_, f := b.talking("acme")
+	leavesOut(f)
+	if _, err := b.store.DB.Exec(`alter table bridge_peers rename to away`); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := b.read("/people/self"); status != http.StatusServiceUnavailable {
+		t.Errorf("answered %d %s", status, body)
+	}
+}
+
+// An answer of Telegram's that leaves the account out says nothing of its name. With none
+// known there is no word, and a read is an error; else both say the one the account's
+// connection gave, though its hash alone was kept. Catches `null` for a name that is only
+// not known.
+func TestANameNotKnownIsNotNone(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking("acme")
+	leavesOut(f)
+	session.self.Store(nil)
+	if err := b.postOwnProfile(b.ctx, session); err == nil {
+		t.Error("the name is not known, and the profile was read")
+	}
+	if words := b.words(session); len(words) != 0 {
+		t.Errorf("not known, it said %+v", words)
+	}
+	if status, body := b.read("/people/self"); status != http.StatusServiceUnavailable {
+		t.Errorf("not known, it answered %d %s", status, body)
+	}
+
+	session.learnSelf(me)
+	for _, kept := range []string{"nothing", "its hash"} {
+		if kept != "nothing" {
+			if err := session.peers.SetUserAccessHash(b.ctx, testUser, testUser, 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := b.postOwnProfile(b.ctx, session); err != nil {
+			t.Fatal(err)
+		}
+		words := b.words(session)
+		if said := words[len(words)-1].Extra; said["name"] != "Ana Test" {
+			t.Errorf("with %s kept of the account it said %+v", kept, said)
+		}
+		if status, body := b.read("/people/self"); status != http.StatusOK || !strings.Contains(body, `"name":"Ana Test"`) {
+			t.Errorf("with %s kept of the account it answered %d %s", kept, status, body)
+		}
+	}
 }
 
 // A followed chat nothing was heard of is cut short after an hour's absence, all of it
