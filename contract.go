@@ -18,7 +18,7 @@ const (
 	contractServed = "2.4"
 	// What GET /capabilities' bridge says, the same in a binary, an image or a
 	// go build. A release's tag must name it (.github/workflows/release.yml).
-	bridgeVersion = "0.3.0"
+	bridgeVersion = "0.4.0"
 )
 
 // contractsServed are the majors a request may name.

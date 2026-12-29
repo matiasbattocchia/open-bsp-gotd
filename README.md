@@ -52,10 +52,18 @@ SQLite store:
   nothing came twice;
 - a sign-out, which left nothing on the phone's list of devices.
 
-Everything else was tried only against gotd's own test server and fakes: groups,
-channels and chats with other people, pairing by phone number, polls, history, changes
-to a chat, moving a session. So was all that v0.2.0 adds, and the history a pairing brings
-since v0.3.0. No real account was on a Postgres store, and Cloud KMS was never called.
+Since v0.3.0 one real account runs on it in production, on a sealed Postgres store, in
+chats with other people:
+
+- a pairing;
+- messages, photos, voice notes and a formatted text;
+- edits and deletions.
+
+The reactions made in those chats did not arrive: that is what v0.4.0 mends.
+
+Everything else was tried only against gotd's own test server and fakes: groups and
+channels, pairing by phone number, polls, history, a pairing's too, changes to a chat,
+moving a session, and all that v0.4.0 adds. Cloud KMS was never called.
 
 ## Architecture
 
@@ -158,6 +166,32 @@ A release carries a static binary per platform, `bridge-<os>-<arch>` for
 
 A store made by a build from before the first release does not open. Sign its accounts
 out with that build (`DELETE /sessions/{session}`), and start with a new store.
+
+## Upgrading to v0.4.0
+
+**The reactions of a direct chat arrive.** Telegram says them with an edit of the message
+and need not say whose they are, and v0.3.0 passes on none as they are made. Now the other
+side's are said, and the account's own from any of its devices, and so are those Telegram
+says with an edit in a basic group, those on a service message, and those on a message the
+bridge missed ([API.md](API.md#items)). **Earlier ones do not come by themselves**: on a
+message whose reactions the bridge does not remember, because it never heard them or they
+last changed over 30 days ago, the next change says every one it has as `added`, dated at
+that moment where Telegram gives no date. A chat's history has them too, when it is asked
+for.
+
+**An edit that changes nothing is no longer said.** On v0.3.0 a reaction to a message that
+was edited before says that edit again, with the same words.
+
+**The `profile` word says the account's `name` and `username`** beside its `profile`, both
+always there, `null` for none. A `profile` may have a `birthday` now, the account's and
+other people's ([API.md](API.md#people)). Each one that comes replaces the one before it
+whole: a field that is absent is gone.
+
+v0.4.0 opens the store of any version as it is, with no account paired again and no
+setting to add, and serves contract 2.4 ([Since 2.3](API.md#since-23)). v0.3.0, gone back
+to, takes the store up again, and delivers what v0.4.0 left owed as it was written. It says
+as little of a direct chat's reactions as before, and v0.4.0 after it treats those of that
+time as earlier ones.
 
 ## Upgrading to v0.3.0
 
@@ -263,4 +297,4 @@ Built on [gotd](https://github.com/gotd/td).
 
 **Supported by Turtle.** open-bsp-gotd is developed with the support of
 [Turtle](https://turtle.xyz), which builds the Telegram sensor of its Sonar
-product on it. Nothing runs on it in production yet.
+product on it.

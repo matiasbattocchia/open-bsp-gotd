@@ -13,10 +13,10 @@ The bridge is open-bsp-whatsmeow's twin: what that bridge does, this one does
 the same way. Where a row differs, Telegram has no equivalent or gives
 something WhatsApp does not, and the row says which.
 
-open-bsp-whatsmeow's `CONTRACT.md` keeps a column for each consumer. None reads
-this bridge yet: the first, a CRM's Telegram sensor, keeps its table beside its
-own code, and liquen's Telegram connector would keep one beside its own. This
-document holds the bridge's column alone.
+open-bsp-whatsmeow's `CONTRACT.md` keeps a column for each consumer. OpenBSP reads
+this bridge too, a CRM's Telegram sensor keeps its table beside its own code, and
+liquen's Telegram connector would keep one beside its own. This document holds the
+bridge's column alone.
 
 ## The wire
 
