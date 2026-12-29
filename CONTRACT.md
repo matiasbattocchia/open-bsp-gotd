@@ -2,7 +2,7 @@
 
 What the bridge delivers to its consumers, and what each Telegram update
 becomes on the way. What the bridge takes from them (`/sessions`, the filter,
-`/pull`, the reads, `/dispatch`) is [API.md](API.md), bridge contract 2.3,
+`/pull`, the reads, `/dispatch`) is [API.md](API.md), bridge contract 2.4,
 shared with open-bsp-whatsmeow; this document is Telegram's own part of it.
 
 The tables below are the reference. A change to what the bridge sends changes
@@ -344,7 +344,7 @@ history carries no marks: they are today's, and not of when it was said.
 | Item | Bridge |
 |---|---|
 | `contacts`: a person's name and `@handle`, from the people an update carries, on first meeting in a process and when Telegram says they changed (`updateUserName`) | sends `{address, extra: {name, username, saved}}`. Whoever the account saved is named as it saved them, `saved: true`, and `updateUserName`, which says what they call themselves, moves their handle alone |
-| `contacts`: a person's profile, `extra.profile` (`about`, `picture_id`, `picture`, `visibility`, `read_at`), read the first time the account meets them in an admitted chat (`users.getFullUser`), again when an update carries a new photo id for them, and whenever `GET /people` asks | sends, the picture's small size through `media/` |
+| `contacts`: a person's profile, `extra.profile` (`about`, `picture_id`, `picture`, `visibility`, `birthday`, `read_at`), read the first time the account meets them in an admitted chat (`users.getFullUser`), again when an update carries a new photo id for them, and whenever `GET /people` asks | sends, the picture's small size through `media/`; `birthday` where Telegram shows it to the account: the person chooses who sees it, and may leave the year out |
 | `typing` (`updateUserTyping`, `updateChatUserTyping`, `updateChannelUserTyping`) | sends: `composing` while typing or choosing; `media: "audio"` while recording a voice note; `paused` on `sendMessageCancelAction`. Other actions (playing a game, watching an emoji) drop: no content |
 | `chat_seen`: a refused chat, from the update's own chat (kind, title, `participants_count`, the message's date); never a read (API.md, Seen chats) | sends, under a rule; with none, a channel the account only follows, as on its first post: a rule could watch it, and nothing else would tell of it. WhatsApp's bridge is silent of those, which nothing can watch there |
 | Presence (`updateUserStatus`): online, last seen | drops, **gap**, WhatsApp's own |
@@ -371,7 +371,7 @@ keeps, or by one read of it.
 | `logged_out` | `cause`: `revoked` (`AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`), `expired` (`SESSION_EXPIRED`), `duplicated` (`AUTH_KEY_DUPLICATED`), `deleted` (`USER_DEACTIVATED`); `reason`, Telegram's own word. Telegram pushes none of these: the bridge says it when its next call is refused. `unlinked`, with no `reason`, is a session the store was found to hold no keys for. Any other's keys stay in the store, dialled by nobody ([below](#when-telegram-ends-a-session)) |
 | `banned` | `USER_DEACTIVATED_BAN` |
 | `restricted` | Telegram froze the account (`FROZEN_METHOD_INVALID`, or the freeze its configuration names on connect): reads work, and a send answers `501` (`dispatch.sends`, false on the session). `connected` says it is over |
-| `profile` | the account's own, in a person's profile's shape: on its first connect in a process, daily since, and when `updateUser` names the account |
+| `profile` | the account's own, in a person's profile's shape, beside its `name` and `username`, each `null` for none: on its first connect in a process, daily since, and when `updateUserName` (its name, its `@handle`) or `updateUser` (its about text, its birthday, its picture) names the account |
 | `gap` | `window` and `intake`, as API.md; `too_long` when Telegram's catch-up was cut short: `differenceTooLong` (any chat), or a `-100` chat too far behind that the bridge could not read back |
 | `history_done` | API.md |
 | `temporary_ban`, `replaced`, `client_outdated` | never: WhatsApp's words |

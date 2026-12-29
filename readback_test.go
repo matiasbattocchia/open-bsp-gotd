@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -247,7 +249,8 @@ func TestTheChatListSaysWhatNoUpdateDoes(t *testing.T) {
 // Somebody's name and handle go out the first time the account meets them and when
 // they change; their profile is read once, again when their picture changes, and
 // not at all while their own chat is ignored. Catches a person named at every
-// message, and a profile read for somebody turned away.
+// message, a profile read for somebody turned away, and a birthday said with a year
+// that its owner keeps to themselves.
 func TestWhomTheAccountMeets(t *testing.T) {
 	b := newBridge(t)
 	session, f := b.talking("acme")
@@ -255,7 +258,8 @@ func TestWhomTheAccountMeets(t *testing.T) {
 	seen := *bea
 	seen.Photo = &tg.UserProfilePhoto{PhotoID: 7, DCID: 2, Personal: true}
 	when(f, func(*tg.UsersGetFullUserRequest) (bin.Encoder, error) {
-		return &tg.UsersUserFull{FullUser: tg.UserFull{ID: bea.ID, About: "tea"}, Users: []tg.UserClass{&seen}}, nil
+		full := tg.UserFull{ID: bea.ID, About: "tea", Birthday: tg.Birthday{Day: 29, Month: 2}}
+		return &tg.UsersUserFull{FullUser: full, Users: []tg.UserClass{&seen}}, nil
 	})
 	b.hears(session, message(b.wrote(1, inTeam(), bea.ID, "a")), message(b.wrote(2, inTeam(), carl.ID, "b")), message(b.wrote(3, inTeam(), bea.ID, "c")))
 	if got, want := jsonOf(t, b.says(session).Contacts), `[{"address":"5001","extra":{"name":"Bea Ruiz","username":"bea"}}]`; got != want {
@@ -278,7 +282,7 @@ func TestWhomTheAccountMeets(t *testing.T) {
 		t.Errorf("the picture is held as %+v (%v)", held, err)
 	}
 	delete(profile, "picture")
-	if got, want := jsonOf(t, profile), `{"about":"tea","picture_id":"7","read_at":"`+stamp(b.now())+`","visibility":{"contact":false,"min":false,"mutual":false,"personal":true}}`; got != want {
+	if got, want := jsonOf(t, profile), `{"about":"tea","birthday":"--02-29","picture_id":"7","read_at":"`+stamp(b.now())+`","visibility":{"contact":false,"min":false,"mutual":false,"personal":true}}`; got != want {
 		t.Errorf("the profile is\n%s\nnot\n%s", got, want)
 	}
 	b.drain(session)
@@ -343,37 +347,79 @@ func TestAContactsLineSaysWhoseNameItIs(t *testing.T) {
 	line("nothing new", `null`, writes(), &again)
 }
 
-// The account's own profile is a word of its session's, a person's in shape.
+// The account's own profile is a word of its session's: the name, the handle and the
+// profile that a read of `self` answers, a person's in shape, its name and its handle
+// always there, null for none. A change of any of them, which Telegram says as a new name
+// or with no word of what it is, has the word said again. Catches a consumer that shows
+// the account's picture and not its name, and one left with the handle of before.
 func TestTheAccountsOwnProfile(t *testing.T) {
 	b := newBridge(t)
 	session, f := b.talking("acme")
 	b.rule(session, `{"revision":"r1","mode":"none"}`)
-	own := *me
-	own.Photo = &tg.UserProfilePhoto{PhotoID: 3}
+	var (
+		mu   sync.Mutex
+		user = *me
+		full = tg.UserFull{ID: testUser, About: "me"}
+	)
+	user.Photo = &tg.UserProfilePhoto{PhotoID: 3}
 	when(f, func(req *tg.UsersGetFullUserRequest) (bin.Encoder, error) {
 		if _, self := req.ID.(*tg.InputUserSelf); !self {
 			t.Errorf("asked of %v", req.ID)
 		}
-		return &tg.UsersUserFull{FullUser: tg.UserFull{ID: testUser, About: "me"}, Users: []tg.UserClass{&own}}, nil
+		mu.Lock()
+		defer mu.Unlock()
+		own := user
+		return &tg.UsersUserFull{FullUser: full, Users: []tg.UserClass{&own}}, nil
 	})
-	if err := b.postOwnProfile(b.ctx, session); err != nil {
-		t.Fatal(err)
+	ctx, stop := context.WithCancel(b.ctx)
+	watched := make(chan struct{})
+	go func() { defer close(watched); b.watchOwnProfile(ctx, session) }()
+	defer func() { stop(); <-watched }()
+
+	said := 0
+	says := func(what, name, username, profile string) {
+		t.Helper()
+		said++
+		eventually(t, what, func() bool { return len(b.words(session)) >= said })
+		word := b.words(session)[said-1]
+		if word.Event != "profile" {
+			t.Fatalf("%s: said as %s", what, word.Event)
+		}
+		var read map[string]any
+		_, body := b.read("/people/self")
+		decode(t, []byte(body), &read)
+		delete(read, "address")
+		delete(read, "on_platform")
+		want := `{"name":` + name + `,"profile":{` + profile + `,"picture_id":"3","read_at":"` + stamp(b.now()) +
+			`","visibility":{"contact":false,"min":false,"mutual":false,"personal":false}},"username":` + username + `}`
+		for by, answer := range map[string]map[string]any{"the word": word.Extra, "a read": read} {
+			own, _ := answer["profile"].(map[string]any)
+			picture, _ := own["picture"].(string)
+			held, err := b.stream.Medium(b.ctx, session.key().String(), strings.TrimPrefix(picture, "media/"))
+			if err != nil || held == nil || held.Source.Peer != testAddress {
+				t.Errorf("%s, by %s: the picture is held as %+v (%v)", what, by, held, err)
+			}
+			delete(own, "picture") // each names it anew
+			if got := jsonOf(t, answer); got != want {
+				t.Errorf("%s, by %s:\n%s\nnot\n%s", what, by, got, want)
+			}
+		}
 	}
-	words := b.words(session)
-	profile, _ := words[0].Extra["profile"].(map[string]any)
-	if len(words) != 1 || words[0].Event != "profile" || profile["about"] != "me" || profile["picture_id"] != "3" {
-		t.Errorf("said %+v", words)
+	changes := func(change func(), update tg.UpdateClass) {
+		mu.Lock()
+		change()
+		mu.Unlock()
+		b.hears(session, update)
 	}
-	held, err := b.stream.Medium(b.ctx, session.key().String(), strings.TrimPrefix(profile["picture"].(string), "media/"))
-	if err != nil || held == nil || held.Source.Peer != "777000111" {
-		t.Errorf("the picture is held as %+v (%v)", held, err)
-	}
-	b.hears(session, &tg.UpdateUser{UserID: testUser})
-	select {
-	case <-session.people.own:
-	default:
-		t.Error("a change of the account's own is not read")
-	}
+	says("once connected", `"Ana Test"`, `null`, `"about":"me"`)
+	changes(func() { user.FirstName, user.LastName = "Anna", "" }, &tg.UpdateUserName{UserID: testUser, FirstName: "Anna"})
+	says("another name", `"Anna"`, `null`, `"about":"me"`)
+	changes(func() { user.Username = "anna" }, &tg.UpdateUserName{UserID: testUser, FirstName: "Anna", Usernames: []tg.Username{{Username: "anna", Active: true}}})
+	says("a handle", `"Anna"`, `"anna"`, `"about":"me"`)
+	changes(func() { full.Birthday = tg.Birthday{Day: 3, Month: 11, Year: 1990} }, &tg.UpdateUser{UserID: testUser})
+	says("a birthday", `"Anna"`, `"anna"`, `"about":"me","birthday":"1990-11-03"`)
+	changes(func() { user.FirstName, user.Username, full.Birthday = "", "", tg.Birthday{} }, &tg.UpdateUserName{UserID: testUser})
+	says("none of them any more", `null`, `null`, `"about":"me"`)
 }
 
 // A followed chat nothing was heard of is cut short after an hour's absence, all of it

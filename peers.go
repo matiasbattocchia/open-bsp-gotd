@@ -60,6 +60,18 @@ func (p peer) chatKind() chatKind {
 	return chatDirect
 }
 
+// names are what a person goes by, as GET …/people and the `profile` word say it: nil for
+// what they have none of.
+func (p peer) names() (name, username *string) {
+	if p.name != "" {
+		name = &p.name
+	}
+	if p.username != "" {
+		username = &p.username
+	}
+	return name, username
+}
+
 // errUnknownPeer is a person or a chat the session never met.
 var errUnknownPeer = errors.New("this account has not met it")
 

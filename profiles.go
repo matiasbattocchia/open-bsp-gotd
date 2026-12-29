@@ -15,13 +15,14 @@ import (
 // Whom the account meets. Their name and @handle go out on the contacts feed the
 // first time a process hears them in a chat its rule admits, and when they change.
 // Their profile, what Telegram says of them beyond their messages (their about
-// text, their picture and who is shown it), is read the first time the account
-// meets them, again when their picture changes, and whenever a consumer asks, and
-// goes out as the same feed's `extra.profile`: every field, so a read replaces the
-// one before it whole.
+// text, their picture and who is shown it, their birthday), is read the first time
+// the account meets them, again when their picture changes, and whenever a consumer
+// asks, and goes out as the same feed's `extra.profile`: every field, so a read
+// replaces the one before it whole.
 //
-// The account's own profile is read the same way, and said as the `profile` word:
-// on its first connect in a process, daily, and when Telegram says it changed.
+// The account's own profile is read the same way, and said as the `profile` word,
+// beside its name and @handle: on its first connect in a process, daily, and when
+// Telegram says that any of it changed.
 
 const (
 	// PROFILE_TRIES bounds the reads of one person that keep failing.
@@ -37,13 +38,28 @@ const (
 var PROFILE_TICK = 3 * time.Second
 
 // ProfileData is a person's profile as the contacts feed carries it. Visibility
-// is absent when they have no picture.
+// is absent when they have no picture, Birthday when Telegram shows the account none.
 type ProfileData struct {
 	About      string             `json:"about"`
 	PictureID  string             `json:"picture_id"`
 	Picture    string             `json:"picture"`
 	Visibility *pictureVisibility `json:"visibility,omitempty"`
+	Birthday   string             `json:"birthday,omitempty"`
 	ReadAt     string             `json:"read_at"`
+}
+
+// birthdayOf is somebody's birthday, YYYY-MM-DD, or --MM-DD when they give no year, and
+// "" for none.
+func birthdayOf(full *tg.UserFull) string {
+	born, shown := full.GetBirthday()
+	if !shown {
+		return ""
+	}
+	year := "-"
+	if given, ok := born.GetYear(); ok {
+		year = fmt.Sprintf("%04d", given)
+	}
+	return fmt.Sprintf("%s-%02d-%02d", year, born.Month, born.Day)
 }
 
 // metPerson is what the process last heard of somebody.
@@ -353,7 +369,7 @@ func (m *Manager) readProfile(ctx context.Context, session *Session, who string)
 			user = one
 		}
 	}
-	profile = ProfileData{About: full.FullUser.About, ReadAt: stamp(m.now())}
+	profile = ProfileData{About: full.FullUser.About, Birthday: birthdayOf(&full.FullUser), ReadAt: stamp(m.now())}
 	if user == nil {
 		return profile, nil, nil, nil
 	}
@@ -407,8 +423,13 @@ func (m *Manager) postOwnProfile(ctx context.Context, session *Session) error {
 	if user != nil {
 		session.learnSelf(user)
 	}
+	known, _, err := session.peers.get(ctx, session.Address) // as the read met it
+	if err != nil {
+		return err
+	}
+	name, username := known.names()
 	r := m.newRun(session, nil, nil)
-	r.say(session.word("profile", map[string]any{"profile": profile}), media...)
+	r.say(session.word("profile", map[string]any{"name": name, "username": username, "profile": profile}), media...)
 	r.writes = append(r.writes, func(ctx context.Context, tx *sql.Tx) error {
 		return saveProfileRead(ctx, tx, session.key().String(), session.Address, m.now(), profile)
 	})

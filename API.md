@@ -9,9 +9,10 @@ maps its platform onto the items below, row by row.
 Contract 1 is what open-bsp-whatsmeow v0.3.0 serves. It stays, unchanged, for a
 consumer that does not ask for contract 2 ([Contract 1](#contract-1)).
 
-This copy is contract 2.3. What 2.1 adds to 2.0, which open-bsp-whatsmeow v0.4.0
+This copy is contract 2.4. What 2.1 adds to 2.0, which open-bsp-whatsmeow v0.4.0
 serves, is listed in [Since 2.0](#since-20), what 2.2 adds to 2.1 in
-[Since 2.1](#since-21), and what 2.3 adds to 2.2 in [Since 2.2](#since-22).
+[Since 2.1](#since-21), what 2.3 adds to 2.2 in [Since 2.2](#since-22), and what 2.4
+adds to 2.3 in [Since 2.3](#since-23).
 
 ## Principles
 
@@ -62,10 +63,11 @@ the chat's own reference, and items never carry the `+`.
 ### The header
 
 Every response carries `Bridge-Contract`, the highest contract the bridge
-serves, as `<major>.<minor>`: `2.3` for this document, `2.2` for a bridge that
-serves all of it but what [Since 2.2](#since-22) adds, `2.1` for one that serves
-neither that nor what [Since 2.1](#since-21) adds, `2.0` for one without what
-[Since 2.0](#since-20) adds either. A minor version only adds: new routes, fields,
+serves, as `<major>.<minor>`: `2.4` for this document, `2.3` for a bridge that
+serves all of it but what [Since 2.3](#since-23) adds, `2.2` for one that serves
+neither that nor what [Since 2.2](#since-22) adds, `2.1` for one without what
+[Since 2.1](#since-21) adds either, `2.0` for one without what
+[Since 2.0](#since-20) adds too. A minor version only adds: new routes, fields,
 feeds, words and capability keys. A major version breaks.
 
 A request opts into contract 2's breaking behaviours with the request header
@@ -126,7 +128,7 @@ open-bsp-gotd's:
 
 ```json
 {
-  "contract": "2.3",
+  "contract": "2.4",
   "platform": "telegram",
   "bridge": "open-bsp-gotd/0.3.0",
   "delivery": ["push", "pull"],
@@ -542,7 +544,7 @@ would answer, as soon as something is owed:
 ```http
 POST <webhook_url>
 Authorization: Bearer <token>
-Bridge-Contract: 2.3
+Bridge-Contract: 2.4
 Content-Type: application/json
 ```
 
@@ -1054,13 +1056,22 @@ a native id (`people.kinds`), or `self` for the account itself:
 }
 ```
 
-`profile` is the shape the contacts feed carries as `extra.profile`, read
-afresh, and posted on the contacts feed too (`self`'s is the `profile` word's,
-and posts nothing). Its fields are the platform's: WhatsApp adds
-`verified_name`, `verified_level`, `lid` and `devices`, and sends every field,
-empty when WhatsApp says nothing, so a read replaces the one before it whole;
-Telegram adds `visibility: {personal, min, contact, mutual}`.
-`on_platform: false` answers a number with no account behind it.
+`name` and `username` are `null` for one the person has none of, and on WhatsApp, which has
+no handles, `username` always is. `profile` is the shape the contacts feed carries as
+`extra.profile`, read afresh, and posted on the contacts feed too. `self`'s posts nothing:
+it is the `profile` word's ([Lifecycle words](#lifecycle-words)). `on_platform: false`
+answers a number with no account behind it.
+
+The `profile` word carries the account's `name`, `username` and `profile` as `self` is
+answered here, `name` and `username` always, `null` for none. A word without one of the two
+says nothing of it, so what was known stays: its bridge serves less than 2.4, or its
+platform does not say it.
+
+A profile's fields are the platform's. WhatsApp adds `verified_name`, `verified_level`,
+`lid` and `devices`, and sends every field, empty when WhatsApp says nothing. Telegram adds
+`visibility: {personal, min, contact, mutual}`, absent with no picture, and `birthday`,
+absent when it shows the account none: `YYYY-MM-DD`, or `--MM-DD` when the person gives no
+year. A read replaces the one before it whole, so a field that is absent now is gone.
 
 A line of the contacts feed is `{address, extra}`, and its `extra` holds a person's
 `profile`, or their `name` and `username`. `saved: true` beside the name says that it is
@@ -1660,7 +1671,7 @@ delivered, and `timestamp`, when it was said.
 | `restricted` | | none | `FROZEN_METHOD_INVALID`: reads work, sends do not |
 | `replaced` | | Another connection took the session over, said after a two-minute grace | none: [one process per store](#one-process-per-store) |
 | `client_outdated` | | WhatsApp refuses this client, once a process | none |
-| `profile` | `profile`, the account's own | yes | yes |
+| `profile` | `name`, `username` and `profile`, the account's own, as `GET …/people/self` answers them ([People](#people)) | yes | yes |
 | `gap` | `cause`, `from`, `to`, `count`, `chats` | yes | yes |
 | `history_done` | `request`, `chat`, `messages`, `reason` | yes | yes |
 
@@ -1699,6 +1710,16 @@ contract 2 when it chooses:
   which ignores what it does not know.
 
 A bridge born on contract 2 serves only contract 2.
+
+## Since 2.3
+
+What contract 2.4 adds to 2.3, which open-bsp-gotd v0.3.0 serves. A consumer of 2.3 goes
+on working, and is wrong about nothing for not knowing them.
+
+| | WhatsApp | Telegram |
+|---|---|---|
+| `name` and `username` beside `profile` on the `profile` word ([People](#people)) | yes. At 2.3 `GET …/people/self` alone says them | the same |
+| `birthday` in a profile ([People](#people)) | never | when it shows the account one |
 
 ## Since 2.2
 

@@ -146,17 +146,8 @@ func (s *Server) handlePerson(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer.Profile = &profile
-	name, username := session.ownName(), ""
-	if self := session.self.Load(); address == session.Address && self != nil {
-		username = handleOf(self.Username, self.Usernames)
-	} else if known, _, err := session.peers.get(r.Context(), address); err == nil {
-		name, username = known.name, known.username
-	}
-	if name != "" {
-		answer.Name = &name
-	}
-	if username != "" {
-		answer.Username = &username
+	if known, _, err := session.peers.get(r.Context(), address); err == nil { // as the read met them
+		answer.Name, answer.Username = known.names()
 	}
 	writeJSON(w, answer)
 }

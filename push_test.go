@@ -159,7 +159,7 @@ func TestAPushPostsWhatAPullAnswers(t *testing.T) {
 	if posts[0].to != "POST /hook?tenant=7" {
 		t.Errorf("posted as %s", posts[0].to)
 	}
-	if head := posts[0].head; head.Get("Authorization") != "Bearer t" || head.Get("Bridge-Contract") != "2.3" || head.Get("Content-Type") != "application/json" {
+	if head := posts[0].head; head.Get("Authorization") != "Bearer t" || head.Get("Bridge-Contract") != "2.4" || head.Get("Content-Type") != "application/json" {
 		t.Errorf("posted with %v", head)
 	}
 	var answer struct {
