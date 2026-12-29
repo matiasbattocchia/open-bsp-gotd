@@ -67,6 +67,12 @@ type Session struct {
 	held     map[string]waiting
 	unjudged chan struct{}
 	sweeping atomic.Bool
+	// The chats it was logged of that Telegram does not say who reacts there (reactions.go).
+	// taking's.
+	letGo map[string]bool
+	// The updates a call waits to see taken in, and where each says what became of it
+	// (link.go).
+	awaited sync.Map
 	// The groups whose name was said since the bridge started (messages.go).
 	namedMu sync.Mutex
 	named   map[string]bool

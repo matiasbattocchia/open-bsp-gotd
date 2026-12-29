@@ -195,9 +195,9 @@ func isAdmin(class tg.ChannelParticipantClass) bool {
 
 // edited is a message as it now stands. Telegram sends an edit for more than its
 // author's: a reaction, a count, a tally, a live location's next point come as edits it
-// marks hidden, or with no date, or with that of the author's last. Those say nothing but
-// what moved: the reactions (reactions.go), a bot's buttons, or its words, which a bot may
-// change under the same mark.
+// marks hidden, or with no date, or, once the author did edit the message, as any. Those say
+// nothing but what moved: the reactions (reactions.go), a bot's buttons, or its words, which
+// a bot may change under the same mark.
 func (r *run) edited(ctx context.Context, update tg.UpdateClass, class tg.MessageClass) error {
 	if msg, ok := class.(*tg.MessageService); ok && editsReactions(msg.PeerID) {
 		return r.reactionsChanged(ctx, messageKey{peerAddress(msg.PeerID), msg.ID}, msg.Reactions)
@@ -216,7 +216,7 @@ func (r *run) edited(ctx context.Context, update tg.UpdateClass, class tg.Messag
 		return err
 	}
 	if editsReactions(msg.PeerID) {
-		if err := r.reactionsNow(ctx, key, msg.Reactions); err != nil {
+		if err := r.reactionsNow(ctx, key, msg.Reactions, date); err != nil {
 			return err
 		}
 	}

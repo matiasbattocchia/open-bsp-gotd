@@ -356,6 +356,7 @@ func TestTheAccountReacts(t *testing.T) {
 	b := newBridge(t)
 	session, f := b.talking("acme")
 	b.met(session)
+	b.hearsItself(session)
 	users, chats := everybody()
 	when(f, func(req *tg.MessagesSendReactionRequest) (bin.Encoder, error) {
 		by := map[int64][]string{bea.ID: {"👍"}}
@@ -461,6 +462,7 @@ func TestADispatchIsDatedByTelegram(t *testing.T) {
 	dated("an edit that changes nothing", about("edit", `,"text":"new"`), false)
 
 	b.says(session)
+	b.hearsItself(session)
 	var set tg.MessageReactions
 	when(f, func(*tg.MessagesSendReactionRequest) (bin.Encoder, error) {
 		return answers(&tg.UpdateMessageReactions{Peer: inTeam(), MsgID: 9, Reactions: set})
@@ -491,12 +493,25 @@ func TestADispatchIsDatedByTelegram(t *testing.T) {
 	set = counted("🔥")
 	dated("a reaction only counted", about("reaction", `,"data":{"action":"added","unicode":"🔥"}`), false)
 	lines()
+	direct := func(emoji string) string {
+		return saying(beaChat, `{"type":"data","kind":"reaction","re_message_id":"tgd.777000111.5001.9","data":{"action":"added","unicode":"`+emoji+`"}}`)
+	}
 	when(f, func(*tg.MessagesSendReactionRequest) (bin.Encoder, error) {
 		return answers(&tg.UpdateMessageReactions{Peer: withBea(), MsgID: 9, Reactions: setOf(had("🎉", 1, true))})
 	})
-	direct := saying(beaChat, `{"type":"data","kind":"reaction","re_message_id":"tgd.777000111.5001.9","data":{"action":"added","unicode":"🎉"}}`)
-	dated("one a direct chat's set does not date", direct, false)
+	dated("one a direct chat's set does not date", direct("🎉"), false)
 	if said := lines(); !slices.Equal(said, []string{stamp(b.now())}) {
+		t.Errorf("its line is dated %s", said)
+	}
+	when(f, func(*tg.MessagesSendReactionRequest) (bin.Encoder, error) {
+		msg := b.wrote(9, withBea(), bea.ID, "hi")
+		msg.SetEditDate(at)
+		msg.EditHide = true
+		msg.SetReactions(setOf(had("🎉", 1, true), had("👍", 1, true)))
+		return answers(&tg.UpdateEditMessage{Message: msg})
+	})
+	dated("one the edit that brings it dates", direct("👍"), true)
+	if said := lines(); !slices.Equal(said, []string{stamp(unix(at))}) {
 		t.Errorf("its line is dated %s", said)
 	}
 

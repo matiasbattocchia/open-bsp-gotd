@@ -1319,8 +1319,8 @@ Idempotency-Key: 7f3a9c2e-6b1d-4e8a-9c0f-2d5b8e1a4c60
   the platform filed it under; what comes back from that person comes from it.
 - **`timestamp`** is the platform's own time for what was sent or done. It is absent
   where the platform gives none: from a `status` and a `contact`, and on Telegram from a
-  revoke, a press on a bot's button, a reaction taken back or only counted, and an edit
-  or a reaction that changed nothing. An answer a version before this one kept for its
+  revoke, a press on a bot's button, a reaction taken back or that it does not date, and
+  an edit or a reaction that changed nothing. An answer a version before this one kept for its
   key has none either.
 - **`left_out`** lists what of the content the platform would not take, the rest
   sent without it: `re_message_id` (the message it answers is gone), `quote` (its

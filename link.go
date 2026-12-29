@@ -149,6 +149,27 @@ func (m *Manager) heard(session *Session, chat string, answer tg.UpdatesClass) {
 	go func() { _ = updates.Handle(m.life, answer) }()
 }
 
+// TURN_WAIT is how long a call waits for the session to take its answer in. An update that
+// is late holds back those after it for half a second, and is then asked for.
+const TURN_WAIT = time.Second
+
+// heardOut is heard, waiting until update, one of the answer's, was taken in: it answers the
+// lines it became. None when something else brought what it says, as what was asked for in
+// place of a late update does, nor when the session is busy past TURN_WAIT.
+func (m *Manager) heardOut(ctx context.Context, session *Session, chat string, answer tg.UpdatesClass, update tg.UpdateClass) []WebhookMessage {
+	said := make(chan []WebhookMessage, 1)
+	session.awaited.Store(update, said)
+	defer session.awaited.Delete(update)
+	m.heard(session, chat, answer)
+	select {
+	case lines := <-said:
+		return lines
+	case <-ctx.Done():
+	case <-time.After(TURN_WAIT):
+	}
+	return nil
+}
+
 // affected moves the session's place past what a call of its own did to its
 // messages, which nobody needs told: a chat it marked read.
 func (l *link) affected(ctx context.Context, done *tg.MessagesAffectedMessages) {

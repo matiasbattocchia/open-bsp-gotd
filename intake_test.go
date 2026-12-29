@@ -66,6 +66,27 @@ func (b *bridge) answering(session *Session) *fakeTelegram {
 	return f
 }
 
+// inItsTurn is where a session with no client hears the answers to its calls: there is
+// nothing before them, and each is taken in as it comes.
+type inItsTurn struct {
+	b       *bridge
+	session *Session
+}
+
+func (turn inItsTurn) Handle(ctx context.Context, answer tg.UpdatesClass) error {
+	updates, users, chats := named(answer)
+	return turn.b.intake(ctx, turn.session, &tg.Updates{Updates: updates, Users: users, Chats: chats})
+}
+
+func (inItsTurn) HandleAffected(context.Context, int64, int, int) error { return nil }
+
+// hearsItself has a session with no client hear the answers to its calls.
+func (b *bridge) hearsItself(session *Session) {
+	session.link.mu.Lock()
+	defer session.link.mu.Unlock()
+	session.link.updates = inItsTurn{b, session}
+}
+
 // hears hands the session updates as gotd does, naming everybody.
 func (b *bridge) hears(session *Session, updates ...tg.UpdateClass) {
 	b.t.Helper()

@@ -142,6 +142,10 @@ func (r *run) carried(ctx context.Context, msg *tg.Message) error {
 	if err != nil {
 		return err
 	}
+	known, err := r.reactionsOn(ctx, at)
+	if err != nil {
+		return err
+	}
 	dated, err := r.datesOn(ctx, at)
 	if err != nil {
 		return err
@@ -156,14 +160,16 @@ func (r *run) carried(ctx context.Context, msg *tg.Message) error {
 			continue
 		}
 		is[one.who] = append(is[one.who], one.emoji)
-		one.at = cmp.Or(dated[one.key()], one.at, msg.Date)
+		if slices.Contains(known[one.who], one.emoji) { // under the id it was said with
+			one.at = cmp.Or(dated[one.key()], one.at)
+		}
+		one.at = cmp.Or(one.at, msg.Date)
 		dates[one.key()] = one.at
 		r.message(r.reactionLine(ctx, at, f, one, "added"))
 	}
-	if known, err := r.reactionsOn(ctx, at); err != nil || known != nil || len(is) == 0 {
-		return err
+	if known == nil && len(is) > 0 {
+		r.reacted(at, is, dates)
 	}
-	r.reacted(at, is, dates)
 	return nil
 }
 

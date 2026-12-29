@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -21,12 +22,19 @@ import (
 //
 // It says them with an update of their own (updateMessageReactions), or, outside the
 // `-100` chats, with an edit of the message they are on; and a message the bridge missed
-// comes with those it has by then. Whichever brings a set, it is one set.
+// comes with those it has by then. Whichever brings a set, it is one set, taken in once and
+// in the session's order, that of the answer to a reaction the account sent among them: a
+// set is the whole of it, so an older one taken in after a newer would undo it.
+//
+// An edit may bring no more than counts, and has the second its message was last touched,
+// which is that of the reaction it comes for.
 //
 // A chat of two needs no names: what the account chose is its own, and the rest is the
 // other side's. In a group where many reacted, the set comes as counts with a few people
 // named, and is read whole. Where even that cannot be had, those it does name are news, and
 // nobody is said to have taken anything back: the ones it leaves out may only not be named.
+// Nor is anybody but the account by the answer to a reaction it sent, which may come after
+// the set somebody else's made since.
 
 // REACTION_PAGES and REACTION_PAGE bound the read of a message's reactions.
 const (
@@ -115,11 +123,13 @@ func (r *run) reactionsChanged(ctx context.Context, at messageKey, set tg.Messag
 	if ok, err := r.admits(ctx, lineTraffic, at.chat, r.m.now(), 0); !ok || err != nil {
 		return err
 	}
-	return r.reactionsNow(ctx, at, set)
+	return r.reactionsNow(ctx, at, set, 0)
 }
 
-// reactionsNow says what moved in the reactions of a message, which now has set.
-func (r *run) reactionsNow(ctx context.Context, at messageKey, set tg.MessageReactions) error {
+// reactionsNow says what moved in the reactions of a message, which now has set. moved is
+// when the message was last touched, which dates what the set does not, 0 when Telegram does
+// not say.
+func (r *run) reactionsNow(ctx context.Context, at messageKey, set tg.MessageReactions, moved int) error {
 	was, err := r.reactionsOn(ctx, at)
 	if err != nil || len(was) == 0 && len(set.Results) == 0 {
 		return err
@@ -144,20 +154,23 @@ func (r *run) reactionsNow(ctx context.Context, at messageKey, set tg.MessageRea
 			when[one.key()] = one.at
 		}
 	}
-	if !whole {
-		for who, emojis := range was {
-			for _, emoji := range emojis {
-				if !slices.Contains(is[who], emoji) {
-					is[who] = append(is[who], emoji)
-				}
+	for who, emojis := range was {
+		if whole && (who == r.session.Address || !r.answers) {
+			continue
+		}
+		for _, emoji := range emojis {
+			if !slices.Contains(is[who], emoji) {
+				is[who] = append(is[who], emoji)
 			}
 		}
 	}
-	r.letGo(f.kind, set, is)
-	now := int(r.m.now().Unix())
+	r.letGo(at.chat, f.kind, set, is)
+	dates := make(map[string]int)
+	maps.Copy(dates, dated)
 	say := func(one reacted, action string) {
-		undated := one.at == 0
-		one.at = cmp.Or(one.at, now)
+		undated := cmp.Or(one.at, moved) == 0
+		one.at = saidAt(cmp.Or(one.at, moved, int(r.m.now().Unix())), dated[one.key()], action)
+		dates[one.key()] = one.at
 		line := r.reactionLine(ctx, at, f, one, action)
 		line.undated = undated
 		r.message(line)
@@ -177,26 +190,33 @@ func (r *run) reactionsNow(ctx context.Context, at messageKey, set tg.MessageRea
 			}
 		}
 	}
-	dates := make(map[string]int)
 	for _, who := range sortedKeys(is) {
 		for _, emoji := range is[who] {
-			one := reacted{who: who, emoji: emoji}
-			if one.at = when[one.key()]; slices.Contains(was[who], emoji) {
-				one.at = cmp.Or(dated[one.key()], one.at)
-			} else {
+			if one := (reacted{who: who, emoji: emoji}); !slices.Contains(was[who], emoji) {
+				one.at = when[one.key()]
 				say(one, "added")
-				one.at = cmp.Or(one.at, now)
 			}
-			dates[one.key()] = one.at
 		}
 	}
 	r.reacted(at, is, dates)
 	return nil
 }
 
-// letGo logs the reactions of a set that nobody can tell whose they are, by their number
-// and the kind of chat. A channel's are counted by design, and are none.
-func (r *run) letGo(kind chatKind, set tg.MessageReactions, is reactionSet) {
+// saidAt is the second a reaction made at one is said with, last being the one it was last
+// said with, 0 for none. A line's id has the second alone, and one emoji may come, go and
+// come again in it: put again, it is said past when it was taken back, and taken back no
+// sooner than put.
+func saidAt(at, last int, action string) int {
+	if action == "added" {
+		last++
+	}
+	return max(at, last)
+}
+
+// letGo logs that a set has reactions nobody can tell whose they are, by their number and
+// the kind of chat, once for each chat since the bridge started. A channel's are counted by
+// design, and are none.
+func (r *run) letGo(chat string, kind chatKind, set tg.MessageReactions, is reactionSet) {
 	counted, told := 0, 0
 	for _, result := range set.Results {
 		if emoji := emojiOf(result.Reaction); emoji != "" {
@@ -209,13 +229,17 @@ func (r *run) letGo(kind chatKind, set tg.MessageReactions, is reactionSet) {
 			counted, told = counted+result.Count, told+min(have, result.Count)
 		}
 	}
-	if told < counted && kind != chatChannel {
+	if told < counted && kind != chatChannel && !r.session.letGo[chat] {
+		if r.session.letGo == nil {
+			r.session.letGo = make(map[string]bool)
+		}
+		r.session.letGo[chat] = true
 		r.m.log.Info("reactions are let go: Telegram does not say whose they are", "kind", kind, "counted", counted, "told", told, "min", set.Min, "can_see_list", set.CanSeeList)
 	}
 }
 
-// reacted remembers who has what on a message from here on, and the second each was said
-// with.
+// reacted remembers who has what on a message from here on, and the second each was last
+// said with, one taken back since among them.
 func (r *run) reacted(at messageKey, set reactionSet, dates map[string]int) {
 	if r.reactions == nil {
 		r.reactions, r.dates = make(map[messageKey]reactionSet), make(map[messageKey]map[string]int)
@@ -367,13 +391,9 @@ func (r *run) setOn(ctx context.Context, table string, at messageKey, of func(*r
 	return set, json.Unmarshal([]byte(raw), &set)
 }
 
-// writeSet keeps a message's set in table, over what was, or only when nothing was.
+// writeSet keeps a message's set in table, over what was, or only when nothing was. One
+// everybody took theirs back from is kept, as empty.
 func writeSet(ctx context.Context, tx *sql.Tx, table, session string, at messageKey, set reactionSet, now time.Time, over bool) error {
-	if len(set) == 0 {
-		_, err := tx.ExecContext(ctx, `
-			delete from `+table+` where session = $1 and chat = $2 and id = $3`, session, at.chat, at.id)
-		return err
-	}
 	raw, err := json.Marshal(set)
 	if err != nil {
 		return err

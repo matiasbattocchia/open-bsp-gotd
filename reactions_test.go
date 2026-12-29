@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -213,7 +215,11 @@ func TestASetThatDoesNotSayWhichAreTheAccounts(t *testing.T) {
 	if got := b.reactions(session, external(beaChat, 5)); got != "" {
 		t.Errorf("one that may be either's said %q", got)
 	}
+	b.hears(session, least(had("❤", 2, false), had("🔥", 1, false), had("👍", 1, false)))
 	line := kept.String()
+	if n := strings.Count(line, "\n"); n != 1 {
+		t.Errorf("of one chat the log says it %d times", n)
+	}
 	for _, words := range []string{"kind=direct", "counted=3", "told=2", "min=true"} {
 		if !strings.Contains(line, words) {
 			t.Errorf("the log does not say %s: %s", words, line)
@@ -232,7 +238,7 @@ func TestASetThatDoesNotSayWhichAreTheAccounts(t *testing.T) {
 // back by an edit that only left them out.
 func TestReactionsComeWithEditsOutsideChannels(t *testing.T) {
 	b := newBridge(t)
-	session, _ := b.talking("acme")
+	session, f := b.talking("acme")
 	inGroup, inSuper := b.wrote(5, inTeam(), testUser, "hi"), b.wrote(6, inForum(), testUser, "hi")
 	b.hears(session, message(inGroup), &tg.UpdateNewChannelMessage{Message: inSuper})
 	b.says(session)
@@ -251,6 +257,18 @@ func TestReactionsComeWithEditsOutsideChannels(t *testing.T) {
 	b.hears(session, &tg.UpdateEditMessage{Message: timer})
 	if got := b.reactions(session, external(beaChat, 7)); got != "777000111 added 🎉" {
 		t.Errorf("a reaction to a service message said %q", got)
+	}
+	b.hearsItself(session)
+	when(f, func(req *tg.MessagesSendReactionRequest) (bin.Encoder, error) {
+		b.pass(time.Second) // the line has a second of its own, which the dispatch is to know
+		timer := *timer
+		timer.SetReactions(setOf(had("🔥", 1, true)))
+		users, chats := everybody()
+		return &tg.Updates{Updates: []tg.UpdateClass{&tg.UpdateEditMessage{Message: &timer}}, Users: users, Chats: chats}, nil
+	})
+	answer := b.dispatch(session, "", saying(beaChat, `{"type":"data","kind":"reaction","re_message_id":"tgd.777000111.5001.7","data":{"action":"added","unicode":"🔥"}}`))
+	if lines := b.says(session).Messages; len(lines) != 2 || lines[1].ExternalID != answer.ID {
+		t.Errorf("one sent to it answered %s, and the stream says %s", answer.raw, jsonOf(t, lines))
 	}
 
 	b.hears(session, b.reactedBy(inForum(), 6, map[int64][]string{carl.ID: {"👍"}}))
@@ -453,6 +471,226 @@ func TestReactionsAreInTheAccountsSequence(t *testing.T) {
 	says("both, while the bridge was down", "5001 added 👍; 777000111 added 👍")
 }
 
+// told is where a session hears of its updates, saying when it was handed one.
+type told struct {
+	updateSink
+	handed chan struct{}
+}
+
+func (to told) Handle(ctx context.Context, u tg.UpdatesClass) error {
+	err := to.updateSink.Handle(ctx, u)
+	to.handed <- struct{}{}
+	return err
+}
+
+// The account reacts in a group, and somebody else just before and just after it, while the
+// session takes something else in. Nobody takes anything back, and nobody is said to: not when
+// the answer is handed over between the two, nor when Telegram sends it behind the newer.
+// Catches a set taken in twice, or behind a newer one.
+func TestAReactionSentUndoesNobodys(t *testing.T) {
+	b, f := newWiredBridge(t)
+	session := b.signIn(f, "acme")
+	b.met(session)
+	eventually(t, "the start's catch-up", func() bool { return f.count("updates.getDifference") >= 1 })
+	handed := make(chan struct{}, 10)
+	session.link.mu.Lock()
+	updates := session.link.updates
+	session.link.updates = told{updates, handed}
+	session.link.mu.Unlock()
+	hand := func(update tg.UpdateClass) {
+		t.Helper()
+		users, chats := everybody()
+		if err := updates.Handle(b.ctx, &tg.Updates{Updates: []tg.UpdateClass{update}, Users: users, Chats: chats, Date: b.date()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	when(f, func(req *tg.MessagesSendReactionRequest) (bin.Encoder, error) {
+		users, chats := everybody()
+		set := b.reactedBy(inTeam(), req.MsgID, map[int64][]string{bea.ID: {"❤"}, testUser: {"👍"}})
+		return &tg.Updates{Updates: []tg.UpdateClass{set}, Users: users, Chats: chats, Date: b.date()}, nil
+	})
+	for n, behind := range []bool{false, true} {
+		id := 5 + n
+		newer := b.reactedBy(inTeam(), id, map[int64][]string{bea.ID: {"❤"}, testUser: {"👍"}, carl.ID: {"👍"}})
+		session.taking.Lock()
+		hand(b.reactedBy(inTeam(), id, map[int64][]string{bea.ID: {"❤"}}))
+		if behind {
+			hand(newer)
+		}
+		answers := make(chan dispatched, 1)
+		go func() {
+			answers <- b.dispatch(session, "", saying(teamChat, `{"type":"data","kind":"reaction","re_message_id":"`+external(teamChat, id)+`","data":{"action":"added","unicode":"👍"}}`))
+		}()
+		select {
+		case <-handed:
+		case <-time.After(5 * time.Second):
+			t.Errorf("behind %v: the answer is not handed to the session's updates", behind)
+		}
+		if !behind {
+			hand(newer)
+		}
+		session.taking.Unlock()
+		answer := <-answers
+		hand(&tg.UpdateNewMessage{Message: b.wrote(90+n, inTeam(), testUser, "after it"), Pts: 11 + n, PtsCount: 1})
+		var said []string
+		eventually(t, "what came after", func() (after bool) {
+			for _, line := range b.says(session).Messages {
+				if line.Content.Kind != "reaction" {
+					after = true
+					continue
+				}
+				var data struct{ Action, Name string }
+				decode(t, line.Content.Data, &data)
+				said = append(said, line.SenderAddress+" "+data.Action+" "+data.Name)
+				if line.SenderAddress == testAddress && line.ExternalID != answer.ID {
+					t.Errorf("behind %v: answered %s, and the stream says %s", behind, answer.raw, line.ExternalID)
+				}
+			}
+			return after
+		})
+		slices.Sort(said)
+		if want := []string{"5001 added ❤", "5002 added 👍", "777000111 added 👍"}; !slices.Equal(said, want) {
+			t.Errorf("behind %v: it said %q, not %q", behind, said, want)
+		}
+	}
+}
+
+// Reactions sent in a row into a direct chat, one of them put again, all in one second, past
+// an update that never comes: each is said once, in their order, under the id its dispatch
+// answered. Catches one said again when what was missed is asked for, and an id used twice.
+func TestReactionsSentPastAMissingUpdate(t *testing.T) {
+	b, f := newWiredBridge(t)
+	session := b.signIn(f, "acme")
+	b.met(session)
+	eventually(t, "the start's catch-up", func() bool { return f.count("updates.getDifference") >= 1 })
+	mine := b.wrote(5, withBea(), testUser, "hi")
+	f.push(session.Device, &tg.UpdateNewMessage{Message: mine, Pts: 11, PtsCount: 1})
+	eventually(t, "the message", func() bool { return len(b.batches(session)) > 0 })
+	b.says(session)
+
+	var mu sync.Mutex
+	var sent []tg.MessageReactions // the first at 13: nobody brings 12
+	at := func(n int) tg.UpdateClass {
+		update := b.reactedTo(mine, sent[n]).(*tg.UpdateEditMessage)
+		update.Pts, update.PtsCount = 13+n, 1
+		return update
+	}
+	when(f, func(req *tg.MessagesSendReactionRequest) (bin.Encoder, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		sent = append(sent, setOf(had(req.Reaction[0].(*tg.ReactionEmoji).Emoticon, 1, true)))
+		users, chats := everybody()
+		return &tg.Updates{Updates: []tg.UpdateClass{at(len(sent) - 1)}, Users: users, Chats: chats, Date: b.date()}, nil
+	})
+	when(f, func(req *tg.UpdatesGetDifferenceRequest) (bin.Encoder, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		missed := &tg.UpdatesDifference{State: tg.UpdatesState{Pts: 12 + len(sent), Date: b.date(), Seq: 1}}
+		missed.Users, missed.Chats = everybody()
+		for n := range sent {
+			if 13+n > req.Pts {
+				missed.OtherUpdates = append(missed.OtherUpdates, at(n))
+			}
+		}
+		return missed, nil
+	})
+	var want, ids []string
+	for n, emoji := range []string{"❤", "👍", "❤"} {
+		if n > 0 {
+			want = append(want, "777000111 removed "+[]string{"❤", "👍"}[n-1])
+		}
+		want = append(want, "777000111 added "+emoji)
+		answer := b.dispatch(session, "", saying(beaChat, `{"type":"data","kind":"reaction","re_message_id":"tgd.777000111.5001.5","data":{"action":"added","unicode":"`+emoji+`"}}`))
+		if answer.code != 200 {
+			t.Fatal(answer.raw)
+		}
+		ids = append(ids, answer.ID)
+		eventually(t, "the place moves", func() bool {
+			state, _, _ := session.sync.GetState(b.ctx, 0)
+			return state.Pts == 13+n
+		})
+	}
+	var said, under []string
+	for _, line := range b.says(session).Messages {
+		var data struct{ Action, Name string }
+		decode(t, line.Content.Data, &data)
+		said = append(said, line.SenderAddress+" "+data.Action+" "+data.Name)
+		if data.Action == "added" {
+			under = append(under, line.ExternalID)
+		}
+	}
+	if !slices.Equal(said, want) {
+		t.Errorf("it said %q, not %q", said, want)
+	}
+	if !slices.Equal(under, ids) || ids[0] == ids[2] {
+		t.Errorf("answered %q, and the stream says %q", ids, under)
+	}
+}
+
+// One emoji put, taken back and put again, all in one second and past a restart, is a line
+// each, and no two have one id. Catches a consumer that reads each id once left without it.
+func TestAReactionPutAgainInOneSecond(t *testing.T) {
+	for _, named := range []bool{true, false} {
+		b := newBridge(t)
+		session, _ := b.talking("acme")
+		mine := b.wrote(5, withBea(), testUser, "hi")
+		b.hears(session, message(mine))
+		b.says(session)
+		var ids []string
+		for n := range 6 {
+			theirs, want := []string{"❤"}, "5001 added ❤"
+			if n%2 == 1 {
+				theirs, want = nil, "5001 removed ❤"
+			}
+			b.hears(session, b.reactedTo(mine, b.between(named, nil, theirs)))
+			for _, line := range b.batches(session) {
+				for _, one := range line.Messages {
+					ids = append(ids, one.ExternalID)
+				}
+			}
+			if got := b.reactions(session, external(beaChat, 5)); got != want {
+				t.Errorf("named %v: the time %d it said %q, not %q", named, n+1, got, want)
+			}
+			if n == 2 {
+				b.restart()
+				session = b.Get(testKey)
+				b.answering(session)
+			}
+		}
+		slices.Sort(ids)
+		if len(slices.Compact(ids)) != 6 {
+			t.Errorf("named %v: six lines have the ids %q", named, ids)
+		}
+	}
+}
+
+// What a set does not date has the second its message was last touched, whether the edit
+// comes at once or after the bridge was away, or the message itself does. Catches reactions
+// all dated when the bridge came back.
+func TestAReactionIsAsOldAsTheEditThatBringsIt(t *testing.T) {
+	b := newBridge(t)
+	session, _ := b.talking("acme")
+	mine := b.wrote(5, withBea(), testUser, "hi")
+	b.hears(session, message(mine))
+	b.says(session)
+	missed := b.wrote(6, withBea(), testUser, "still there?")
+	missed.SetReactions(setOf(had("👍", 1, false)))
+	missed.SetEditDate(b.date())
+	brings := []tg.UpdateClass{b.reactedTo(mine, setOf(had("❤", 1, false))), b.reactedTo(mine, setOf()), message(missed)}
+	made := stamp(b.now())
+	b.pass(time.Hour)
+	for n, what := range []string{"put", "taken back", "on a missed message"} {
+		b.hears(session, brings[n])
+		lines := b.says(session).Messages
+		if len(lines) == 0 {
+			t.Fatalf("%s: it said nothing", what)
+		}
+		if line := lines[len(lines)-1]; line.Content.Kind != "reaction" || line.Timestamp != made {
+			t.Errorf("%s at %s, it said %s", what, made, jsonOf(t, line))
+		}
+	}
+}
+
 // A store of the release before has who reacted and not when each was said to: it is taken
 // up as it is. Catches an upgrade that says old reactions again, or does not start.
 func TestReactionsOfTheReleaseBefore(t *testing.T) {
@@ -490,6 +728,7 @@ func TestAReactionSentIntoADirectChat(t *testing.T) {
 		b := newBridge(t)
 		session, f := b.talking("acme")
 		b.met(session)
+		b.hearsItself(session)
 		theirs := b.wrote(5, withBea(), bea.ID, "hi")
 		b.hears(session, message(theirs))
 		b.says(session)
@@ -510,13 +749,16 @@ func TestAReactionSentIntoADirectChat(t *testing.T) {
 		react := func(data string) dispatched {
 			t.Helper()
 			answer := b.dispatch(session, "", saying(beaChat, `{"type":"data","kind":"reaction","re_message_id":"tgd.777000111.5001.5","data":`+data+`}`))
-			if answer.code != 200 || answer.At != "" {
+			if answer.code != 200 {
 				t.Fatalf("%s answered %d %s", data, answer.code, answer.raw)
 			}
 			return answer
 		}
 		heart := `{"action":"added","unicode":"❤️"}`
 		sent := react(heart)
+		if dated := sent.At == stamp(b.now()); dated != edit {
+			t.Errorf("as an edit %v: answered %s", edit, sent.raw)
+		}
 		lines := b.says(session).Messages
 		if len(lines) != 1 || lines[0].ExternalID != sent.ID || lines[0].SenderAddress != testAddress {
 			t.Errorf("as an edit %v: answered %s, and the stream says %s", edit, sent.raw, jsonOf(t, lines))

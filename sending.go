@@ -891,15 +891,7 @@ func (o *sending) react(ctx context.Context) (sent, error) {
 	if err != nil && !tgerr.Is(err, "MESSAGE_NOT_MODIFIED") { // it has it, or has it not, already
 		return sent{}, err
 	}
-	id := o.session.reactionID(at, reacted{who: o.session.Address, emoji: emoji, at: int(o.m.now().Unix())}, action)
-	line, when, err := o.m.reactionMade(ctx, o.session, at, answer, emoji, action)
-	if err != nil {
-		o.m.log.Error("a reaction made is not said on the stream", "session", o.session.key(), "error", err)
-	}
-	if answer != nil {
-		o.m.heard(o.session, o.chat, answer)
-	}
-	return sent{id: cmp.Or(line, id), at: when}, nil
+	return o.reactionMade(ctx, at, answer, emoji, action), nil
 }
 
 func reactionOf(emoji string) (tg.ReactionClass, error) {
@@ -914,65 +906,69 @@ func reactionOf(emoji string) (tg.ReactionClass, error) {
 	return &tg.ReactionCustomEmoji{DocumentID: id}, nil
 }
 
-// reactionMade takes in the reactions the answer to one says the message has now, in an
-// update of theirs or in an edit of the message, which Telegram tells the client that
-// reacted nowhere else. It answers the id of the line that says it, of the one that said it
-// before when it changes nothing, and when it was made, zero when Telegram does not say: it
-// dates a reaction it lists, and none that is taken back.
-func (m *Manager) reactionMade(
-	ctx context.Context, session *Session, at messageKey, answer tg.UpdatesClass, emoji, action string,
-) (id string, when time.Time, err error) {
-	updates, users, chats := named(answer)
-	err = m.inTurn(ctx, session, func(r *run) error {
-		if err := session.peers.meet(ctx, users, chats); err != nil {
-			return err
-		}
-		r.name(users, chats)
-		for _, class := range updates {
-			var of messageKey
-			switch update := class.(type) {
-			case *tg.UpdateMessageReactions:
-				of = messageKey{peerAddress(update.Peer), update.MsgID}
-			case *tg.UpdateEditMessage:
-				chat, _ := updateChat(update)
-				of = messageKey{chat, update.Message.GetID()}
-			}
-			if of != at {
+// reactionMade has the session take in the answer to a reaction, which says those the message
+// has now, in an update of theirs or in an edit of the message: Telegram tells the client that
+// reacted nowhere else. It answers the id of the line that says it, or that said it before,
+// and when it was made, zero when Telegram does not say or when it changes nothing: it dates
+// none that is taken back.
+func (o *sending) reactionMade(ctx context.Context, at messageKey, answer tg.UpdatesClass, emoji, action string) sent {
+	r := o.m.newRun(o.session, nil, nil)
+	one := reacted{who: o.session.Address, emoji: emoji, at: int(o.m.now().Unix())}
+	var of tg.UpdateClass
+	updates, _, _ := named(answer)
+	for _, class := range updates {
+		var set tg.MessageReactions
+		switch update := class.(type) {
+		case *tg.UpdateMessageReactions:
+			if (messageKey{peerAddress(update.Peer), update.MsgID}) != at {
 				continue
 			}
-			if err := m.takeOrHold(ctx, r, class); err != nil {
-				return err
+			set = update.Reactions
+		case *tg.UpdateEditMessage:
+			if chat, _ := updateChat(update); (messageKey{chat, update.Message.GetID()}) != at {
+				continue
+			}
+			if msg, ok := update.Message.(*tg.Message); ok {
+				set, one.at = msg.Reactions, cmp.Or(msg.EditDate, one.at)
+			}
+		default:
+			continue
+		}
+		of = class
+		who, _ := r.reactors(at.chat, set)
+		for _, its := range who {
+			if its.key() == one.key() {
+				one.at = cmp.Or(its.at, one.at)
 			}
 		}
-		if action == "added" { // said before, by whatever told of it first
-			dated, err := r.datesOn(ctx, at)
-			if err != nil {
-				return err
-			}
-			one := reacted{who: session.Address, emoji: emoji}
-			if one.at = dated[one.key()]; one.at != 0 {
-				id = session.reactionID(at, one, action)
-			}
-		}
-		var said WebhookBatch
-		for _, item := range r.items {
-			if item.word == nil {
-				item.put(&said)
-			}
-		}
-		for _, line := range said.Messages {
+	}
+	if of == nil && answer != nil {
+		o.m.heard(o.session, o.chat, answer)
+	}
+	if of != nil {
+		for _, line := range o.m.heardOut(ctx, o.session, o.chat, answer, of) {
 			var data struct{ Action, Name string }
-			if line.SenderAddress == session.Address && json.Unmarshal(line.Content.Data, &data) == nil &&
-				data.Action == action && data.Name == emoji {
-				id, when = line.ExternalID, time.Time{}
+			if line.SenderAddress == one.who && json.Unmarshal(line.Content.Data, &data) == nil && data.Action == action && data.Name == emoji {
+				made := sent{id: line.ExternalID}
 				if !line.undated && action == "added" {
-					when, _ = time.Parse(time.RFC3339, line.Timestamp)
+					made.at, _ = time.Parse(time.RFC3339, line.Timestamp)
 				}
+				return made
 			}
 		}
-		return nil
-	})
-	return id, when, err
+	}
+	// It was said already; or is not yet, and this is what its line is to have.
+	is, err := r.reactionsOn(ctx, at)
+	dated, unread := r.datesOn(ctx, at)
+	if err := errors.Join(err, unread); err != nil {
+		o.m.log.Error("whether a reaction was said is not read", "session", o.session.key(), "error", err)
+	}
+	if last := dated[one.key()]; last != 0 && slices.Contains(is[one.who], emoji) == (action == "added") {
+		one.at = last
+	} else {
+		one.at = saidAt(one.at, last, action)
+	}
+	return sent{id: o.session.reactionID(at, one, action)}
 }
 
 // edit gives a message of the account's a new text, or a new caption.
