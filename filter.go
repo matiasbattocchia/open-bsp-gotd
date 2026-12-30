@@ -328,6 +328,32 @@ type filterCache struct {
 
 	mu    sync.RWMutex
 	rules map[string]*filterRule
+	// How many writes failed: a rule read while one did may be the one it replaced.
+	failed int
+}
+
+// remembered is the rule cached, ok false when none was read, and how many writes had
+// failed by then, for settle.
+func (c *filterCache) remembered(key string) (rule *filterRule, ok bool, failed int) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	rule, ok = c.rules[key]
+	return rule, ok, c.failed
+}
+
+// written caches rule once the store has it, nil for none. A write that failed may have
+// landed, its answer lost: the rule cached is forgotten, and the next read asks the store
+// which it has. A conflict is an answer, and changes nothing.
+func (c *filterCache) written(key string, rule *filterRule, err error) {
+	switch {
+	case err == nil:
+		c.set(key, rule)
+	case !errors.Is(err, errRevisionConflict):
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		delete(c.rules, key)
+		c.failed++
+	}
 }
 
 func (c *filterCache) set(key string, rule *filterRule) {
@@ -350,32 +376,39 @@ func (c *filterCache) hold(key string, rule *filterRule) {
 
 // settle caches a rule read from the store, and answers the rule cached: the one
 // read, unless a write cached another while the read was out, which is newer than
-// what the read saw.
-func (c *filterCache) settle(key string, read *filterRule) *filterRule {
+// what the read saw. ok is false when a write failed since the read began, failed
+// being how many had by then: what it saw may be older than the store's, and is not
+// cached.
+func (c *filterCache) settle(key string, read *filterRule, failed int) (rule *filterRule, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if rule, ok := c.rules[key]; ok {
-		return rule
+		return rule, true
+	}
+	if c.failed != failed {
+		return nil, false
 	}
 	c.hold(key, read)
-	return read
+	return read, true
 }
 
 // Filter is the rule kept for the session key names, nil when there is none. An
 // error says it cannot be read: the store does not answer, or what it holds is not
 // a rule the judge can read.
 func (s *Store) Filter(ctx context.Context, key string) (*filterRule, error) {
-	s.filters.mu.RLock()
-	rule, ok := s.filters.rules[key]
-	s.filters.mu.RUnlock()
-	if ok {
-		return rule, nil
+	for {
+		rule, ok, failed := s.filters.remembered(key)
+		if ok {
+			return rule, nil
+		}
+		read, err := s.loadFilter(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		if rule, ok := s.filters.settle(key, read, failed); ok {
+			return rule, nil
+		}
 	}
-	read, err := s.loadFilter(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	return s.filters.settle(key, read), nil
 }
 
 func (s *Store) loadFilter(ctx context.Context, key string) (*filterRule, error) {
@@ -415,13 +448,14 @@ var errRevisionConflict = errors.New("revision conflict")
 // SaveFilter keeps a compiled rule as the session's, in place of any it had. With
 // ifRevision, only while the rule kept is that revision: else nothing changes, and
 // the answer is errRevisionConflict, also when no rule is kept.
-func (s *Store) SaveFilter(ctx context.Context, key string, rule *filterRule, ifRevision *string) error {
+func (s *Store) SaveFilter(ctx context.Context, key string, rule *filterRule, ifRevision *string) (err error) {
 	raw, err := json.Marshal(rule)
 	if err != nil {
 		return err
 	}
 	s.filters.write.Lock()
 	defer s.filters.write.Unlock()
+	defer func() { s.filters.written(key, rule, err) }()
 	now := s.now().UnixMilli()
 	if ifRevision != nil {
 		result, err := s.DB.ExecContext(ctx, `
@@ -443,7 +477,6 @@ func (s *Store) SaveFilter(ctx context.Context, key string, rule *filterRule, if
 		key, rule.Revision, string(raw), now); err != nil {
 		return err
 	}
-	s.filters.set(key, rule)
 	return nil
 }
 
@@ -451,11 +484,9 @@ func (s *Store) SaveFilter(ctx context.Context, key string, rule *filterRule, if
 func (s *Store) ForgetFilter(ctx context.Context, key string) error {
 	s.filters.write.Lock()
 	defer s.filters.write.Unlock()
-	if _, err := s.DB.ExecContext(ctx, `delete from bridge_filters where session = $1`, key); err != nil {
-		return err
-	}
-	s.filters.set(key, nil)
-	return nil
+	_, err := s.DB.ExecContext(ctx, `delete from bridge_filters where session = $1`, key)
+	s.filters.written(key, nil, err)
+	return err
 }
 
 // holdFilter makes rule the session's for this process alone, when the store would

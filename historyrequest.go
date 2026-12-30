@@ -205,6 +205,7 @@ func (s *Server) handleHistoryRequest(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("%s is outside session %s's filter: watch it first", req.chat, session.key()), nil)
 		return
 	}
+	defer session.asksHistory() // whatever the write answers: one that failed may have landed
 	err = startHistoryRequest(r.Context(), manager.store.DB, session.key().String(), req, manager.now())
 	if errors.Is(err, errInFlight) {
 		running, err := manager.store.historyRequests(r.Context(), session.key().String())
@@ -225,7 +226,6 @@ func (s *Server) handleHistoryRequest(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusInternalServerError, "", err.Error(), nil)
 		return
 	}
-	session.asksHistory()
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(map[string]string{"request": req.id})

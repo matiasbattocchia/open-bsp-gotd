@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -235,6 +236,57 @@ func TestAHistoryRequestIsServedThroughTheStream(t *testing.T) {
 	b.asksHistory(forumChat, `{"since":"`+stamp(b.now().Add(-5*time.Minute))+`","count":500}`)
 	if done := b.ends(session); len(done) != 1 || done[0] != forumChat+" 6 since" {
 		t.Errorf("a since ended %v", done)
+	}
+}
+
+// Whichever answer of the store's is lost as a history request is kept, one that landed is
+// served there and then. Catches a request that failed, that every one after it is told is
+// running, and that nobody serves until the session connects again. Runs with
+// TEST_POSTGRES_URL.
+func TestAHistoryRequestIsServedWhateverAnswerIsLost(t *testing.T) {
+	if os.Getenv("TEST_POSTGRES_URL") == "" {
+		t.Skip("TEST_POSTGRES_URL is not set")
+	}
+	b := newBridge(t)
+	session, _ := b.talking("acme")
+	b.met(session)
+	b.asksHistory(forumChat, `{"count":5}`) // what a request is judged by is read once
+	whole, landed := b.store.DB, 0
+	defer func() { b.store.DB = whole }()
+	for lost := int64(1); ; lost++ {
+		if _, err := whole.Exec(`delete from bridge_history_requests`); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-session.asked:
+		default:
+		}
+		through, asked := losing(t, b.dsn, lost)
+		b.store.DB = limited(t, through, 200*time.Millisecond)
+		code, _, _ := b.asksHistory(forumChat, `{"count":5}`)
+		b.store.DB = whole
+		running, err := b.store.historyRequests(b.ctx, testKey.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		told := false
+		select {
+		case <-session.asked:
+			told = true
+		default:
+		}
+		if len(running) == 1 && !told {
+			t.Errorf("answer %d lost: the request answered %d, is kept, and nobody is told to serve it", lost, code)
+		}
+		if code != http.StatusAccepted && len(running) == 1 {
+			landed++
+		}
+		if asked.Load() < lost {
+			if code != http.StatusAccepted || landed == 0 {
+				t.Errorf("with every answer a request answers %d, and %d landed with theirs lost", code, landed)
+			}
+			return
+		}
 	}
 }
 

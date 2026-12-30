@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -226,6 +227,82 @@ func TestARuleThatDoesNotReadJudgesNothing(t *testing.T) {
 	}
 	if items := b.items(session); len(items) != 0 {
 		t.Errorf("said of an item it did not judge: %+v", items)
+	}
+}
+
+// A rule whose write failed may be the store's all the same, its answer lost. Whichever
+// answer is, a session is judged from then on by the rule the store has, and a consumer reads
+// that one. Catches a bridge that goes on with the rule it remembers: it lets through what
+// the consumer turned away, and refuses the same rule written again, over a revision that is
+// there no more. Runs with TEST_POSTGRES_URL.
+func TestARuleWrittenIsTheOneThatJudgesWhateverAnswerIsLost(t *testing.T) {
+	if os.Getenv("TEST_POSTGRES_URL") == "" {
+		t.Skip("TEST_POSTGRES_URL is not set")
+	}
+	dsn := storeToStartOn(t)
+	store := openTestStore(t, dsn)
+	defer store.Close()
+	ctx, key, whole, landed := context.Background(), testKey.String(), store.DB, 0
+	defer func() { store.DB = whole }()
+	for lost := int64(1); ; lost++ {
+		if err := store.SaveFilter(ctx, key, ruleOf(t, `{"revision":"before","mode":"all"}`), nil); err != nil {
+			t.Fatal(err)
+		}
+		through, asked := losing(t, dsn, lost)
+		store.DB = limited(t, through, 200*time.Millisecond)
+		before := "before"
+		failed := inTime(t, time.Second, "a rule written", func() error {
+			return store.SaveFilter(ctx, key, ruleOf(t, `{"revision":"after","mode":"none"}`), &before)
+		})
+		store.DB = whole
+		kept, err := store.loadFilter(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		judges, err := store.Filter(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if judges.Revision != kept.Revision {
+			t.Errorf("answer %d lost (%v): the store has the rule %q, and %q judges", lost, failed, kept.Revision, judges.Revision)
+		}
+		if failed != nil && kept.Revision == "after" {
+			landed++
+		}
+		if asked.Load() < lost {
+			if failed != nil || landed == 0 {
+				t.Errorf("with every answer the write says %v, and %d landed with theirs lost", failed, landed)
+			}
+			return
+		}
+	}
+}
+
+// From a write of a rule that failed until the store says which it has, nothing is judged,
+// by the one remembered or by none; nor is one read before the write failed remembered.
+func TestAfterARuleIsNotWrittenNothingIsJudgedUntilItReads(t *testing.T) {
+	b := newBridge(t)
+	session := b.pair(testOwner)
+	key := testKey.String()
+	b.rule(session, `{"revision":"before","mode":"all"}`)
+	if _, err := b.store.DB.Exec(`alter table bridge_filters rename to bridge_filters_away`); err != nil {
+		t.Fatal(err)
+	}
+	_, _, began := b.store.filters.remembered(key)
+	if err := b.store.SaveFilter(b.ctx, key, ruleOf(t, `{"revision":"after","mode":"none"}`), nil); err == nil {
+		t.Fatal("a rule is written to no table")
+	}
+	if verdict, err := b.admit(b.ctx, session, sighting{chat: beaChat}); !errors.Is(err, errUnjudged) {
+		t.Errorf("an item is judged %v (%v), want it held back", verdict, err)
+	}
+	if _, settled := b.store.filters.settle(key, ruleOf(t, `{"revision":"before","mode":"all"}`), began); settled {
+		t.Error("a rule read before the write failed is remembered after it")
+	}
+	if _, err := b.store.DB.Exec(`alter table bridge_filters_away rename to bridge_filters`); err != nil {
+		t.Fatal(err)
+	}
+	if verdict, err := b.admit(b.ctx, session, sighting{chat: beaChat}); err != nil || !verdict.admits() {
+		t.Errorf("once the rule reads, an item is judged %v (%v)", verdict, err)
 	}
 }
 
