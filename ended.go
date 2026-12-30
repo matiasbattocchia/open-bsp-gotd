@@ -116,51 +116,56 @@ func (s *Store) Ended(ctx context.Context, owner string) ([]endedSession, error)
 	return found, rows.Err()
 }
 
-// endedRow is the row of a session Telegram ended, nil when the store has none under key.
-func (s *Store) endedRow(ctx context.Context, key sessionKey) (*sessionRow, *endedBy, error) {
+// endedBy is how Telegram ended the session under key, nil when the store has none that it
+// did.
+func (s *Store) endedBy(ctx context.Context, key sessionKey) (*endedBy, error) {
 	row, err := s.session(ctx, key)
 	if err != nil || row == nil || row.ended == "" {
-		return nil, nil, err
+		return nil, err
 	}
 	by := &endedBy{}
-	return row, by, json.Unmarshal([]byte(row.ended), by)
+	return by, json.Unmarshal([]byte(row.ended), by)
 }
 
-// Revive starts a session Telegram ended again, on the keys it had, from where it was:
-// its owner says the end was not one. Telegram that says it again ends it again.
+// Revive starts a session the store has and the bridge does not hold, on the keys it had,
+// from where it was. Telegram ended it, and its owner says the end was not one: Telegram
+// that says it again ends it again. Or it was imported, or started again like this, by a
+// write that landed and whose answer was lost.
 func (m *Manager) Revive(ctx context.Context, key sessionKey) (*Session, error) {
 	m.pairing.Lock()
 	defer m.pairing.Unlock()
 	if session := m.Get(key); session != nil {
 		return session, nil // paired again meanwhile
 	}
-	row, _, err := m.store.endedRow(ctx, key)
+	row, err := m.store.session(ctx, key)
 	if err != nil {
 		return nil, err
 	}
 	if row == nil {
 		return nil, errSessionGone
 	}
-	if _, err := m.store.DB.ExecContext(ctx, `update bridge_sessions set ended = '' where session = $1`, key.String()); err != nil {
+	if _, err := m.store.DB.ExecContext(ctx, `
+		update bridge_sessions set ended = '', stopped = false where session = $1`, key.String()); err != nil {
 		return nil, fmt.Errorf("keep the session started: %w", err)
 	}
-	row.ended = ""
+	row.ended, row.stopped = "", false
+	m.pushTo(key.String(), row.posted) // as an import does, whose answer was lost before it
 	session := m.register(*row)
 	session.link.noteSaid(wordDisconnected)
 	session.link.dial()
 	m.run(session, 0)
-	m.log.Info("a session that ended is started again", "session", key)
+	m.log.Info("a session the bridge did not hold is started", "session", key)
 	return session, nil
 }
 
-// Discard forgets a session Telegram ended, keys and all, and logs its login out
-// (leaveUnheld) in case Telegram knows it after all. With keep, the keys are another
-// holder's to use, and nothing is logged out. Without, keys that cannot be read are kept,
-// and so is the session, as a locked one is that is deleted.
+// Discard forgets a session the store has and the bridge does not hold (Revive), keys and
+// all, and logs its login out (leaveUnheld) in case Telegram knows it after all. With keep,
+// the keys are another holder's to use, and nothing is logged out. Without, keys that
+// cannot be read are kept, and so is the session, as a locked one is that is deleted.
 func (m *Manager) Discard(ctx context.Context, key sessionKey, keep bool) error {
 	m.pairing.Lock()
 	defer m.pairing.Unlock()
-	row, _, err := m.store.endedRow(ctx, key)
+	row, err := m.store.session(ctx, key)
 	if err != nil {
 		return err
 	}
@@ -190,7 +195,7 @@ func (m *Manager) Discard(ctx context.Context, key sessionKey, keep bool) error 
 func (s *Server) unknownSession(w http.ResponseWriter, r *http.Request, ref string) {
 	var extra map[string]any
 	key, _ := parseSessionKey(ref)
-	_, by, err := s.manager().store.endedRow(r.Context(), key)
+	by, err := s.manager().store.endedBy(r.Context(), key)
 	switch {
 	case err != nil:
 		s.log.Warn("reading how a session ended", "session", ref, "error", err)

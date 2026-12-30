@@ -254,6 +254,86 @@ func TestASessionThatEndedIsNotDroppedWithKeysItCannotRead(t *testing.T) {
 	}
 }
 
+// A session in the store that the bridge does not hold, as a start or an import leaves it
+// that landed and whose answer was lost, is its owner's to start and to delete, like one
+// Telegram ended. Catches an account that answers `404 unknown_session` to both until the
+// bridge is restarted, and an import started so whose stream is posted nowhere.
+func TestASessionNobodyHoldsIsStartedOrDeleted(t *testing.T) {
+	b, f := newWiredBridge(t)
+	pooler := b.pooled()
+	whenBy(f, func(_ *tg.AuthLogOutRequest, key string) (bin.Encoder, error) {
+		f.end(key)
+		return &tg.AuthLoggedOut{}, nil
+	})
+	path := "/sessions/" + testKey.String()
+	fails := func(what, says string, do func() int) {
+		t.Helper()
+		pooler.loses(says, 0)
+		if code := do(); code != http.StatusInternalServerError {
+			t.Fatalf("%s whose answer is lost answers %d", what, code)
+		}
+		<-pooler.lost
+		if b.Get(testKey) != nil {
+			t.Fatalf("after %s whose answer is lost, the bridge holds the session", what)
+		}
+	}
+	restarts := func() *Session {
+		t.Helper()
+		session := b.signIn(f, "acme")
+		f.end(session.Device)
+		f.drop(session.Device)
+		eventually(t, "it ends", func() bool { return b.Get(testKey) == nil })
+		f.admit(session.Device)
+		fails("a start", "set ended = ''", func() int {
+			resp, _ := b.request("POST", path+"/start", "")
+			return resp.StatusCode
+		})
+		return session
+	}
+	takes := newConsumer(t, nil)
+	imports := func() *Session {
+		t.Helper()
+		session := b.signIn(f, "acme")
+		key := homeKey(b.ctx, b.keysOf(session))
+		if resp, raw := b.request("DELETE", path+"?logout=false", ""); resp.StatusCode != http.StatusOK {
+			t.Fatalf("its release answers %d %s", resp.StatusCode, raw)
+		}
+		fails("an import", "insert into bridge_sessions", func() int {
+			code, _ := b.importing(map[string]any{
+				"delivery": deliveryPush, "webhook_url": takes.at.URL, "auth": map[string]any{"dc": key.dc, "auth_key": key.key},
+			})
+			return code
+		})
+		return session
+	}
+	for what, leaves := range map[string]func() *Session{"a start": restarts, "an import": imports} {
+		session := leaves()
+		if resp, raw := b.request("POST", path+"/start", ""); resp.StatusCode != http.StatusOK {
+			t.Fatalf("after %s, the start answers %d %s", what, resp.StatusCode, raw)
+		}
+		eventually(t, "it connects", func() bool { return b.Get(testKey).state() == stateConnected })
+		b.keepsKeysOf(session)
+		if status := b.status(); status.State != stateConnected || (status.Delivery == deliveryPush) != (what == "an import") {
+			t.Errorf("after %s, started, it reads %+v", what, status)
+		}
+		if resp, raw := b.request("DELETE", path, ""); resp.StatusCode != http.StatusOK {
+			t.Fatalf("after %s, the delete of one started answers %d %s", what, resp.StatusCode, raw)
+		}
+
+		session = leaves()
+		if resp, raw := b.request("DELETE", path, ""); resp.StatusCode != http.StatusOK {
+			t.Fatalf("after %s, the delete answers %d %s", what, resp.StatusCode, raw)
+		}
+		if resp, _ := b.request("DELETE", path, ""); resp.StatusCode != http.StatusNotFound {
+			t.Errorf("after %s, a second delete answers %d", what, resp.StatusCode)
+		}
+		if what == "a start" { // an import's login is its last holder's until Telegram has said whose it is
+			eventually(t, "it is logged out", func() bool { return !f.knows(session.Device) })
+		}
+	}
+	eventually(t, "the import's stream is posted", func() bool { return len(takes.seen()) > 0 })
+}
+
 // A session that ended is paired again as one the bridge never held: none of what the
 // old one knew judges or speaks for the new. Catches an old rule that silences a new
 // pairing.

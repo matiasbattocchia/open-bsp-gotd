@@ -650,7 +650,7 @@ func (m *Manager) Logout(ctx context.Context, session *Session) error {
 	case session:
 		return m.forget(ctx, session)
 	case nil: // its client heard of the logout first
-		if row, _, err := m.store.endedRow(ctx, session.key()); err != nil || row == nil {
+		if row, err := m.store.session(ctx, session.key()); err != nil || row == nil {
 			return err
 		}
 		return m.forget(ctx, session)
