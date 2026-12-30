@@ -343,8 +343,9 @@ func (c *filterCache) remembered(key string) (rule *filterRule, ok bool, failed 
 
 // written caches rule once the store has it, nil for none. A write that failed may have
 // landed, its answer lost: the rule cached is forgotten, and the next read asks the store
-// which it has. So it is after a conflict too, which may be with this very write: the driver
-// runs a statement again whose connection was cut, and the second run finds the first one's.
+// which it has. So it is after a conflict too, which may be with this very write: asked in the
+// simple protocol (default_query_exec_mode=simple_protocol), the driver runs a statement
+// again whose connection was cut, and the second run finds the first one's.
 func (c *filterCache) written(key string, rule *filterRule, err error) {
 	if err == nil {
 		c.set(key, rule)
