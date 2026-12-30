@@ -60,13 +60,14 @@ chats with other people. One of them tried:
 - edits and deletions;
 - reactions, made and taken back, on v0.4.0;
 - a sign-out, and a pairing by QR that brought a month of history, of direct chats and
-  groups: 3,603 messages in three and a half minutes.
+  groups: 3,603 messages in three and a half minutes;
+- history asked for a chat, on v0.4.0: two direct chats, two weeks of each.
 
-What v0.4.1 mends happened there, and is tried against a Postgres whose answers get lost.
+What v0.4.1 mends happened there, and what v0.4.2 mends did not: both are tried against a
+Postgres whose answers get lost.
 
 Everything else was tried only against gotd's own test server and fakes: pairing by phone
-number, polls, history asked for a chat, changes to a chat and moving a session. Cloud KMS
-was never called.
+number, polls, changes to a chat and moving a session.
 
 ## Architecture
 
@@ -177,6 +178,16 @@ A release carries a static binary per platform, `bridge-<os>-<arch>` for
 
 A store made by a build from before the first release does not open. Sign its accounts
 out with that build (`DELETE /sessions/{session}`), and start with a new store.
+
+## Upgrading to v0.4.2
+
+**A pairing is `pending` for a moment after the code or the password**, while its session is
+saved, where v0.4.1 still said `needs_code` or `needs_password`. If the database is away then,
+it stays `pending` until the bridge knows whether the session was saved.
+
+v0.4.2 opens the store of any version as it is, with no account paired again and no
+setting to add, and serves contract 2.4 as v0.4.1 does. v0.4.1, gone back to, takes the
+store up again.
 
 ## Upgrading to v0.4.1
 
