@@ -27,7 +27,8 @@ import (
 // migration that may take as long on a big store goes in smaller steps.
 //
 // open-bsp-gotd and open-bsp-whatsmeow have this file in the same words. What the hold on
-// the store asks has HOLD_ANSWER, which is shorter, on top of it.
+// the store asks has less, on top of it: STORE_CONNECT before the lock, and HOLD_ANSWER from
+// there on.
 var (
 	STORE_ANSWER = 5 * time.Minute
 	// STORE_CONNECT is how long each address DATABASE_URL names has to open a connection,

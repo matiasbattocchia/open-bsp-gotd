@@ -245,7 +245,7 @@ func TestAPoolerThatSharesItsSessionsIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	hold, err := openHolding(ctx, db, HOLD_ANSWER)
+	hold, err := openHolding(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -89,22 +89,46 @@ func keysInTheClear(t *testing.T, dsn string) (sealing string) {
 
 // The first thing a start asks is whether its connection is its own, on two of them, before
 // it waits for any hold, and so before it says it is in standby. Whichever of those answers
-// is lost, it ends within the hold's own limit; and within a connection's to open, for either
-// greeting. Catches a limit that begins with the lock.
+// is lost, or of the two greetings, it ends within what a connection has to open. Catches a
+// limit that begins with the lock.
 func TestTheHoldsFirstQuestionsAreNotWaitedForWithoutLimit(t *testing.T) {
-	defer func(answer, connect time.Duration) { HOLD_ANSWER, STORE_CONNECT = answer, connect }(HOLD_ANSWER, STORE_CONNECT)
-	HOLD_ANSWER, STORE_CONNECT = 200*time.Millisecond, 200*time.Millisecond
+	defer func(connect time.Duration) { STORE_CONNECT = connect }(STORE_CONNECT)
+	STORE_CONNECT = 200 * time.Millisecond
 	for lost := int64(1); lost <= BEFORE_THE_LOCK; lost++ {
 		var asked atomic.Int64
 		dsn := postgresThat(t, func(int) bool { return asked.Add(1) != lost }, func(to *pgproto3.Backend, connection int, _ string) bool {
 			return asked.Add(1) != lost && sayNumbers(to, 0, connection)
 		})
-		if err := inTime(t, HOLD_ANSWER, fmt.Sprintf("answer %d lost", lost), func() error { return takeHold(dsn) }); err == nil {
+		if err := inTime(t, STORE_CONNECT, fmt.Sprintf("answer %d lost", lost), func() error { return takeHold(dsn) }); err == nil {
 			t.Errorf("answer %d lost: the store is held", lost)
 		}
 		if n := asked.Load(); n != lost {
 			t.Errorf("answer %d lost: %d are asked for", lost, n)
 		}
+	}
+}
+
+// A pooler takes a connection in at once, and may have a session of the server's for it only
+// later, longer than what the hold asks once it asks for the lock is waited for. Nothing is
+// held before that, so a start waits for each of its first answers as for a connection to
+// open, and for the lock's no longer than the hold has. Catches a bridge that ends at every
+// start behind a pooler that is slow to begin.
+func TestAStartWaitsForASessionThatComesLate(t *testing.T) {
+	defer func(answer, connect time.Duration) { HOLD_ANSWER, STORE_CONNECT = answer, connect }(HOLD_ANSWER, STORE_CONNECT)
+	HOLD_ANSWER, STORE_CONNECT = 100*time.Millisecond, time.Minute
+	var locks atomic.Int64
+	dsn := postgresThat(t, always, func(to *pgproto3.Backend, connection int, question string) bool {
+		if strings.Contains(question, "pg_try_advisory_lock") {
+			locks.Add(1)
+			return false
+		}
+		time.Sleep(2 * HOLD_ANSWER)
+		return sayNumbers(to, 0, connection)
+	})
+	asked := 2 * HOLD_ANSWER * (BEFORE_THE_LOCK + 1)
+	err := inTime(t, asked, "a lock whose answer is lost", func() error { return takeHold(dsn) })
+	if err == nil || locks.Load() != 1 {
+		t.Errorf("a start whose first answers come late asks for the lock %d times: %v", locks.Load(), err)
 	}
 }
 
