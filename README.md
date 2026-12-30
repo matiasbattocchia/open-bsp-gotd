@@ -147,11 +147,14 @@ rely on the disk's own encryption.
   authenticated data. On GKE the pod needs a workload identity allowed to use
   the key.
 - `file`: AES-256-GCM under the key in `SEALER_KEY_FILE`.
-- **Set on a store that has sessions,** the next start seals them.
+- **Set on a store that has sessions,** the next start seals them. Those the
+  sealer fails to seal stay in the clear, working, until the start after. A
+  database that fails meanwhile ends the start, and the next one goes on from
+  what it finds.
 - **Keys that do not open** (the key file missing, the KMS refusing, `SEALER`
-  removed while keys are sealed) lock their session. It is never logged out,
-  and gotd is never told it has no session, which would make it mint a new key
-  over the real one.
+  removed while keys are sealed), or that the database cannot read, lock their
+  session, and no other. It is never logged out, and gotd is never told it has no
+  session, which would make it mint a new key over the real one.
 - **To remove a sealer,** stop the bridge and run `bridge unseal` with the same
   `DATABASE_URL` and `SEALER*`: it writes the keys back in the clear, then
   start without `SEALER`. It exits 1, keeping them sealed, for any session whose

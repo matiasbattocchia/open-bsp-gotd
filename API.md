@@ -285,9 +285,12 @@ one owner holds the account, and answer `409 ambiguous_session` once two do.
 `GET /sessions/pending/{pairing}` answers the current state. A pairing that has
 not finished in 10 minutes, and on Telegram about a minute more, is `error`,
 `reason: "timeout"`. One whose code came in time has no such limit: it is `pending` until
-its session is saved, or is known not to be, which waits for the bridge's database however
-long that is away. `paired` and `error` are final: a code scanned in time counts, and one
-scanned after an `error` leaves no device on the account.
+its session is saved, or is known not to be, which waits for the bridge's database for as
+long as the bridge runs. `paired` and `error` are final: a code scanned in time counts,
+and one scanned after an `error` leaves no device on the account. A bridge that ends, as
+it does when its database is gone altogether, forgets its pairings, and answers `404
+unknown_pairing` for them once it runs again: `GET /sessions` has the session of one that
+was saved, and one that was not leaves no device either.
 
 Where the platform sends a code (`pairing.steps` has `code`), a number has one pairing
 open at a time, since a number that is sent many codes is soon sent none. A `POST
@@ -1557,11 +1560,11 @@ operator chooses it:
   its next start. Before a sealer is removed, `bridge unseal` writes them back
   in the clear.
 - **Keys that do not open are never used.** A session whose keys the sealer
-  cannot open (a key file missing, the KMS refusing) is not connected: its state
-  is `locked`, its consumer hears `disconnected` with `cause:
-  "keys_unavailable"` once, its calls that need the keys (sends, reads, a
-  logout) answer `503 keys_unavailable`, and the bridge tries again every 5
-  minutes. Its stream, rule and window are read and written as ever. It is
+  cannot open (a key file missing, the KMS refusing), or the database cannot
+  read, is not connected: its state is `locked`, its consumer hears
+  `disconnected` with `cause: "keys_unavailable"` once, its calls that need the
+  keys (sends, reads, a logout) answer `503 keys_unavailable`, and the bridge
+  tries again every 5 minutes. Its stream, rule and window are read and written as ever. It is
   never logged out, its keys never replaced: connecting without them would
   cost the session. Only its owner pairing the account again ends it, as any
   pairing again does. Its device cannot be logged out without its keys: open-bsp-gotd
