@@ -278,6 +278,31 @@ func TestARuleWrittenIsTheOneThatJudgesWhateverAnswerIsLost(t *testing.T) {
 	}
 }
 
+// A rule written over the revision it names may be written twice, by a driver whose connection
+// was cut: the second finds the revision the first one left, and the consumer hears of a
+// conflict with its own rule. The store has it, so it judges, and the next is written over it.
+// Catches a bridge that believes the conflict, and goes on with the rule before. Runs with
+// TEST_POSTGRES_URL.
+func TestARuleInConflictWithItselfIsTheOneThatJudges(t *testing.T) {
+	b := newBridge(t)
+	b.pair(testOwner)
+	key, pooler := testKey.String(), b.pooled()
+	session := b.Get(testKey)
+	b.rule(session, `{"revision":"before","mode":"all"}`)
+	before, after := "before", "after"
+	pooler.cuts("update bridge_filters")
+	said := b.store.SaveFilter(b.ctx, key, ruleOf(t, `{"revision":"after","mode":"none"}`), &before)
+	if kept, err := b.store.loadFilter(b.ctx, key); err != nil || kept.Revision != after {
+		t.Fatalf("the store has the rule %+v (%v), want the one whose answer was lost", kept, err)
+	}
+	if verdict, err := b.admit(b.ctx, session, sighting{chat: beaChat}); err != nil || verdict.admits() {
+		t.Errorf("the write said %q, and an item is judged %v (%v), want the new rule to turn it away", said, verdict, err)
+	}
+	if err := b.store.SaveFilter(b.ctx, key, ruleOf(t, `{"revision":"next","mode":"all"}`), &after); err != nil {
+		t.Errorf("the rule after it: %v", err)
+	}
+}
+
 // From a write of a rule that failed until the store says which it has, nothing is judged,
 // by the one remembered or by none; nor is one read before the write failed remembered.
 func TestAfterARuleIsNotWrittenNothingIsJudgedUntilItReads(t *testing.T) {

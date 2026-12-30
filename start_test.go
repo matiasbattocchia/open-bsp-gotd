@@ -336,6 +336,7 @@ type pooler struct {
 	says string        // what is in the write whose answer it is to lose, "" for none
 	away time.Duration // how long it is away after it
 	back time.Time     // and so when it is back
+	cut  bool          // the connection is closed, and nothing said of it
 }
 
 func newPooler(t *testing.T, dsn string) *pooler {
@@ -378,10 +379,10 @@ func newPooler(t *testing.T, dsn string) *pooler {
 			for {
 				n, err := far.Read(piece)
 				if losing.Load() {
-					// In a pooler's words: of a connection that is only closed the driver may think
-					// that nothing was sent, and run the statement again.
-					gone, _ := (&pgproto3.ErrorResponse{Severity: "FATAL", Code: "08006", Message: "the server is gone"}).Encode(nil)
-					_, _ = near.Write(gone)
+					if p.saysSo() {
+						gone, _ := (&pgproto3.ErrorResponse{Severity: "FATAL", Code: "08006", Message: "the server is gone"}).Encode(nil)
+						_, _ = near.Write(gone)
+					}
 					p.lost <- struct{}{}
 					return
 				}
@@ -399,7 +400,22 @@ func newPooler(t *testing.T, dsn string) *pooler {
 func (p *pooler) loses(what string, away time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.says, p.away = what, away
+	p.says, p.away, p.cut = what, away, false
+}
+
+// cuts has it lose the answer to the next write that says what with no word of its own, and
+// be there all the while. The driver then takes it that nothing was sent, and runs the write
+// again.
+func (p *pooler) cuts(what string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.says, p.away, p.cut = what, 0, true
+}
+
+func (p *pooler) saysSo() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.cut
 }
 
 func (p *pooler) isToLose(says string) bool {

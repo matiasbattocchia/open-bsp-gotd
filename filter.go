@@ -343,17 +343,17 @@ func (c *filterCache) remembered(key string) (rule *filterRule, ok bool, failed 
 
 // written caches rule once the store has it, nil for none. A write that failed may have
 // landed, its answer lost: the rule cached is forgotten, and the next read asks the store
-// which it has. A conflict is an answer, and changes nothing.
+// which it has. So it is after a conflict too, which may be with this very write: the driver
+// runs a statement again whose connection was cut, and the second run finds the first one's.
 func (c *filterCache) written(key string, rule *filterRule, err error) {
-	switch {
-	case err == nil:
+	if err == nil {
 		c.set(key, rule)
-	case !errors.Is(err, errRevisionConflict):
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		delete(c.rules, key)
-		c.failed++
+		return
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.rules, key)
+	c.failed++
 }
 
 func (c *filterCache) set(key string, rule *filterRule) {
