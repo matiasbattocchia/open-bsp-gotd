@@ -234,7 +234,7 @@ func (s *Store) writeAuth(ctx context.Context, db execer, session, kind string, 
 // SealClear seals every session found in the clear, when a sealer is set: what
 // a start does after SEALER is set on a store that has sessions. A row that
 // changed meanwhile is left for the next start, and so is one whose seal fails:
-// its keys stay in the clear, working.
+// its keys stay in the clear, working. An error is the store's, and ends the start.
 func (s *Store) SealClear(ctx context.Context) (sealed int, err error) {
 	if s.sealer == nil {
 		return 0, nil

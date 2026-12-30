@@ -69,6 +69,7 @@ func serve(ctx context.Context, cfg *Config, log *slog.Logger) {
 		}()
 		if sealed, err := store.SealClear(ctx); err != nil {
 			log.Error("sealing the sessions found in the clear", "error", err)
+			os.Exit(1)
 		} else if sealed > 0 {
 			log.Info("sealed the sessions found in the clear", "sessions", sealed)
 		}
