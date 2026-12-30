@@ -365,13 +365,14 @@ func (m *Manager) expireHeld(ctx context.Context, session *Session) error {
 	if err != nil || lost.count == 0 {
 		return err
 	}
-	if err := m.stream.Say(ctx, session, session.word("gap", lost.extra(gapWindow)), func(ctx context.Context, tx *sql.Tx) error {
+	err = m.stream.Say(ctx, session, session.word("gap", lost.extra(gapWindow)), func(ctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `delete from bridge_held where session = $1 and held_at < $2`, key, cutoff)
 		return err
-	}); err != nil {
+	})
+	session.held = nil // read again as the store has it now: a write that failed may have landed
+	if err != nil {
 		return err
 	}
-	session.held = nil // read again as the store has it now
 	m.log.Error("updates waited past the window for their chat to be judged: dropped, and said with a gap",
 		"session", session.key(), "updates", lost.count, "since", stamp(lost.from))
 	return nil

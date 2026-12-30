@@ -168,6 +168,31 @@ func TestAGroupThatWaitsHoldsUpNothingHoweverItIsNamed(t *testing.T) {
 	}
 }
 
+// What a session held past its window is gone though the answer to that write was lost, and
+// what comes next of the chat is judged as it comes. Catches a chat the bridge takes to have
+// something held still: what is said there is held behind nothing, and nobody is woken.
+func TestAChatHasNothingHeldOnceItsWriteLanded(t *testing.T) {
+	b := newBridge(t)
+	pooler := b.pooled()
+	session, f := b.talking("acme")
+	b.limits.now = b.now
+	f.unsizes()
+	b.rule(session, `{"revision":"r1","mode":"all","watch_only":{"min_members":500}}`)
+	says := func(id int, words string) tg.UpdateClass { return message(b.wrote(id, inTeam(), bea.ID, words)) }
+	b.hearsUnsized(session, says(1, "one"))
+	b.pass(13 * time.Hour)
+	pooler.loses("delete from bridge_held", 0)
+	if err := b.expireHeld(b.ctx, session); err == nil {
+		t.Fatal("a write whose answer is lost is said to be done")
+	}
+	<-pooler.lost
+	f.sizes()
+	b.hearsUnsized(session, says(2, "two"))
+	if got, want := b.told(session), []string{"said " + external(teamChat, 2)}; !slices.Equal(got, want) {
+		t.Errorf("it says %v, want %v", got, want)
+	}
+}
+
 // What waits for its chat to be judged waits for the session's window and no longer, with a
 // line or without: past it, it is dropped and a gap says how much, since when and of whom;
 // and what comes after waits, and is said, as ever. Catches words of a group nobody judges
