@@ -209,7 +209,7 @@ sent nothing. `capability` comes with `501`.
 | 503 | `upstream` | The session has its link, and the platform failed on this call or left it unanswered. It says nothing of other calls; nothing was sent. It may go through if asked again, and one that goes on failing may be let go |
 | 503 | `keys_unavailable` | The session's keys do not open ([Sealing](#sealing)) |
 | 503 | `filter_unavailable` | The session's rule is kept but cannot be read, so a send or a history request cannot be judged; nothing was done ([How a rule judges](#how-a-rule-judges)) |
-| 503 | `standby` | Another process holds the store ([One process per store](#one-process-per-store)) |
+| 503 | `standby` | The bridge is starting, or another process holds the store ([One process per store](#one-process-per-store)) |
 | 503 | `unavailable` | Something else is out of reach: the bridge's store, room for a file. On a dispatch, nothing was sent |
 | 504 | `unconfirmed` | A send, or a change to a room, left for the platform, which neither did it nor refused it as far as the bridge knows: its answer was lost, or says that the platform failed. It may have happened ([Idempotency](#idempotency)) |
 

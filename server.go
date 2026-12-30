@@ -140,8 +140,8 @@ func (r *muxRefusal) WriteHeader(status int)      { r.status = status }
 func (r *muxRefusal) Write(b []byte) (int, error) { return len(b), nil }
 
 // auth guards every route: a panic answers 500 rather than a dropped
-// connection; a bearer other than BRIDGE_TOKEN answers 401; and while another
-// process holds the store, every call answers 503 standby.
+// connection; a bearer other than BRIDGE_TOKEN answers 401; and while the bridge
+// starts, or another process holds the store, every call answers 503 standby.
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
@@ -158,7 +158,7 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		if s.held.Load() == nil {
 			apiError(w, http.StatusServiceUnavailable, "standby",
-				"another process holds the store: this one serves once it holds it", nil)
+				"this process does not serve yet: it is starting, or another one holds the store", nil)
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, BODY_MAX)
