@@ -316,6 +316,9 @@ func TestASessionNobodyHoldsIsStartedOrDeleted(t *testing.T) {
 		if status := b.status(); status.State != stateConnected || (status.Delivery == deliveryPush) != (what == "an import") {
 			t.Errorf("after %s, started, it reads %+v", what, status)
 		}
+		if row, err := b.store.session(b.ctx, testKey); err != nil || row == nil || row.stopped || row.ended != "" {
+			t.Errorf("after %s, started, the next start finds %+v (%v), which it does not run", what, row, err)
+		}
 		if resp, raw := b.request("DELETE", path, ""); resp.StatusCode != http.StatusOK {
 			t.Fatalf("after %s, the delete of one started answers %d %s", what, resp.StatusCode, raw)
 		}
@@ -603,6 +606,26 @@ func TestADeleteDoesNotTakeTheNextPairingWithIt(t *testing.T) {
 	}
 	if rule, _ := b.store.Filter(b.ctx, testKey.String()); rule == nil || string(b.keysOf(session)) != "keys" {
 		t.Errorf("the new pairing lost its rule or its keys: %+v", rule)
+	}
+}
+
+// A session deleted while the bridge lets it go is deleted, though nothing in the store says
+// that it ended. Catches a delete that answers 200 and leaves the session to the next start.
+func TestADeleteDropsASessionTheBridgeLetGo(t *testing.T) {
+	b := newBridge(t)
+	session, f := b.talking(testOwner)
+	when(f, func(*tg.AuthLogOutRequest) (bin.Encoder, error) {
+		b.letGo(session)
+		return &tg.AuthLoggedOut{}, nil
+	})
+	if err := b.Logout(b.ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"bridge_sessions", "bridge_auth"} {
+		var rows int
+		if err := b.store.DB.QueryRow(`select count(*) from ` + table).Scan(&rows); err != nil || rows != 0 {
+			t.Errorf("%d rows left in %s (%v)", rows, table, err)
+		}
 	}
 }
 
