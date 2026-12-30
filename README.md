@@ -52,18 +52,21 @@ SQLite store:
   nothing came twice;
 - a sign-out, which left nothing on the phone's list of devices.
 
-Since v0.3.0 one real account runs on it in production, on a sealed Postgres store, in
-chats with other people:
+Since v0.3.0 it runs in production, on a sealed Postgres store, with two real accounts in
+chats with other people. One of them tried:
 
 - a pairing;
 - messages, photos, voice notes and a formatted text;
-- edits and deletions.
+- edits and deletions;
+- reactions, made and taken back, on v0.4.0;
+- a sign-out, and a pairing by QR that brought a month of history, of direct chats and
+  groups: 3,603 messages in three and a half minutes.
 
-The reactions made in those chats did not arrive: that is what v0.4.0 mends.
+What v0.4.1 mends happened there, and is tried against a Postgres whose answers get lost.
 
-Everything else was tried only against gotd's own test server and fakes: groups and
-channels, pairing by phone number, polls, history, a pairing's too, changes to a chat,
-moving a session, and all that v0.4.0 adds. Cloud KMS was never called.
+Everything else was tried only against gotd's own test server and fakes: pairing by phone
+number, polls, history asked for a chat, changes to a chat and moving a session. Cloud KMS
+was never called.
 
 ## Architecture
 
@@ -174,6 +177,16 @@ A release carries a static binary per platform, `bridge-<os>-<arch>` for
 
 A store made by a build from before the first release does not open. Sign its accounts
 out with that build (`DELETE /sessions/{session}`), and start with a new store.
+
+## Upgrading to v0.4.1
+
+**The bridge ends, with exit code 1, when Postgres leaves a question of its start
+unanswered for 5 minutes**, where v0.4.0 waited for ever. Whatever runs it has to start it
+again. Behind a pooler that is all there is to see to.
+
+v0.4.1 opens the store of any version as it is, with no account paired again and no
+setting to add, and serves contract 2.4 as v0.4.0 does. v0.4.0, gone back to, takes the
+store up again.
 
 ## Upgrading to v0.4.0
 
