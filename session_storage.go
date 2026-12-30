@@ -253,20 +253,22 @@ func (s *Store) SealClear(ctx context.Context) (sealed int, err error) {
 			s.log.Warn("a session's keys stay in the clear until the next start", "session", row.session, "error", err)
 			continue
 		}
-		changed, err := s.rewrite(ctx, row, kind, data)
+		written, err := s.rewrite(ctx, row, kind, data)
 		if err != nil {
 			return sealed, fmt.Errorf("seal session %s: %w", row.session, err)
 		}
-		if changed {
-			sealed++
+		if !written {
+			s.log.Warn("a session's keys changed while they were sealed: they stay in the clear until the next start", "session", row.session)
+			continue
 		}
+		sealed++
 	}
 	return sealed, nil
 }
 
 // Unseal writes every sealed session back in the clear, before a sealer is
-// removed (`bridge unseal`). A session whose keys do not open stays sealed and
-// is counted in kept.
+// removed (`bridge unseal`). A session whose keys do not open, or whose row changed
+// meanwhile, stays sealed and is counted in kept.
 func (s *Store) Unseal(ctx context.Context) (opened, kept int, err error) {
 	rows, err := s.keyRows(ctx, `sealer <> ''`)
 	if err != nil {
@@ -284,8 +286,14 @@ func (s *Store) Unseal(ctx context.Context) (opened, kept int, err error) {
 			kept++
 			continue
 		}
-		if _, err := s.rewrite(ctx, row, "", clear); err != nil {
+		written, err := s.rewrite(ctx, row, "", clear)
+		if err != nil {
 			return opened, kept, fmt.Errorf("unseal session %s: %w", row.session, err)
+		}
+		if !written {
+			s.log.Error("a session's keys changed while they were opened: they are left alone", "session", row.session)
+			kept++
+			continue
 		}
 		opened++
 	}
@@ -325,13 +333,15 @@ func (s *Store) keyRows(ctx context.Context, which string) (found []keyRow, err 
 	return found, nil
 }
 
-// rewrite puts a row's keys as they are to be, unless it changed since it was read.
-func (s *Store) rewrite(ctx context.Context, row keyRow, kind string, data []byte) (changed bool, err error) {
+// rewrite puts a row's keys as they are to be. Nothing is written, and written is false, when
+// the row no longer holds the keys it was read with.
+func (s *Store) rewrite(ctx context.Context, row keyRow, kind string, data []byte) (written bool, err error) {
 	result, err := s.DB.ExecContext(ctx,
-		`update `+row.table+` set sealer = $1, data = $2 where `+row.id+` = $3 and sealer = $4`, kind, data, row.name, row.kind)
+		`update `+row.table+` set sealer = $1, data = $2 where `+row.id+` = $3 and sealer = $4 and data = $5`,
+		kind, data, row.name, row.kind, row.data)
 	if err != nil {
 		return false, err
 	}
-	n, _ := result.RowsAffected()
-	return n == 1, nil
+	n, err := result.RowsAffected()
+	return n == 1, err
 }

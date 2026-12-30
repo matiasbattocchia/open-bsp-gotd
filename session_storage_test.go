@@ -196,6 +196,98 @@ func TestASealerSetLaterSealsAndUnsealWritesBack(t *testing.T) {
 	store.Close()
 }
 
+// Keys a start finds in the clear, and does not seal, stay there and work, when it is not
+// the store that failed: the sealer does not answer, or the row changed meanwhile and holds
+// other keys than the copy was made of, which is not kept. The next start seals what it
+// finds. Catches a start that ends for its KMS, and a sealed copy of keys that are no more
+// written over the ones there are.
+func TestKeysAStartDoesNotSealStayInTheClearAndWork(t *testing.T) {
+	const key = "777000111@acme"
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, left string
+		meanwhile  func(*Store) error // as the copy is sealed
+	}{
+		{"the sealer fails", "keys", func(*Store) error { return errSealerDown }},
+		{"the row changes", "newer keys", func(store *Store) error {
+			return store.writeAuth(ctx, store.DB, key, "", []byte("newer keys"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, sealer := openTestStore(t, testDSN(t)), &fileSealer{path: writeKey(t, t.TempDir(), "key")}
+			defer store.Close()
+			if err := store.writeAuth(ctx, store.DB, key, "", []byte("keys")); err != nil {
+				t.Fatal(err)
+			}
+			starts := func(with Sealer, seals int, kind string) {
+				t.Helper()
+				store.sealer, store.sealerKind = with, sealerFile
+				if sealed, err := store.SealClear(ctx); err != nil || sealed != seals {
+					t.Errorf("%d sealed (%v), want %d", sealed, err, seals)
+				}
+				if got, _, _ := authRowOf(t, store, key); got != kind {
+					t.Errorf("the row is sealed by %q, want %q", got, kind)
+				}
+				if got, err := store.Session("acme", "777000111").LoadSession(ctx); err != nil || string(got) != tc.left {
+					t.Errorf("the session loads %q (%v), want %q", got, err, tc.left)
+				}
+			}
+			starts(sealerAfter{sealer, func() error { return tc.meanwhile(store) }}, 0, "")
+			starts(sealer, 1, sealerFile)
+		})
+	}
+}
+
+// `bridge unseal` keeps a row that changed while its keys were opened, as it does one whose
+// keys do not open, and counts it. Catches keys that are no more written in the clear over
+// the ones there are, and a row left sealed that unseal says it opened.
+func TestUnsealKeepsARowThatChangedMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	store, sealer := openTestStore(t, testDSN(t)), &fileSealer{path: writeKey(t, t.TempDir(), "key")}
+	defer store.Close()
+	store.sealer, store.sealerKind = sealer, sealerFile
+	if err := store.Session("acme", "777000111").StoreSession(ctx, []byte("keys")); err != nil {
+		t.Fatal(err)
+	}
+	newer, err := sealer.Seal(ctx, []byte("newer keys"), sealAAD("acme", "777000111"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.sealer = sealerAfter{sealer, func() error {
+		return store.writeAuth(ctx, store.DB, "777000111@acme", sealerFile, newer)
+	}}
+	if opened, kept, err := store.Unseal(ctx); err != nil || opened != 0 || kept != 1 {
+		t.Errorf("%d opened, %d kept (%v)", opened, kept, err)
+	}
+	store.sealer = sealer
+	if kind, _, _ := authRowOf(t, store, "777000111@acme"); kind != sealerFile {
+		t.Errorf("the row is sealed by %q", kind)
+	}
+	if got, err := store.Session("acme", "777000111").LoadSession(ctx); err != nil || string(got) != "newer keys" {
+		t.Errorf("the session loads %q (%v)", got, err)
+	}
+}
+
+// sealerAfter is a sealer that has first run before each call, and fails when it does.
+type sealerAfter struct {
+	Sealer
+	first func() error
+}
+
+func (s sealerAfter) Seal(ctx context.Context, plaintext, aad []byte) ([]byte, error) {
+	if err := s.first(); err != nil {
+		return nil, err
+	}
+	return s.Sealer.Seal(ctx, plaintext, aad)
+}
+
+func (s sealerAfter) Open(ctx context.Context, sealed, aad []byte) ([]byte, error) {
+	if err := s.first(); err != nil {
+		return nil, err
+	}
+	return s.Sealer.Open(ctx, sealed, aad)
+}
+
 // On Postgres the same: a session saves sealed, loads as saved, and a save of
 // what the row holds writes nothing. Runs with TEST_POSTGRES_URL.
 func TestASealedSessionOnPostgres(t *testing.T) {
