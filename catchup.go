@@ -136,7 +136,7 @@ func (m *Manager) oweReadBack(ctx context.Context, session *Session, channelID i
 			return err
 		}
 		owed.after = known.newest
-		return m.store.saveReadBack(ctx, session.key().String(), owed)
+		return saveReadBack(ctx, m.store.DB, session.key().String(), owed)
 	}); err != nil {
 		return err
 	}
@@ -153,8 +153,8 @@ func (s *Session) owes() {
 	}
 }
 
-func (s *Store) saveReadBack(ctx context.Context, session string, owed readBack) error {
-	_, err := s.DB.ExecContext(ctx, `
+func saveReadBack(ctx context.Context, db execer, session string, owed readBack) error {
+	_, err := db.ExecContext(ctx, `
 		insert into bridge_readbacks (session, chat, after_message, since_at, until_message) values ($1, $2, $3, $4, $5)
 		on conflict (session, chat) do update set until_message = excluded.until_message, cuts = bridge_readbacks.cuts + 1`,
 		session, owed.chat, owed.after, millis(owed.since), owed.until)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -52,7 +53,7 @@ func (f *fakeTelegram) keepsThese(b *bridge, chat tg.PeerClass, ids []int) {
 
 func (b *bridge) owes(session *Session, owed readBack) {
 	b.t.Helper()
-	if err := b.store.saveReadBack(b.ctx, session.key().String(), owed); err != nil {
+	if err := saveReadBack(b.ctx, b.store.DB, session.key().String(), owed); err != nil {
 		b.t.Fatal(err)
 	}
 }
@@ -663,5 +664,86 @@ func TestAChannelJoinedMeanwhileIsReadBackSinceThen(t *testing.T) {
 	}
 	if owed := b.owed(session); owed[0].cuts != 1 {
 		t.Error("one the session follows is read back since it was joined")
+	}
+}
+
+// joinedMeanwhile is a channel the account joined while the session was away, one for each
+// number.
+func (b *bridge) joinedMeanwhile(session *Session, number int64) *tg.Channel {
+	session.connectedFrom.Store(millis(b.now().Add(-time.Hour)))
+	joined := *news
+	joined.ID += number
+	joined.Date = b.date() - 600
+	return &joined
+}
+
+// A chat joined meanwhile is followed only with what is to be read back of it: a store that
+// takes the one and not the other keeps neither, and both are written the next time. Catches
+// a chat known for followed at the next start, whose messages nobody reads.
+func TestAChatIsFollowedWithWhatIsOwedOfItOrNotAtAll(t *testing.T) {
+	b := newBridge(t)
+	session, _ := b.talking("acme")
+	joined := b.joinedMeanwhile(session, 1)
+	if _, err := b.store.DB.Exec(`alter table bridge_readbacks rename to bridge_readbacks_away`); err != nil {
+		t.Fatal(err)
+	}
+	stopping, stop := context.WithTimeout(b.ctx, 100*time.Millisecond)
+	defer stop()
+	if err := b.follows(stopping, session, joined, 5); err == nil {
+		t.Error("a chat is followed that nothing is owed of")
+	}
+	if _, err := b.store.DB.Exec(`alter table bridge_readbacks_away rename to bridge_readbacks`); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.follows(b.ctx, session, joined, 5); err != nil {
+		t.Fatal(err)
+	}
+	if owed := b.owed(session); len(owed) != 1 || owed[0].chat != channelAddress(joined.ID) {
+		t.Errorf("owed %+v", owed)
+	}
+}
+
+// Whichever answer of the store's is lost while a chat joined meanwhile is followed, the
+// write is tried again, and the chat is read back: the write may have landed, and is found
+// there. Catches messages passed over in silence by the try that finds the chat followed.
+// Runs with TEST_POSTGRES_URL.
+func TestAChatIsReadBackWhateverAnswerIsLost(t *testing.T) {
+	if os.Getenv("TEST_POSTGRES_URL") == "" {
+		t.Skip("TEST_POSTGRES_URL is not set")
+	}
+	b := newBridge(t)
+	session, _ := b.talking("acme")
+	whole := b.store.DB
+	defer func() { b.store.DB = whole }()
+	for lost := int64(1); ; lost++ {
+		joined := b.joinedMeanwhile(session, lost)
+		select {
+		case <-session.owed:
+		default:
+		}
+		through, asked := losing(t, b.dsn, lost)
+		b.store.DB = limited(t, through, 200*time.Millisecond)
+		err := inTime(t, 2*time.Second, "a chat followed", func() error { return b.follows(b.ctx, session, joined, 5) })
+		b.store.DB = whole
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, followed, err := session.sync.GetChannelPts(b.ctx, 0, joined.ID); err != nil || !followed {
+			t.Errorf("answer %d lost: the chat is not followed (%v)", lost, err)
+		}
+		if !slices.ContainsFunc(b.owed(session), func(owed readBack) bool {
+			return owed.chat == channelAddress(joined.ID) && owed.since.Equal(unix(joined.Date))
+		}) {
+			t.Errorf("answer %d lost: what was said in the chat is not read back", lost)
+		}
+		select {
+		case <-session.owed:
+		default:
+			t.Errorf("answer %d lost: nobody is told that there is a chat to read back", lost)
+		}
+		if asked.Load() < lost {
+			t.Logf("%d answers lost in turn", asked.Load())
+			return
+		}
 	}
 }

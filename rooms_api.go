@@ -704,8 +704,7 @@ func (m *Manager) follow(ctx context.Context, session *Session, channel int64) e
 	if err != nil || full.pts == 0 {
 		return err
 	}
-	_, err = session.sync.follow(ctx, channel, full.pts)
-	return err
+	return session.sync.follow(ctx, channel, full.pts, nil)
 }
 
 // roomOf answers the session and the chat a write on {chat} names: a group or a

@@ -276,25 +276,36 @@ func (m *Manager) follows(ctx context.Context, session *Session, channel *tg.Cha
 	if channel.Left || channel.Min {
 		return nil
 	}
-	fresh, err := session.sync.follow(ctx, channel.ID, pts)
-	if err != nil || !fresh {
+	owed := session.sinceJoined(channel)
+	if err := session.sync.follow(ctx, channel.ID, pts, owed); err != nil || owed == nil {
 		return err
 	}
-	return m.oweSinceJoined(ctx, session, channel)
+	session.owes()
+	return nil
 }
 
-// oweSinceJoined notes that a `-100` chat is to be read back since the account joined
-// it, if it did while the session was away or since.
+// oweSinceJoined notes what a `-100` chat is to be read back of, when it is to be, before
+// the session follows it.
 func (m *Manager) oweSinceJoined(ctx context.Context, session *Session, channel *tg.Channel) error {
-	since, joined := fromMillis(session.connectedFrom.Load()), unix(channel.Date)
-	if since.IsZero() || !joined.After(since) {
+	owed := session.sinceJoined(channel)
+	if owed == nil {
 		return nil
 	}
 	if err := m.persist(ctx, "read-back", func(ctx context.Context) error {
-		return m.store.saveReadBack(ctx, session.key().String(), readBack{chat: channelAddress(channel.ID), since: joined})
+		return saveReadBack(ctx, m.store.DB, session.key().String(), *owed)
 	}); err != nil {
 		return err
 	}
 	session.owes()
 	return nil
+}
+
+// sinceJoined is the read-back of a `-100` chat since the account joined it, if it did
+// while the session was away or since; else nil.
+func (session *Session) sinceJoined(channel *tg.Channel) *readBack {
+	since, joined := fromMillis(session.connectedFrom.Load()), unix(channel.Date)
+	if since.IsZero() || !joined.After(since) {
+		return nil
+	}
+	return &readBack{chat: channelAddress(channel.ID), since: joined}
 }

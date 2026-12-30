@@ -156,22 +156,32 @@ func (s *syncStore) ForEachChannels(ctx context.Context, _ int64, f func(ctx con
 
 // follow makes the session follow a `-100` chat from pts, unless it does already:
 // a chat no update has named yet, that the chat list did. What is posted in it
-// while the bridge is away is caught up then, as any followed chat's. It answers
-// whether the chat is new to it.
-func (s *syncStore) follow(ctx context.Context, channelID int64, pts int) (bool, error) {
-	var fresh bool
-	err := s.m.persist(ctx, "chat followed", func(ctx context.Context) error {
-		result, err := s.m.store.DB.ExecContext(ctx, `
+// while the bridge is away is caught up then, as any followed chat's. What is to be
+// read back of it, nil for nothing, is written with it: a try that finds the chat
+// there, as one after a write whose answer was lost does, leaves nothing out.
+func (s *syncStore) follow(ctx context.Context, channelID int64, pts int, owed *readBack) error {
+	return s.m.persist(ctx, "chat followed", func(ctx context.Context) error {
+		tx, err := s.m.store.DB.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		result, err := tx.ExecContext(ctx, `
 			insert into bridge_sync_chats (session, channel, pts, at) values ($1, $2, $3, $4) on conflict (session, channel) do nothing`,
 			s.session, channelID, pts, millis(s.m.now()))
 		if err != nil {
 			return err
 		}
-		n, err := result.RowsAffected()
-		fresh = n == 1
-		return err
+		if n, err := result.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		if owed != nil {
+			if err := saveReadBack(ctx, tx, s.session, *owed); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
 	})
-	return fresh, err
 }
 
 // unfollow forgets the place of a chat the account lost: if it comes back to it,
