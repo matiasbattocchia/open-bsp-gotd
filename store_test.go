@@ -245,23 +245,23 @@ func TestAPoolerThatSharesItsSessionsIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	conn, err := db.Conn(ctx)
+	hold, err := openHolding(ctx, db, HOLD_ANSWER)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
-	if err := ownsSession(ctx, db, conn); err != nil {
+	defer hold.conn.Close()
+	if err := ownsSession(ctx, db, hold); err != nil {
 		t.Errorf("one with a session for each connection: %v", err)
 	}
-	holder, err := sessionOf(ctx, conn)
+	holder, err := hold.session(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := holds(ctx, conn, holder); err != nil {
+	if err := hold.holds(ctx, holder); err != nil {
 		t.Errorf("the session that took the lock: %v", err)
 	}
 	moved.Store(100)
-	if err := holds(ctx, conn, holder); err == nil {
+	if err := hold.holds(ctx, holder); err == nil {
 		t.Error("another session behind the connection holds the lock")
 	}
 }
@@ -323,20 +323,8 @@ func TestAHolderThatStoodStillHoldsNothing(t *testing.T) {
 // lineTo is dsn through a line that can be cut, after which it carries nothing, and neither
 // end hears of it.
 func lineTo(t *testing.T, dsn string) (through string, cut func()) {
-	to, err := pgconn.ParseConfig(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	network, address := pgconn.NetworkAddress(to.Host, to.Port)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var isCut atomic.Bool
-	over, end := context.WithCancel(context.Background())
-	t.Cleanup(func() { listener.Close(); end() })
 	carry := func(to, from net.Conn) {
-		context.AfterFunc(over, func() { from.Close() })
 		piece := make([]byte, 32<<10)
 		for {
 			n, err := from.Read(piece)
@@ -350,6 +338,27 @@ func lineTo(t *testing.T, dsn string) (through string, cut func()) {
 			_, _ = to.Write(piece[:n])
 		}
 	}
+	return between(t, dsn, func(near, far net.Conn) {
+		go carry(near, far)
+		go carry(far, near)
+	}), func() { isCut.Store(true) }
+}
+
+// between is dsn through this process, which joins each connection made to it, near, with
+// one of its own to the database, far. They are closed when the test ends.
+func between(t *testing.T, dsn string, join func(near, far net.Conn)) (through string) {
+	t.Helper()
+	to, err := pgconn.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	network, address := pgconn.NetworkAddress(to.Host, to.Port)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	over, end := context.WithCancel(context.Background())
+	t.Cleanup(func() { listener.Close(); end() })
 	go func() {
 		for {
 			near, err := listener.Accept()
@@ -361,13 +370,13 @@ func lineTo(t *testing.T, dsn string) (through string, cut func()) {
 				near.Close()
 				continue
 			}
-			go carry(near, far)
-			go carry(far, near)
+			context.AfterFunc(over, func() { near.Close(); far.Close() })
+			join(near, far)
 		}
 	}()
 	link := url.URL{Scheme: "postgres", User: url.UserPassword(to.User, to.Password), Host: listener.Addr().String(), Path: "/" + to.Database}
 	link.RawQuery = url.Values{"sslmode": {"disable"}, "search_path": {to.RuntimeParams["search_path"]}}.Encode()
-	return link.String(), func() { isCut.Store(true) }
+	return link.String()
 }
 
 // Postgres drops the connection a hold is on, as in a failover, and hands the lock to

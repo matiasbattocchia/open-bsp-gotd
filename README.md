@@ -83,6 +83,14 @@ moving a session, and all that v0.4.0 adds. Cloud KMS was never called.
   the old one is stopped blocks the deploy, since the one that waits answers `503`: check
   that its port takes a TCP connection. On SQLite it takes none, so there the old one is
   stopped first.
+- **It never waits without limit for its database.** What the bridge asked of Postgres
+  has failed once nothing has come back for 5 minutes. The answer may be lost for good,
+  behind a pooler most of all, while every connection looks in order. At the start that
+  ends the bridge with exit code 1 and says why, and whatever runs it has to start it
+  again; later it is an error like any other of the store's. An answer that keeps coming
+  is never cut, however long it is, nor a connection nobody uses. But **a single
+  statement that takes over 5 minutes is cut**, and at a start each time: a migration that
+  may take as long goes in smaller steps.
 - **One stream per session, pulled or posted.** Each item is written to the store
   first, and stays until the consumer acknowledges it or the session's window ends,
   so a restart loses none. The pairing says who starts the conversation: the consumer
@@ -110,7 +118,7 @@ moving a session, and all that v0.4.0 adds. Cloud KMS was never called.
 
 | Env | Required | Description |
 | --- | --- | --- |
-| `DATABASE_URL` | yes | The store; the engine follows the scheme. `file:…` / `sqlite:…`: embedded SQLite, no server to run; put the file on a persistent volume, it holds the sessions. The bridge makes it, and what SQLite keeps beside it, readable by its own user only, whatever the umask. `postgres://…`: the `gotd` schema (`search_path` appended if absent); the hold is a session's advisory lock, so connect directly or through a pooler in session mode. Behind one in transaction mode the bridge does not start, and says why. A lock that an earlier version took there may stay with the pooler: until it closes that connection, the bridge answers `503 standby` |
+| `DATABASE_URL` | yes | The store; the engine follows the scheme. `file:…` / `sqlite:…`: embedded SQLite, no server to run; put the file on a persistent volume, it holds the sessions. The bridge makes it, and what SQLite keeps beside it, readable by its own user only, whatever the umask. `postgres://…`: the `gotd` schema (`search_path` appended if absent), and 30 seconds for a connection to open (`connect_timeout`, in seconds, says another time); the hold is a session's advisory lock, so connect directly or through a pooler in session mode. Behind one in transaction mode the bridge does not start, and says why. A lock that an earlier version took there may stay with the pooler: until it closes that connection, the bridge answers `503 standby` |
 | `BRIDGE_TOKEN` | yes | Shared bearer token, both ways: every call to the bridge carries it, and so do the bridge's posts |
 | `TELEGRAM_APP_ID`, `TELEGRAM_APP_HASH` | yes | The operator's Telegram application (my.telegram.org): its number and its 32 hex digits. Every session runs under it |
 | `LISTEN_ADDR` | no | Default `:$PORT` (PaaS convention) or `127.0.0.1:8082`, one port above open-bsp-whatsmeow's so both run on one machine. `unix:<path>` listens on a Unix socket only the bridge's own user may open |

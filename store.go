@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 )
 
@@ -244,10 +244,11 @@ func openPostgres(ctx context.Context, databaseURL string, log *slog.Logger) (*S
 	if !strings.Contains(dsn, "search_path") {
 		appendParam("search_path=" + schemaName)
 	}
-	db, err := sql.Open("pgx", dsn)
+	config, err := answeredInTime(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
+	db := stdlib.OpenDB(*config)
 	db.SetMaxOpenConns(5)
 	db.SetMaxIdleConns(2)
 	db.SetConnMaxLifetime(30 * time.Minute)
@@ -285,45 +286,32 @@ var (
 // moment it fails. bridge_hold says whether the last holder let go itself, its clients
 // closed.
 func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() error, chan struct{}, error) {
-	every, answer, grace := HOLD_CHECK, HOLD_ANSWER, HOLD_GRACE
-	conn, err := db.Conn(ctx)
+	every, grace := HOLD_CHECK, HOLD_GRACE
+	hold, err := openHolding(ctx, db, HOLD_ANSWER)
 	if err != nil {
 		return nil, nil, fmt.Errorf("hold the store: %w", err)
 	}
-	if err := ownsSession(ctx, db, conn); err != nil {
-		conn.Close()
+	if err := ownsSession(ctx, db, hold); err != nil {
+		hold.conn.Close()
 		if errors.Is(err, errPooled) {
 			return nil, nil, err
 		}
 		return nil, nil, fmt.Errorf("hold the store: %w", err)
 	}
-	// A process that waits may have its own connection cut: it ends, to be started again, and
-	// does not wait for TCP to say so.
-	exec := func(ctx context.Context, statement string) error {
-		ctx, enough := context.WithTimeout(ctx, answer)
-		defer enough()
-		_, err := conn.ExecContext(ctx, statement)
-		return err
-	}
-	ask := func(query string, into ...any) error {
-		ctx, enough := context.WithTimeout(ctx, answer)
-		defer enough()
-		return conn.QueryRowContext(ctx, query).Scan(into...)
-	}
 	// The session may be a pooler's, which lends it to somebody else next: it is left with
 	// neither the lock nor the timeout.
 	letGo := func(first ...string) error {
 		for _, statement := range append(first, `discard all`) {
-			_ = exec(context.Background(), statement) // once one has no answer, the rest fail at once
+			_ = hold.exec(context.Background(), statement) // once one has no answer, the rest fail at once
 		}
-		return conn.Close()
+		return hold.conn.Close()
 	}
-	if err := exec(ctx, fmt.Sprintf(`set idle_session_timeout = %d`, HOLD_IDLE.Milliseconds())); err != nil {
+	if err := hold.exec(ctx, fmt.Sprintf(`set idle_session_timeout = %d`, HOLD_IDLE.Milliseconds())); err != nil {
 		log.Warn("a holder whose connection is cut may keep the store from everybody for hours: Postgres ends a silent session since version 14", "error", err)
 	}
 	var holder int // the session that took the lock
 	err = waitForHold(ctx, log, func() (held bool, err error) {
-		err = ask(`
+		err = hold.ask(ctx, `
 			select pg_try_advisory_lock(hashtext('open-bsp-gotd'), hashtext(current_setting('search_path'))), pg_backend_pid()`, &held, &holder)
 		return held, err
 	})
@@ -337,12 +325,12 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 		"create schema if not exists " + schemaName,
 		"create table if not exists bridge_hold (one integer primary key, released boolean not null)",
 	} {
-		if err = exec(ctx, statement); err != nil {
+		if err = hold.exec(ctx, statement); err != nil {
 			break
 		}
 	}
 	if err == nil {
-		if err = ask(`select released from bridge_hold`, &released); errors.Is(err, sql.ErrNoRows) {
+		if err = hold.ask(ctx, `select released from bridge_hold`, &released); errors.Is(err, sql.ErrNoRows) {
 			err = nil
 		}
 	}
@@ -351,7 +339,7 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 		if err = sleep(ctx, grace); err == nil {
 			// It has stopped. Where its connections were cut without a word, a transaction it was
 			// in the middle of is open still, and createTables would wait for it as long as TCP.
-			if err := exec(ctx, `
+			if err := hold.exec(ctx, `
 				select pg_terminate_backend(pid) from pg_stat_activity
 				where state = 'idle in transaction' and usename = current_user and datname = current_database() and pid in (
 					select pg_locks.pid from pg_locks join pg_class on pg_class.oid = relation
@@ -361,7 +349,7 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 		}
 	}
 	if err == nil { // which asks once more whether the hold is still there
-		err = exec(ctx, `
+		err = hold.exec(ctx, `
 			insert into bridge_hold (one, released) values (1, false) on conflict (one) do update set released = false`)
 	}
 	if err != nil {
@@ -377,9 +365,7 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 		if err := watchHold(done, every, grace-every, time.Now, func(by time.Time) error {
 			inTime, cancel := context.WithDeadline(context.Background(), by)
 			defer cancel()
-			check, enough := context.WithTimeout(inTime, answer)
-			defer enough()
-			return holds(check, conn, holder)
+			return hold.holds(inTime, holder)
 		}); err != nil {
 			log.Error("the hold on the store is gone", "error", err)
 			close(lost)
@@ -392,42 +378,83 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 	}, lost, nil
 }
 
+// holding is a connection of the hold's: the one the store is held on, or waited for, and the
+// one opened beside it to tell a pooler. Everything asked on it, to open first of all, has
+// answer to be answered in: an answer may be lost for good, and a process that has the hold to
+// itself, or waits for it, ends rather than wait, to be started again.
+type holding struct {
+	conn   *sql.Conn
+	answer time.Duration
+}
+
+func openHolding(ctx context.Context, db *sql.DB, answer time.Duration) (holding, error) {
+	ctx, enough := context.WithTimeout(ctx, answer)
+	defer enough()
+	conn, err := db.Conn(ctx)
+	return holding{conn: conn, answer: answer}, err
+}
+
+func (h holding) exec(ctx context.Context, statement string) error {
+	ctx, enough := context.WithTimeout(ctx, h.answer)
+	defer enough()
+	_, err := h.conn.ExecContext(ctx, statement)
+	return err
+}
+
+func (h holding) ask(ctx context.Context, query string, into ...any) error {
+	ctx, enough := context.WithTimeout(ctx, h.answer)
+	defer enough()
+	return h.conn.QueryRowContext(ctx, query).Scan(into...)
+}
+
+// session is the Postgres session that answers the connection, by its pid. It is asked with
+// the simple protocol, since a statement prepared in one session is an error in another.
+func (h holding) session(ctx context.Context) (pid int, err error) {
+	ctx, enough := context.WithTimeout(ctx, h.answer)
+	defer enough()
+	err = h.conn.QueryRowContext(ctx, `select pg_backend_pid()`, pgx.QueryExecModeSimpleProtocol).Scan(&pid)
+	return pid, err
+}
+
+// holds answers nil while holder, the session that took the lock, is the one behind the
+// connection.
+func (h holding) holds(ctx context.Context, holder int) error {
+	pid, err := h.session(ctx)
+	if err == nil && pid != holder {
+		err = fmt.Errorf("its connection is on another Postgres session, %d, than the one that took the lock, %d", pid, holder)
+	}
+	return err
+}
+
 // errPooled refuses a DATABASE_URL no hold lasts on. open-bsp-whatsmeow says it in the same
 // words.
 var errPooled = errors.New("DATABASE_URL goes through a pooler in transaction mode, where no lock on the store holds, " +
 	"so a second bridge could run beside this one: connect to Postgres directly, or through a pooler in session mode")
 
-// sessionOf is the Postgres session that answers conn, by its pid. It is asked with the
-// simple protocol, since a statement prepared in one session is an error in another.
-func sessionOf(ctx context.Context, conn *sql.Conn) (pid int, err error) {
-	err = conn.QueryRowContext(ctx, `select pg_backend_pid()`, pgx.QueryExecModeSimpleProtocol).Scan(&pid)
-	return pid, err
-}
-
-// ownsSession answers errPooled for a conn whose statements go each to whichever session of
+// ownsSession answers errPooled for a hold whose statements go each to whichever session of
 // a pooler is free. It is asked before the lock is: one taken there stays with the pooler
 // after the bridge ends, and the next start waits for it.
 //
 // Two connections open at once that have a session each never answer the same pid, and each
-// always answers its own. A pooler that hands out the last session returned gives conn's to
-// the other, and one that hands out the oldest gives conn another at its second question.
+// always answers its own. A pooler that hands out the last session returned gives hold's to
+// the other, and one that hands out the oldest gives hold another at its second question.
 // The rounds are for a pooler that others use at the same moment.
-func ownsSession(ctx context.Context, db *sql.DB, conn *sql.Conn) error {
-	other, err := db.Conn(ctx)
+func ownsSession(ctx context.Context, db *sql.DB, hold holding) error {
+	other, err := openHolding(ctx, db, hold.answer)
 	if err != nil {
 		return err
 	}
-	defer other.Close()
-	own, err := sessionOf(ctx, conn)
+	defer other.conn.Close()
+	own, err := hold.session(ctx)
 	if err != nil {
 		return err
 	}
 	for range 5 {
-		again, err := sessionOf(ctx, conn)
+		again, err := hold.session(ctx)
 		if err != nil {
 			return err
 		}
-		others, err := sessionOf(ctx, other)
+		others, err := other.session(ctx)
 		if err != nil {
 			return err
 		}
@@ -436,15 +463,6 @@ func ownsSession(ctx context.Context, db *sql.DB, conn *sql.Conn) error {
 		}
 	}
 	return nil
-}
-
-// holds answers nil while holder, the session that took the lock, is the one behind conn.
-func holds(ctx context.Context, conn *sql.Conn, holder int) error {
-	pid, err := sessionOf(ctx, conn)
-	if err == nil && pid != holder {
-		err = fmt.Errorf("its connection is on another Postgres session, %d, than the one that took the lock, %d", pid, holder)
-	}
-	return err
 }
 
 // watchHold asks every so often whether the store is held still, and returns why it is not,
@@ -745,11 +763,12 @@ func (s *Store) createTables(ctx context.Context) error {
 		{"bridge_history_requests", "pairing", "boolean not null default false"}, // whether the session's pairing asked for it
 		{"bridge_reactions", "dates", "text not null default ''"},                // when each reaction was said to be made
 	} {
-		if _, err := s.DB.ExecContext(ctx, `select `+column.name+` from `+column.table+` where 1 = 0`); err == nil {
+		_, missing := s.DB.ExecContext(ctx, `select `+column.name+` from `+column.table+` where 1 = 0`)
+		if missing == nil {
 			continue
 		}
 		if _, err := s.DB.ExecContext(ctx, `alter table `+column.table+` add column `+column.name+` `+column.is); err != nil {
-			return fmt.Errorf("add %s to %s: %w", column.name, column.table, err)
+			return fmt.Errorf("add %s to %s: %w, after %w", column.name, column.table, err, missing)
 		}
 	}
 	// The first release, gone back to for a while, pairs an account again and leaves both as
