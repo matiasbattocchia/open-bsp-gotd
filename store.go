@@ -379,17 +379,17 @@ func holdAdvisory(ctx context.Context, db *sql.DB, log *slog.Logger) (func() err
 }
 
 // holding is a connection of the hold's: the one the store is held on, or waited for, and the
-// one opened beside it to tell a pooler. Everything asked on it, to open first of all, has
-// answer to be answered in: an answer may be lost for good, and a process that has the hold to
-// itself, or waits for it, ends rather than wait, to be started again.
+// one opened beside it to tell a pooler. Everything asked on it has answer to be answered in:
+// an answer may be lost for good, and a process that has the hold to itself, or waits for it,
+// ends rather than wait, to be started again. It opens in the time any connection has
+// (STORE_CONNECT), which may be longer: nothing is held yet, and it may be the second address
+// that answers.
 type holding struct {
 	conn   *sql.Conn
 	answer time.Duration
 }
 
 func openHolding(ctx context.Context, db *sql.DB, answer time.Duration) (holding, error) {
-	ctx, enough := context.WithTimeout(ctx, answer)
-	defer enough()
 	conn, err := db.Conn(ctx)
 	return holding{conn: conn, answer: answer}, err
 }

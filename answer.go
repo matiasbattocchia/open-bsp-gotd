@@ -30,8 +30,8 @@ import (
 // the store asks has HOLD_ANSWER, which is shorter, on top of it.
 var (
 	STORE_ANSWER = 5 * time.Minute
-	// STORE_CONNECT is how long a connection has to open, where DATABASE_URL names no
-	// connect_timeout.
+	// STORE_CONNECT is how long each address DATABASE_URL names has to open a connection,
+	// where it names no connect_timeout.
 	STORE_CONNECT = 30 * time.Second
 )
 

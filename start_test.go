@@ -50,7 +50,10 @@ func TestTheBridgeItself(t *testing.T) {
 const BEFORE_THE_LOCK = 2 + 1 + 5*2
 
 func takeHold(dsn string) error {
-	_, err := OpenStore(context.Background(), dsn, "", nil, quiet)
+	store, err := OpenStore(context.Background(), dsn, "", nil, quiet)
+	if err == nil {
+		store.Close()
+	}
 	return err
 }
 
@@ -70,11 +73,11 @@ func storeToStartOn(t *testing.T) (dsn string) {
 
 // The first thing a start asks is whether its connection is its own, on two of them, before
 // it waits for any hold, and so before it says it is in standby. Whichever of those answers
-// is lost, or either greeting, it ends within the hold's own limit. Catches a limit that
-// begins with the lock.
+// is lost, it ends within the hold's own limit; and within a connection's to open, for either
+// greeting. Catches a limit that begins with the lock.
 func TestTheHoldsFirstQuestionsAreNotWaitedForWithoutLimit(t *testing.T) {
-	defer func(answer time.Duration) { HOLD_ANSWER = answer }(HOLD_ANSWER)
-	HOLD_ANSWER = 200 * time.Millisecond
+	defer func(answer, connect time.Duration) { HOLD_ANSWER, STORE_CONNECT = answer, connect }(HOLD_ANSWER, STORE_CONNECT)
+	HOLD_ANSWER, STORE_CONNECT = 200*time.Millisecond, 200*time.Millisecond
 	for lost := int64(1); lost <= BEFORE_THE_LOCK; lost++ {
 		var asked atomic.Int64
 		dsn := postgresThat(t, func(int) bool { return asked.Add(1) != lost }, func(to *pgproto3.Backend, connection int, _ string) bool {
@@ -86,6 +89,27 @@ func TestTheHoldsFirstQuestionsAreNotWaitedForWithoutLimit(t *testing.T) {
 		if n := asked.Load(); n != lost {
 			t.Errorf("answer %d lost: %d are asked for", lost, n)
 		}
+	}
+}
+
+// A database of two addresses is asked at the second when the first says nothing for as long
+// as a connection has to open, which is longer than the hold's questions have. Catches a
+// bridge that ends before it gets there, at every start. Runs with TEST_POSTGRES_URL.
+func TestAStartGoesPastAnAddressThatSaysNothing(t *testing.T) {
+	if os.Getenv("TEST_POSTGRES_URL") == "" {
+		t.Skip("TEST_POSTGRES_URL is not set")
+	}
+	dsn := storeToStartOn(t)
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	defer func(answer, connect time.Duration) { HOLD_ANSWER, STORE_CONNECT = answer, connect }(HOLD_ANSWER, STORE_CONNECT)
+	HOLD_ANSWER, STORE_CONNECT = 500*time.Millisecond, time.Second
+	both := strings.Replace(dsn, "@", "@"+silent.Addr().String()+",", 1)
+	if err := inTime(t, 10*STORE_CONNECT, "a start", func() error { return takeHold(both) }); err != nil {
+		t.Errorf("a database whose second address answers: %v", err)
 	}
 }
 
