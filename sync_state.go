@@ -161,26 +161,18 @@ func (s *syncStore) ForEachChannels(ctx context.Context, _ int64, f func(ctx con
 // there, as one after a write whose answer was lost does, leaves nothing out.
 func (s *syncStore) follow(ctx context.Context, channelID int64, pts int, owed *readBack) error {
 	return s.m.persist(ctx, "chat followed", func(ctx context.Context) error {
-		tx, err := s.m.store.DB.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		result, err := tx.ExecContext(ctx, `
-			insert into bridge_sync_chats (session, channel, pts, at) values ($1, $2, $3, $4) on conflict (session, channel) do nothing`,
-			s.session, channelID, pts, millis(s.m.now()))
-		if err != nil {
-			return err
-		}
-		if n, err := result.RowsAffected(); err != nil || n == 0 {
-			return err
-		}
-		if owed != nil {
-			if err := saveReadBack(ctx, tx, s.session, *owed); err != nil {
+		return s.m.store.write(ctx, func(tx *sql.Tx) error {
+			result, err := tx.ExecContext(ctx, `
+				insert into bridge_sync_chats (session, channel, pts, at) values ($1, $2, $3, $4) on conflict (session, channel) do nothing`,
+				s.session, channelID, pts, millis(s.m.now()))
+			if err != nil {
 				return err
 			}
-		}
-		return tx.Commit()
+			if n, err := result.RowsAffected(); err != nil || n == 0 || owed == nil {
+				return err
+			}
+			return saveReadBack(ctx, tx, s.session, *owed)
+		})
 	})
 }
 
