@@ -569,6 +569,12 @@ func (s *Store) session(ctx context.Context, key sessionKey) (*sessionRow, error
 	return &rows[0], nil
 }
 
+// kept answers whether the store has the session row names, on the login it names.
+func (s *Store) kept(ctx context.Context, row sessionRow) (bool, error) {
+	has, err := s.session(ctx, row.key)
+	return has != nil && has.device == row.device, err
+}
+
 func (s *Store) sessionRows(ctx context.Context, which string, args ...any) ([]sessionRow, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		select owner, address, agent_id, device, window_hours, stopped, claimed, coalesce(url, ''), coalesce(items, 0), ended, paired_at

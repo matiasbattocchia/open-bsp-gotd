@@ -175,6 +175,19 @@ func (b *bridge) restart(meanwhile ...func()) {
 	}
 }
 
+// pooled restarts the bridge behind a pooler that can lose the answer to a write that
+// landed. Whoever asks runs with TEST_POSTGRES_URL.
+func (b *bridge) pooled() *pooler {
+	b.t.Helper()
+	if os.Getenv("TEST_POSTGRES_URL") == "" {
+		b.t.Skip("TEST_POSTGRES_URL is not set")
+	}
+	between := newPooler(b.t, b.dsn)
+	b.dsn = between.dsn
+	b.restart()
+	return between
+}
+
 // pass moves the clock.
 func (b *bridge) pass(d time.Duration) {
 	b.at.Add(d.Milliseconds())

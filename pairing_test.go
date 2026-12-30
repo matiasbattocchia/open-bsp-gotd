@@ -1018,6 +1018,48 @@ func TestPairingAgainGoesOnWhereTheSessionWas(t *testing.T) {
 	}
 }
 
+// A pairing whose write landed is the session's though its answer was lost, whether the
+// store answers again at once or once the pairing is tried no more: the account is signed in
+// to the bridge that says so, the login before it is logged out there and then, and the
+// stream says `connected` once. Catches an account said to be signed out that the store
+// goes on with at the next start, while the session before it writes over its keys.
+func TestAPairingThatLandedIsTheSessions(t *testing.T) {
+	for what, away := range map[string]time.Duration{"at once": 0, "too late": PAIRING_KEEP + time.Second} {
+		t.Run(what, func(t *testing.T) {
+			b, f := newWiredBridge(t)
+			pooler := b.pooled()
+			whenBy(f, func(_ *tg.AuthLogOutRequest, key string) (bin.Encoder, error) {
+				f.end(key)
+				return &tg.AuthLoggedOut{}, nil
+			})
+			before := b.signIn(f, "acme").Device
+			pooler.loses("insert into bridge_sessions", away)
+			session := b.signIn(f, "acme")
+			<-pooler.lost
+			b.keepsKeysOf(session)
+			eventually(t, "the login before it is logged out", func() bool { return !f.knows(before) })
+			if !f.knows(session.Device) || session.Device == before {
+				t.Errorf("the session runs on %s, which is signed out or the one before it", session.Device)
+			}
+			said := 0
+			for _, word := range b.words(session) {
+				if word.Event == "connected" && word.Extra["device"] == session.Device {
+					said++
+				}
+			}
+			if said != 1 {
+				t.Errorf("the stream says %d times that it is connected: %+v", said, b.words(session))
+			}
+			b.restart()
+			again := b.Get(testKey)
+			eventually(t, "it is resumed", func() bool { return again.state() == stateConnected })
+			if again.Device != session.Device {
+				t.Errorf("the next start resumes %s, not %s", again.Device, session.Device)
+			}
+		})
+	}
+}
+
 // A session whose account was paired again, or that was deleted, says no more, whatever of
 // it was still about to: that Telegram froze it, that what it held is past its window, that
 // it ended. Catches a new session taken for one that is down, or over, on the word of the
