@@ -362,6 +362,7 @@ type pooler struct {
 	says string        // what is in the write whose answer it is to lose, "" for none
 	away time.Duration // how long it is away after it
 	back time.Time     // and so when it is back
+	late time.Duration // how long after the answer is lost the write gets to its end
 	cut  bool          // the connection is closed, and nothing said of it
 }
 
@@ -370,6 +371,11 @@ func newPooler(t *testing.T, dsn string) *pooler {
 	p := &pooler{lost: make(chan struct{}, 1)}
 	p.dsn = between(t, dsn, func(near, far net.Conn) {
 		var losing atomic.Bool
+		ended := make(chan struct{})
+		gone := func() {
+			says, _ := (&pgproto3.ErrorResponse{Severity: "FATAL", Code: "08006", Message: "the server is gone"}).Encode(nil)
+			_, _ = near.Write(says)
+		}
 		go func() {
 			defer far.Close()
 			defer near.Close()
@@ -394,20 +400,26 @@ func newPooler(t *testing.T, dsn string) *pooler {
 				}
 				if said && !inside {
 					losing.Store(true)
-					p.leaves()
+					if late := p.leaves(); late > 0 {
+						gone()
+						time.Sleep(late)
+						_, _ = far.Write(words)
+						<-ended
+						return
+					}
 				}
 				_, _ = far.Write(words)
 			}
 		}()
 		go func() {
+			defer close(ended)
 			defer near.Close()
 			piece := make([]byte, 32<<10)
 			for {
 				n, err := far.Read(piece)
 				if losing.Load() {
 					if p.saysSo() {
-						gone, _ := (&pgproto3.ErrorResponse{Severity: "FATAL", Code: "08006", Message: "the server is gone"}).Encode(nil)
-						_, _ = near.Write(gone)
+						gone()
 					}
 					p.lost <- struct{}{}
 					return
@@ -426,7 +438,15 @@ func newPooler(t *testing.T, dsn string) *pooler {
 func (p *pooler) loses(what string, away time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.says, p.away, p.cut = what, away, false
+	p.says, p.away, p.late, p.cut = what, away, 0, false
+}
+
+// delays has it lose the answer to the next write that says what before the write itself
+// has got to its end, which it does late.
+func (p *pooler) delays(what string, late time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.says, p.away, p.late, p.cut = what, 0, late, false
 }
 
 // cuts has it lose the answer to the next write that says what with no word of its own, and
@@ -435,7 +455,7 @@ func (p *pooler) loses(what string, away time.Duration) {
 func (p *pooler) cuts(what string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.says, p.away, p.cut = what, 0, true
+	p.says, p.away, p.late, p.cut = what, 0, 0, true
 }
 
 func (p *pooler) saysSo() bool {
@@ -450,10 +470,11 @@ func (p *pooler) isToLose(says string) bool {
 	return p.says != "" && strings.Contains(says, p.says)
 }
 
-func (p *pooler) leaves() {
+func (p *pooler) leaves() (late time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.says, p.back = "", time.Now().Add(p.away)
+	return p.late
 }
 
 func (p *pooler) isAway() bool {

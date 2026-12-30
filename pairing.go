@@ -905,7 +905,7 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 	drop := m.store.dropSession(row.key)
 	var left string // the login it takes the place of, one Telegram ended too, since it may know it after all
 	if err := m.persist(keeping, "paired session", func(ctx context.Context) error {
-		if kept, err := m.store.kept(ctx, row); err != nil || kept {
+		if unheld, err := m.store.isUnheld(ctx, pending.login.device); err != nil || !unheld {
 			return err // a try before this one landed, its answer lost
 		}
 		return m.stream.Say(ctx, session, paired, func(ctx context.Context, tx *sql.Tx) (err error) {
@@ -928,12 +928,11 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 		// The last try may have landed too, and is not guessed at: said to be signed out, the
 		// account would be the store's all the same, and the session before it would write
 		// over its keys. So the store is asked until it says, or the bridge stops.
-		var kept bool
-		_ = m.persist(ctx, "whether a paired session is kept", func(ctx context.Context) (err error) {
-			kept, err = m.store.kept(ctx, row)
+		var unheld bool
+		if unsaid := m.persist(ctx, "whether a paired session is kept", func(ctx context.Context) (err error) {
+			unheld, err = m.store.isUnheld(ctx, pending.login.device)
 			return err
-		})
-		if !kept {
+		}); unsaid != nil || unheld {
 			return undo(err)
 		}
 	}

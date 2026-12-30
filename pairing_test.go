@@ -1019,12 +1019,19 @@ func TestPairingAgainGoesOnWhereTheSessionWas(t *testing.T) {
 }
 
 // A pairing whose write landed is the session's though its answer was lost, whether the
-// store answers again at once or once the pairing is tried no more: the account is signed in
-// to the bridge that says so, the login before it is logged out there and then, and the
+// store answers again at once or once the pairing is tried no more, and whether the write
+// lands before its answer is lost, after, or once it is tried no more: the account is signed
+// in to the bridge that says so, the login before it is logged out there and then, and the
 // stream says `connected` once. Catches an account said to be signed out that the store
 // goes on with at the next start, while the session before it writes over its keys.
 func TestAPairingThatLandedIsTheSessions(t *testing.T) {
-	for what, away := range map[string]time.Duration{"at once": 0, "too late": PAIRING_KEEP + time.Second} {
+	const first = "insert into bridge_sessions"
+	for what, lost := range map[string]func(*pooler){
+		"answered at once":  func(p *pooler) { p.loses(first, 0) },
+		"answered too late": func(p *pooler) { p.loses(first, PAIRING_KEEP+time.Second) },
+		"landing late":      func(p *pooler) { p.delays(first, PAIRING_KEEP/3) },
+		"landing too late":  func(p *pooler) { p.delays(first, PAIRING_KEEP+time.Second) },
+	} {
 		t.Run(what, func(t *testing.T) {
 			b, f := newWiredBridge(t)
 			pooler := b.pooled()
@@ -1033,7 +1040,7 @@ func TestAPairingThatLandedIsTheSessions(t *testing.T) {
 				return &tg.AuthLoggedOut{}, nil
 			})
 			before := b.signIn(f, "acme").Device
-			pooler.loses("insert into bridge_sessions", away)
+			lost(pooler)
 			session := b.signIn(f, "acme")
 			<-pooler.lost
 			b.keepsKeysOf(session)

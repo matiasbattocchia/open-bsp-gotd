@@ -76,6 +76,18 @@ func (s *Store) unheld(ctx context.Context, device string) (*unheldLogin, error)
 	return login, err
 }
 
+// isUnheld answers whether the login of a device is still one to log out. It asks with a
+// write to the login's row, so a write that drops the row and is yet to land comes first: a
+// read would answer from before it.
+func (s *Store) isUnheld(ctx context.Context, device string) (bool, error) {
+	found, err := s.DB.ExecContext(ctx, `update bridge_unheld set lapses = lapses where device = $1`, device)
+	if err != nil {
+		return false, err
+	}
+	n, err := found.RowsAffected()
+	return n > 0, err
+}
+
 // Unheld is the devices to log out. One a session holds is not to be: a store put back to
 // an earlier day may have both.
 func (s *Store) Unheld(ctx context.Context) (devices []string, err error) {
