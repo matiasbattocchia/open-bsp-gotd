@@ -829,10 +829,14 @@ var PAIRING_KEEP = 30 * time.Second
 // The new pairing says how the stream is delivered from here on, what the old one left in
 // it included.
 //
-// The keys, the row and the word are written at once: a bridge that stops here has
-// the session whole or has nothing of it. They are sealed before anything else happens,
+// The keys, the row, the rule and the word are written at once: a bridge that stops here has
+// the session whole or has nothing of it. The keys are sealed before anything else happens,
 // so that a sealer out of reach costs the pairing alone: the old session goes on, and
 // nothing waits.
+//
+// The rule (API.md, Pairing an account again) is the one the pairing named, when it named
+// one; else the one kept, when it takes the place of a session its owner held; else none, so
+// a rule left under the key does not judge a pairing that named none.
 //
 // A session Telegram ended, whose keys the bridge kept, starts over, as one it never held.
 func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, self *tg.User, keys []byte) error {
@@ -871,9 +875,7 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 	defer enough()
 	// undo leaves things as they were: the old session goes on, and the account is signed
 	// out of the new authorization.
-	restore := func() {}
 	undo := func(err error) error {
-		restore()
 		if old != nil && !old.stopped.Load() {
 			m.run(old, 0)
 		}
@@ -892,14 +894,6 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 	row.pairedAt = m.now()
 	session := m.newSession(row)
 	session.learnSelf(self)
-	// The rule before the session: one held without the rule its consumer gave would let
-	// everything through.
-	if old != nil {
-		if rule, err := m.store.Filter(ctx, row.key.String()); err == nil {
-			restore = func() { m.restoreRule(ctx, row.key.String(), rule) }
-		}
-	}
-	m.pairedRule(ctx, session, ask.Filter, old != nil)
 	session.link.noteSaid(wordConnected)
 	paired := session.word(wordConnected, map[string]any{"device": row.device})
 	drop := m.store.dropSession(row.key)
@@ -914,6 +908,11 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 			}
 			if old == nil {
 				if err := drop(ctx, tx); err != nil {
+					return err
+				}
+			}
+			if ask.Filter != nil || old == nil {
+				if err := m.store.writeRule(ctx, tx, row.key.String(), ask.Filter); err != nil {
 					return err
 				}
 			}
@@ -937,6 +936,16 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 		}
 	}
 
+	m.store.rereadFilter(row.key.String())
+	if ask.Filter != nil {
+		rule, err := m.store.Filter(ctx, row.key.String())
+		if err == nil {
+			err = m.forgetIgnored(ctx, session, rule)
+		}
+		if err != nil {
+			m.log.Error("clearing the activity of the chats a rule ignores", "session", row.key, "error", err)
+		}
+	}
 	m.pushTo(row.key.String(), row.posted) // what the old one left in the stream too
 	m.mu.Lock()
 	m.sessions[row.key] = session

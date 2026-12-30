@@ -1021,16 +1021,17 @@ func TestPairingAgainGoesOnWhereTheSessionWas(t *testing.T) {
 // A pairing whose write landed is the session's though its answer was lost, whether the
 // store answers again at once or once the pairing is tried no more, and whether the write
 // lands before its answer is lost, after, or once it is tried no more: the account is signed
-// in to the bridge that says so, the login before it is logged out there and then, and the
-// stream says `connected` once. Catches an account said to be signed out that the store
-// goes on with at the next start, while the session before it writes over its keys.
+// in to the bridge that says so, the login before it is logged out there and then, the rule
+// it named judges, whoever read the one before meanwhile, and the stream says `connected`
+// once. Catches an account said to be signed out that the store goes on with at the next
+// start, while the session before it writes over its keys.
 func TestAPairingThatLandedIsTheSessions(t *testing.T) {
-	const first = "insert into bridge_sessions"
+	const keeps = "insert into bridge_sessions"
 	for what, lost := range map[string]func(*pooler){
-		"answered at once":  func(p *pooler) { p.loses(first, 0) },
-		"answered too late": func(p *pooler) { p.loses(first, PAIRING_KEEP+time.Second) },
-		"landing late":      func(p *pooler) { p.delays(first, PAIRING_KEEP/3) },
-		"landing too late":  func(p *pooler) { p.delays(first, PAIRING_KEEP+time.Second) },
+		"answered at once":  func(p *pooler) { p.loses(keeps, 0) },
+		"answered too late": func(p *pooler) { p.loses(keeps, PAIRING_KEEP+time.Second) },
+		"landing late":      func(p *pooler) { p.delays(keeps, PAIRING_KEEP/3) },
+		"landing too late":  func(p *pooler) { p.delays(keeps, PAIRING_KEEP+time.Second) },
 	} {
 		t.Run(what, func(t *testing.T) {
 			b, f := newWiredBridge(t)
@@ -1039,11 +1040,25 @@ func TestAPairingThatLandedIsTheSessions(t *testing.T) {
 				f.end(key)
 				return &tg.AuthLoggedOut{}, nil
 			})
-			before := b.signIn(f, "acme").Device
+			first := b.signIn(f, "acme")
+			before := first.Device
+			b.rule(first, `{"revision":"before","mode":"all"}`)
+			reading, enough := context.WithCancel(b.ctx)
+			var readers sync.WaitGroup
+			readers.Go(func() {
+				for ; reading.Err() == nil; time.Sleep(5 * time.Millisecond) {
+					_, _ = b.store.Filter(reading, testKey.String())
+				}
+			})
 			lost(pooler)
-			session := b.signIn(f, "acme")
+			session := b.signIn(f, "acme", `"filter":{"revision":"named","mode":"none"}`)
 			<-pooler.lost
+			enough()
+			readers.Wait()
 			b.keepsKeysOf(session)
+			if rule, err := b.store.Filter(b.ctx, testKey.String()); err != nil || rule == nil || rule.Revision != "named" {
+				t.Errorf("the session is judged by %+v (%v), not the rule its pairing named", rule, err)
+			}
 			eventually(t, "the login before it is logged out", func() bool { return !f.knows(before) })
 			if !f.knows(session.Device) || session.Device == before {
 				t.Errorf("the session runs on %s, which is signed out or the one before it", session.Device)
@@ -1064,6 +1079,40 @@ func TestAPairingThatLandedIsTheSessions(t *testing.T) {
 				t.Errorf("the next start resumes %s, not %s", again.Device, session.Device)
 			}
 		})
+	}
+}
+
+// A pairing is kept with the rule it names, or is not kept: one whose rule the store does not
+// take fails, its login is logged out, and the session before it goes on under its own rule.
+// Catches a rule held in memory alone, which no other start judges by.
+func TestAPairingIsNotKeptWithoutItsRule(t *testing.T) {
+	b, f := newWiredBridge(t)
+	whenBy(f, func(_ *tg.AuthLogOutRequest, key string) (bin.Encoder, error) {
+		f.end(key)
+		return &tg.AuthLoggedOut{}, nil
+	})
+	before := b.signIn(f, "acme")
+	b.rule(before, `{"revision":"before","mode":"none"}`)
+	_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491100000100","filter":{"revision":"named","mode":"all"}}`)
+	if _, err := b.store.DB.Exec(`alter table bridge_filters rename to elsewhere`); err != nil {
+		t.Fatal(err)
+	}
+	_, state, _ = b.step("POST", "/sessions/pending/"+state.Pairing, `{"code":"12345"}`)
+	if state.Status != pairError || state.Reason != failRejected {
+		t.Errorf("the pairing answered %+v", state)
+	}
+	if _, err := b.store.DB.Exec(`alter table elsewhere rename to bridge_filters`); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "its login is logged out", func() bool { return f.count("auth.logOut") == 1 })
+	b.restart()
+	again := b.Get(testKey)
+	eventually(t, "the session before it goes on", func() bool { return again.state() == stateConnected })
+	if again.Device != before.Device || !f.knows(before.Device) {
+		t.Errorf("the session runs on %s, not %s", again.Device, before.Device)
+	}
+	if rule, err := b.store.Filter(b.ctx, testKey.String()); err != nil || rule == nil || rule.Revision != "before" {
+		t.Errorf("it is judged by %+v (%v)", rule, err)
 	}
 }
 

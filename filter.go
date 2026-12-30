@@ -350,16 +350,20 @@ func (c *filterCache) written(key string, rule *filterRule, err error) {
 		c.set(key, rule)
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.rules, key)
-	c.failed++
+	c.forget(key)
 }
 
 func (c *filterCache) set(key string, rule *filterRule) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.hold(key, rule)
+}
+
+func (c *filterCache) forget(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.rules, key)
+	c.failed++
 }
 
 // hold makes rule what the session key names is judged by. c.mu is held.
@@ -456,12 +460,11 @@ func (s *Store) SaveFilter(ctx context.Context, key string, rule *filterRule, if
 	s.filters.write.Lock()
 	defer s.filters.write.Unlock()
 	defer func() { s.filters.written(key, rule, err) }()
-	now := s.now().UnixMilli()
 	if ifRevision != nil {
 		result, err := s.DB.ExecContext(ctx, `
 			update bridge_filters set revision = $2, rule = $3, updated_at = $4
 			where session = $1 and revision = $5`,
-			key, rule.Revision, string(raw), now, *ifRevision)
+			key, rule.Revision, string(raw), s.now().UnixMilli(), *ifRevision)
 		if err != nil {
 			return err
 		}
@@ -470,70 +473,45 @@ func (s *Store) SaveFilter(ctx context.Context, key string, rule *filterRule, if
 		} else if n == 0 {
 			return errRevisionConflict
 		}
-	} else if _, err := s.DB.ExecContext(ctx, `
-		insert into bridge_filters (session, revision, rule, updated_at) values ($1, $2, $3, $4)
-		on conflict (session) do update
-		set revision = excluded.revision, rule = excluded.rule, updated_at = excluded.updated_at`,
-		key, rule.Revision, string(raw), now); err != nil {
+	} else if err := s.writeRule(ctx, s.DB, key, rule); err != nil {
 		return err
 	}
 	return nil
+}
+
+// writeRule writes rule as the session's, whatever rule it had, or that it has none, for nil.
+func (s *Store) writeRule(ctx context.Context, db execer, key string, rule *filterRule) error {
+	if rule == nil {
+		_, err := db.ExecContext(ctx, `delete from bridge_filters where session = $1`, key)
+		return err
+	}
+	raw, err := json.Marshal(rule)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `
+		insert into bridge_filters (session, revision, rule, updated_at) values ($1, $2, $3, $4)
+		on conflict (session) do update
+		set revision = excluded.revision, rule = excluded.rule, updated_at = excluded.updated_at`,
+		key, rule.Revision, string(raw), s.now().UnixMilli())
+	return err
 }
 
 // ForgetFilter drops the session's rule: after it, everything passes.
 func (s *Store) ForgetFilter(ctx context.Context, key string) error {
 	s.filters.write.Lock()
 	defer s.filters.write.Unlock()
-	_, err := s.DB.ExecContext(ctx, `delete from bridge_filters where session = $1`, key)
+	err := s.writeRule(ctx, s.DB, key, nil)
 	s.filters.written(key, nil, err)
 	return err
 }
 
-// holdFilter makes rule the session's for this process alone, when the store would
-// not keep it: a pairing still judges by the rule it named. A restart forgets it,
-// and its consumer, hearing connected, writes it again.
-func (s *Store) holdFilter(key string, rule *filterRule) {
+// rereadFilter has the next read of a session's rule ask the store for it: the write of its
+// pairing, which lands when it does, may have left another than the one cached.
+func (s *Store) rereadFilter(key string) {
 	s.filters.write.Lock()
 	defer s.filters.write.Unlock()
-	s.filters.set(key, rule)
-}
-
-// pairedRule settles the rule of a session its pairing completed (API.md, Pairing an
-// account again): the one the pairing named, when it named one; else the one kept,
-// when the pairing took the place of a session its owner held; else none, so a rule
-// left under the key does not judge a pairing that named none.
-func (m *Manager) pairedRule(ctx context.Context, session *Session, first *filterRule, replaced bool) {
-	key := session.key().String()
-	switch {
-	case first != nil:
-		if err := m.store.SaveFilter(ctx, key, first, nil); err != nil {
-			m.log.Error("keeping the rule a pairing named: held in memory", "session", key, "revision", first.Revision, "error", err)
-			m.store.holdFilter(key, first)
-		}
-		if err := m.forgetIgnored(ctx, session, first); err != nil {
-			m.log.Error("clearing the activity of the chats a rule ignores", "session", key, "error", err)
-		}
-	case !replaced:
-		if err := m.store.ForgetFilter(ctx, key); err != nil {
-			m.log.Error("dropping the rule left under a key: judging without it", "session", key, "error", err)
-			m.store.holdFilter(key, nil)
-		}
-	}
-}
-
-// restoreRule puts a session's rule back, for a pairing that failed after it named
-// another; in memory alone when the store does not take it.
-func (m *Manager) restoreRule(ctx context.Context, key string, rule *filterRule) {
-	var err error
-	if rule == nil {
-		err = m.store.ForgetFilter(ctx, key)
-	} else {
-		err = m.store.SaveFilter(ctx, key, rule, nil)
-	}
-	if err != nil {
-		m.log.Error("putting a session's rule back: held in memory", "session", key, "error", err)
-		m.store.holdFilter(key, rule)
-	}
+	s.filters.forget(key)
 }
 
 // ruleUnavailable answers a call the session's rule must judge first while the
