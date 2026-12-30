@@ -73,14 +73,16 @@ func storeToStartOn(t *testing.T) (dsn string) {
 	return dsn
 }
 
-// keysInTheClear gives the session of storeToStartOn keys nobody sealed.
-func keysInTheClear(t *testing.T, dsn string) {
+// keysInTheClear gives the session of storeToStartOn keys nobody sealed, and answers what
+// the write that seals them says.
+func keysInTheClear(t *testing.T, dsn string) (sealing string) {
 	t.Helper()
 	store := openTestStore(t, dsn)
 	defer store.Close()
 	if err := store.writeAuth(context.Background(), store.DB, testKey.String(), "", []byte("keys")); err != nil {
 		t.Fatal(err)
 	}
+	return "set sealer"
 }
 
 // From here on open-bsp-gotd and open-bsp-whatsmeow have this file in the same words.
@@ -192,11 +194,11 @@ func TestAStartThatDoesNotSealEnds(t *testing.T) {
 		t.Skip("TEST_POSTGRES_URL is not set")
 	}
 	dsn := storeToStartOn(t)
-	keysInTheClear(t, dsn)
+	sealing := keysInTheClear(t, dsn)
 	t.Setenv("SEALER", "file")
 	t.Setenv("SEALER_KEY_FILE", writeKey(t, t.TempDir(), "key"))
 	pooler := newPooler(t, dsn)
-	pooler.loses("set sealer", 0)
+	pooler.loses(sealing, 0)
 	bridge := startBridge(t, pooler.dsn)
 	if bridge.serves(t, "a seal whose answer is lost", time.Minute) {
 		t.Fatalf("it serves with what it did not seal:\n%s", bridge.said.String())
