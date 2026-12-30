@@ -766,39 +766,35 @@ func notAwaited(state string) *stepRefused {
 
 // take hands the pairing a person's step, and answers the state it left.
 func (p *PendingSession) take(ctx context.Context, step pairingStep) (PairingState, error) {
-	state, _ := p.read()
-	if step.awaited() != state.Status {
-		return state, notAwaited(state.Status)
-	}
 	step.answer = make(chan error, 1)
-	for {
+	for taken := false; !taken; {
 		state, changed := p.read()
-		if state.Status == pairPaired || state.Status == pairError {
+		if state.Status != step.awaited() {
 			return state, notAwaited(state.Status)
 		}
 		select {
 		case p.steps <- step:
-		case <-changed: // another's step may have ended the pairing meanwhile
-			continue
+			taken = true
+		case <-changed: // another's step may have been the one it waited for
 		case <-ctx.Done():
 			return state, ctx.Err()
 		}
-		break
 	}
+	var err error
 	select {
-	case err := <-step.answer:
+	case err = <-step.answer:
 		if err == nil {
 			p.settle(ctx, step)
 		}
-		state, _ = p.read()
-		return state, err
 	case <-ctx.Done():
-		return state, ctx.Err()
+		err = ctx.Err()
 	}
+	state, _ := p.read()
+	return state, err
 }
 
 // settle waits, briefly, for a pairing whose step ended it to say how: its state
-// is written once its client is closed.
+// is written once its client is closed, and its session kept.
 func (p *PendingSession) settle(ctx context.Context, step pairingStep) {
 	if step.Resend {
 		return
@@ -807,7 +803,7 @@ func (p *PendingSession) settle(ctx context.Context, step pairingStep) {
 	defer cancel()
 	for {
 		state, changed := p.read()
-		if state.Status != step.awaited() {
+		if state.Status != step.awaited() && state.Status != pairPending {
 			return
 		}
 		select {
@@ -840,6 +836,10 @@ var PAIRING_KEEP = 30 * time.Second
 //
 // A session Telegram ended, whose keys the bridge kept, starts over, as one it never held.
 func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, self *tg.User, keys []byte) error {
+	// Its person did their part: it asks for nothing more, and has no code to show.
+	pending.set(func(s *PairingState) {
+		*s = PairingState{Pairing: pending.ID, SessionID: pending.ID, Status: pairPending}
+	})
 	ask := pending.asks()
 	row := sessionRow{
 		key: sessionKey{owner: ask.Owner, address: userAddress(self.ID)}, agentID: ask.AgentID,

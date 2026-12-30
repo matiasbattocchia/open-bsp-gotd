@@ -276,7 +276,7 @@ one owner holds the account, and answer `409 ambiguous_session` once two do.
 
 | `status` | With | Next |
 |---|---|---|
-| `pending` | `qr_code` (rotates about every 20 s), or `pairing_code` to type on the phone (WhatsApp by phone) | Poll |
+| `pending` | `qr_code` (rotates about every 20 s), or `pairing_code` to type on the phone (WhatsApp by phone). Neither while the first is on its way, nor once the account has linked the bridge and its session is being saved | Poll |
 | `needs_code` | `code: {type, next_type, length, timeout}`: `type` is `app`, `sms`, `call`, `flash_call`, `missed_call` or `fragment` | Send the code |
 | `needs_password` | `password_hint` | Send the password |
 | `paired` | `address`, `phone`, `session`, `replaced` (true when it replaced the owner's earlier session) | Pull, or wait for the first post |
@@ -284,8 +284,10 @@ one owner holds the account, and answer `409 ambiguous_session` once two do.
 
 `GET /sessions/pending/{pairing}` answers the current state. A pairing that has
 not finished in 10 minutes, and on Telegram about a minute more, is `error`,
-`reason: "timeout"`. `paired` and `error` are final: a code scanned in time counts, and
-one scanned after an `error` leaves no device on the account.
+`reason: "timeout"`. One whose code came in time has no such limit: it is `pending` until
+its session is saved, or is known not to be, which waits for the bridge's database however
+long that is away. `paired` and `error` are final: a code scanned in time counts, and one
+scanned after an `error` leaves no device on the account.
 
 Where the platform sends a code (`pairing.steps` has `code`), a number has one pairing
 open at a time, since a number that is sent many codes is soon sent none. A `POST

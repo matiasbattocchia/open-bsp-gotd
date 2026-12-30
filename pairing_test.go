@@ -1117,38 +1117,73 @@ func TestASessionThatIsGoneSaysNothing(t *testing.T) {
 	quiet("deleted", second)
 }
 
-// What a pairing learned is written whole or not at all: while the store refuses,
-// the pairing waits and says nothing, and once it takes the write the session, its
-// keys and its word are all there. Catches an account signed in to a bridge that
-// then does not know it.
+// What a pairing learned is written whole or not at all: while the store refuses, the
+// pairing is pending, shows no code and takes none, and once the store takes the write the
+// session, its keys and its word are all there, and whoever brought the code is told.
+// Catches an account signed in to a bridge that then does not know it, and a person asked
+// for a code that was taken.
 func TestAPairingIsKeptWholeOnceTheStoreTakesIt(t *testing.T) {
-	b, f := newWiredBridge(t)
-	f.takesCode("12345", false)
-	_, state, _ := b.step("POST", "/sessions", `{"delivery":"pull","owner":"acme","phone_number":"5491100000100"}`)
-	if _, err := b.store.DB.Exec(`alter table bridge_sessions rename to elsewhere`); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan PairingState, 1)
-	go func() {
-		_, state, _ := b.step("POST", "/sessions/pending/"+state.Pairing, `{"code":"12345"}`)
-		done <- state
-	}()
-	eventually(t, "the account signs in", func() bool { return f.count("auth.signIn") == 1 })
-	time.Sleep(100 * time.Millisecond)
-	var keys int
-	if err := b.store.DB.QueryRow(`select count(*) from bridge_auth`).Scan(&keys); err != nil || keys != 0 {
-		t.Errorf("%d rows of keys while the session could not be kept (%v)", keys, err)
-	}
-	if _, err := b.store.DB.Exec(`alter table elsewhere rename to bridge_sessions`); err != nil {
-		t.Fatal(err)
-	}
-	if state := <-done; state.Status != pairPaired {
-		t.Fatalf("the pairing answered %+v", state)
-	}
-	if words := b.words(b.Get(testKey)); len(words) != 1 || words[0].Event != "connected" {
-		t.Errorf("the stream holds %+v", words)
-	}
-	if rows, err := b.store.Sessions(context.Background()); err != nil || len(rows) != 1 {
-		t.Errorf("%d sessions kept (%v)", len(rows), err)
+	for _, by := range []string{"code", "password", "qr"} {
+		t.Run(by, func(t *testing.T) {
+			b, f := newWiredBridge(t)
+			ask, brings := `{"delivery":"pull","owner":"acme","phone_number":"5491100000100"}`, `{"`+by+`":"12345"}`
+			var code *scan
+			if by == "qr" {
+				ask, code = `{"delivery":"pull","owner":"acme"}`, f.takesScans(30*time.Second)
+			} else {
+				f.takesCode("12345", by == "password")
+			}
+			_, state, _ := b.step("POST", "/sessions", ask)
+			path := "/sessions/pending/" + state.Pairing
+			if by == "password" {
+				b.step("POST", path, `{"code":"12345"}`)
+				b.step("POST", path, `{"password":"wrong"}`)
+			}
+			if _, err := b.store.DB.Exec(`alter table bridge_sessions rename to elsewhere`); err != nil {
+				t.Fatal(err)
+			}
+			told := make(chan PairingState, 1)
+			go func() {
+				if by == "qr" {
+					f.scans(code, true)
+					return
+				}
+				_, raw := b.request("POST", path, brings)
+				var state PairingState
+				_ = json.Unmarshal(raw, &state)
+				told <- state
+			}()
+			eventually(t, "it is pending, with nothing to show", func() bool {
+				_, raw := b.request("GET", path, "")
+				var now PairingState
+				return json.Unmarshal(raw, &now) == nil && now == PairingState{Pairing: state.Pairing, SessionID: state.Pairing, Status: pairPending}
+			})
+			if by != "qr" {
+				if resp, raw := b.request("POST", path, brings); resp.StatusCode != http.StatusConflict {
+					t.Errorf("the same once more answers %d %s", resp.StatusCode, raw)
+				}
+			}
+			var keys int
+			if err := b.store.DB.QueryRow(`select count(*) from bridge_auth`).Scan(&keys); err != nil || keys != 0 {
+				t.Errorf("%d rows of keys while the session could not be kept (%v)", keys, err)
+			}
+			if _, err := b.store.DB.Exec(`alter table elsewhere rename to bridge_sessions`); err != nil {
+				t.Fatal(err)
+			}
+			if by == "qr" {
+				_, state, _ = b.step("GET", path, "")
+			} else {
+				state = <-told
+			}
+			if state.Status != pairPaired {
+				t.Fatalf("the pairing answered %+v", state)
+			}
+			if words := b.words(b.Get(testKey)); len(words) != 1 || words[0].Event != "connected" {
+				t.Errorf("the stream holds %+v", words)
+			}
+			if rows, err := b.store.Sessions(context.Background()); err != nil || len(rows) != 1 {
+				t.Errorf("%d sessions kept (%v)", len(rows), err)
+			}
+		})
 	}
 }
