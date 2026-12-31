@@ -182,6 +182,18 @@ A release carries a static binary per platform, `bridge-<os>-<arch>` for
 A store made by a build from before the first release does not open. Sign its accounts
 out with that build (`DELETE /sessions/{session}`), and start with a new store.
 
+## Upgrading to v0.4.3
+
+**A pairing with `no_history` may bring a little history**: what was said between the pairing
+and the session's first connection, which v0.4.2 lost. It comes as any pairing's does, in
+batches with `history: true` and a `history_done` for each of those chats, and nothing in it is
+older than the second of the pairing. A message can come twice, read back and then live, with
+the same id.
+
+v0.4.3 opens the store of any version as it is, with no account paired again and no
+setting to add, and serves contract 2.4 as v0.4.2 does. v0.4.2, gone back to, takes the
+store up again.
+
 ## Upgrading to v0.4.2
 
 **A pairing is `pending` for a moment after the code or the password**, while its session is

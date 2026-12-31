@@ -130,7 +130,7 @@ open-bsp-gotd's:
 {
   "contract": "2.4",
   "platform": "telegram",
-  "bridge": "open-bsp-gotd/0.4.2",
+  "bridge": "open-bsp-gotd/0.4.3",
   "delivery": ["push", "pull"],
   "pairing": {"methods": ["qr", "phone"], "steps": ["code", "password"]},
   "window": {"default_hours": 12, "max_hours": 168},
