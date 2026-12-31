@@ -78,7 +78,7 @@ type PairingAsk struct {
 	Filter      *filterRule
 	// How the session's stream is delivered.
 	Posted posting
-	// The history it asks for: every chat's from then on. Zero: none.
+	// The history it asks for: every chat's from then on. Zero: none from before the pairing.
 	HistorySince time.Time
 }
 
@@ -892,6 +892,13 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 	}
 
 	row.pairedAt = m.now()
+	// One that asks for no history is owed what is said from here until the session first
+	// connects, and has a place in Telegram's updates: it comes no other way. By Telegram's
+	// clock, and from the start of the second, as messages are dated.
+	since := ask.HistorySince
+	if since.IsZero() {
+		since = row.pairedAt.Add(pending.client.ServerTimeOffset()).Truncate(time.Second)
+	}
 	session := m.newSession(row)
 	session.learnSelf(self)
 	session.link.noteSaid(wordConnected)
@@ -919,7 +926,7 @@ func (m *Manager) completePairing(ctx context.Context, pending *PendingSession, 
 			return errors.Join(
 				m.store.writeAuth(ctx, tx, row.key.String(), kind, sealed),
 				m.store.SaveSession(ctx, tx, row),
-				owePast(ctx, tx, row.key.String(), ask.HistorySince),
+				owePast(ctx, tx, row.key.String(), since),
 				m.store.dropUnheld(ctx, tx, pending.login.device),
 			)
 		})

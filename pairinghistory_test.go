@@ -8,11 +8,15 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gotd/td/bin"
+	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/telegram/dcs"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/transport"
 )
 
 // has makes the fake's chat list these chats, each with its messages, newest first, and
@@ -481,6 +485,103 @@ func TestAPairingsHistoryNamesNoChatOfCodes(t *testing.T) {
 	}
 }
 
+// noLine is a network that is down.
+type noLine struct{ dcs.Resolver }
+
+func (noLine) Primary(context.Context, int, dcs.List) (transport.Conn, error) {
+	return nil, errors.New("the network is down")
+}
+
+// What is said between a pairing and the session's first connection, here an hour and a
+// restart later, Telegram tells nobody by itself: it comes as the pairing's history, in a
+// direct chat and in a `-100` one. A pairing that asked for none hears of nothing older, by
+// Telegram's clock whatever the machine's says, and one that asked for some hears that too.
+// What comes live before the chat list is read comes once. Catches a message lost in
+// silence, the pairing's own second with it, one from before the pairing sent to a consumer
+// that wants none, and one told twice.
+func TestWhatIsSaidBeforeTheFirstConnectionIsNotLost(t *testing.T) {
+	for name, pairing := range map[string]struct {
+		noHistory bool
+		off       time.Duration // how far ahead of Telegram's clock the machine's is
+	}{
+		"no history asked for":              {noHistory: true},
+		"by a machine whose clock is ahead": {noHistory: true, off: time.Hour},
+		"by one whose clock is behind":      {noHistory: true, off: -time.Hour},
+		"60 days of history":                {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, f := newWiredBridge(t)
+			b.off = pairing.off
+			b.restart()
+			var clients atomic.Int64
+			b.servers = func(opts *telegram.Options) {
+				f.dial(opts)
+				if clients.Add(1) > 1 { // the pairing's is the first
+					opts.Resolver = noLine{}
+				}
+			}
+			said := func(id int, chat tg.PeerClass, text string) *tg.Message {
+				msg := b.wrote(id, chat, bea.ID, text)
+				msg.Date -= int(pairing.off.Seconds())
+				return msg
+			}
+			older := []tg.MessageClass{said(1, withBea(), "older"), said(40, inForum(), "older in the forum")}
+			b.pass(time.Minute + 700*time.Millisecond)
+
+			f.takesCode("12345", false)
+			_, state, _ := b.step("POST", "/sessions", fmt.Sprintf(`{"delivery":"pull","owner":"acme","phone_number":"+54 9 11 0000-0100","no_history":%t}`, pairing.noHistory))
+			if status, state, _ := b.step("POST", "/sessions/pending/"+state.Pairing, `{"code":"12345"}`); status != http.StatusOK || state.Status != pairPaired {
+				t.Fatalf("the code answered %d %+v", status, state)
+			}
+			atOnce := said(2, withBea(), "at once")
+			b.pass(time.Minute)
+			later := said(41, inForum(), "a minute later")
+
+			b.pass(time.Hour)
+			live := said(3, withBea(), "live")
+			f.has(b, map[string][]tg.MessageClass{beaChat: {live, atOnce, older[0]}, forumChat: {later, older[1]}})
+			list, heard := f.answers["messages.getDialogs"], make(chan struct{})
+			whenBy(f, func(req *tg.MessagesGetDialogsRequest, key string) (bin.Encoder, error) {
+				select {
+				case <-heard:
+				case <-t.Context().Done():
+				}
+				return list(req, key)
+			})
+			b.restart()
+			session := b.Get(testKey)
+			eventually(t, "the start's catch-up", func() bool { return f.count("updates.getDifference") > 0 })
+			f.push(session.Device, &tg.UpdateNewMessage{Message: live, Pts: f.state.Pts + 1, PtsCount: 1})
+			eventually(t, "a message comes live", func() bool {
+				have, err := b.store.indexed(b.ctx, testKey.String(), messageKey{beaChat, live.ID})
+				return err == nil && have != nil && have.said
+			})
+			close(heard)
+
+			var items []StreamItem
+			eventually(t, "its history ends in both chats", func() bool {
+				owed := b.items(session)
+				b.acknowledges(session, owed) // it goes no faster than its consumer
+				items = append(items, owed...)
+				return strings.Count(jsonOf(t, items), "history_done") == 2
+			})
+			var told []string
+			for _, batch := range b.batchesIn(items) {
+				for _, line := range batch.Messages {
+					told = append(told, fmt.Sprintf("%s, past %t", line.Content.Text, batch.History))
+				}
+			}
+			want := []string{"a minute later, past true", "at once, past true", "live, past false"}
+			if !pairing.noHistory {
+				want = append(want, "older in the forum, past true", "older, past true")
+			}
+			if slices.Sort(told); !slices.Equal(told, want) {
+				t.Errorf("it tells %q, not %q", told, want)
+			}
+		})
+	}
+}
+
 // What a pairing asks for is what its two fields say, and 60 days when they say nothing;
 // both at once, or a time that is none, is no pairing. Pairing again lets go of what the
 // pairing before had yet to bring, and of nothing a consumer asked for. Catches a consumer
@@ -518,7 +619,7 @@ func TestAPairingAsksForTheHistoryItsFieldsSay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := owePast(b.ctx, b.store.DB, other, time.Time{}); err != nil {
+	if err := owePast(b.ctx, b.store.DB, other, b.now()); err != nil {
 		t.Fatal(err)
 	}
 	if left, err := b.store.historyRequests(b.ctx, other); err != nil || len(left) != 1 || left[0].id != "theirs" {
@@ -526,7 +627,7 @@ func TestAPairingAsksForTheHistoryItsFieldsSay(t *testing.T) {
 	}
 
 	b.signIn(f, "acme", `"no_history":true`)
-	if since := owed(); !since.IsZero() {
-		t.Errorf("a pairing that asks for none asks since %s", since)
+	if since := owed(); since.Before(b.now().Add(-time.Minute)) || since.After(b.now()) {
+		t.Errorf("a pairing that asks for none, and brings what is said after it, asks since %s", since)
 	}
 }

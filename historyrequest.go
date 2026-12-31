@@ -84,9 +84,9 @@ func startHistoryRequest(ctx context.Context, db execer, session string, req his
 	return nil
 }
 
-// owePast keeps the history a pairing asked for, none for a zero since, in place of what
-// the pairing before it asked for and is not served yet. It is asked for chat by chat once
-// the chat list is read, which with no read on record is as the session connects.
+// owePast keeps since when a pairing brings history, in place of what the pairing before it
+// asked for and is not served yet. It is asked for chat by chat once the chat list is read,
+// which with no read on record is as the session connects.
 func owePast(ctx context.Context, db execer, session string, since time.Time) error {
 	if _, err := db.ExecContext(ctx, `delete from bridge_history_requests where session = $1 and pairing`, session); err != nil {
 		return fmt.Errorf("let go of the history asked for before: %w", err)

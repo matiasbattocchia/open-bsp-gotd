@@ -1141,10 +1141,10 @@ that answers by itself looks there like anybody else.
 Three ways, by capability.
 
 **With the pairing** (`history.at_pairing`): every chat's messages from `history_since`
-on, or of the last 60 days, unless the pairing says `no_history`
-([Pairing](#pairing)). They arrive on the stream as batches with `history: true`, each
-message with its `status`, and each file as a `media_placeholder` ([Media](#media)):
-what it was, and no bytes.
+on, or of the last 60 days, unless the pairing says `no_history`, which brings nothing
+from before it ([Pairing](#pairing)). They arrive on the stream as batches with
+`history: true`, each message with its `status`, and each file as a `media_placeholder`
+([Media](#media)): what it was, and no bytes.
 
 - On WhatsApp the phone sends it, in its own order and as much as it keeps. No word says
   that it is over.
@@ -1152,6 +1152,8 @@ what it was, and no bytes.
   of its own, as below, for each chat with traffic since then, one chat after another and
   the latest first. So its batches carry a `request`, which the consumer did not make, and
   each chat ends in its `history_done`.
+  - With `no_history` it still asks for what is said between the pairing and the session's
+    first connection, seconds as a rule, which Telegram tells no other way.
   - It leaves out what the bridge remembers having told: each message of the last 30 days
     that it put on this session's stream, live or by a request. That counts one dropped
     past the window too, which a request of the consumer's own brings. A message whose page
