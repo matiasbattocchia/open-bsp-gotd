@@ -182,6 +182,21 @@ A release carries a static binary per platform, `bridge-<os>-<arch>` for
 A store made by a build from before the first release does not open. Sign its accounts
 out with that build (`DELETE /sessions/{session}`), and start with a new store.
 
+## Upgrading to v0.5.0
+
+**A group's messages and edits say whether only its admins may send**, in
+`conversation_announce`, and so do a chat's facts and the list of chats, in `announce`: `true`,
+`false`, or nothing while the bridge has not heard it, which leaves a consumer with what it
+knew. A group the bridge already knew says nothing until Telegram names it whole: with its next
+message as a rule, and within a day at most.
+
+**The `announce` of a group's own line is `true` in more cases**: also when the members' right to
+write text is what is taken away, as Telegram's own apps do it, even where they may still send
+something else.
+
+v0.5.0 opens the store of any version as it is, with no account paired again and no
+setting to add, and serves contract 2.5. v0.4.3, gone back to, takes the store up again.
+
 ## Upgrading to v0.4.3
 
 **A pairing with `no_history` may bring a little history**: what was said between the pairing
