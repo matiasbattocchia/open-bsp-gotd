@@ -288,8 +288,8 @@ func TestTheChatListIsEveryChat(t *testing.T) {
 	b.hears(session, message(b.wrote(9, &tg.PeerUser{UserID: carl.ID}, 0, "hi")))
 	at := stamp(b.now())
 	code, body := b.read("/chats?limit=3")
-	want := `{"chats":[{"address":"-1000000007001","kind":"group","name":"Forum","picture_id":"78","admin":false,"muted":false,"archived":false,"last_activity":"` + at + `"},` +
-		`{"address":"-4001","kind":"group","name":"Team","picture_id":"","members":4,"admin":false,"muted":false,"archived":false},` +
+	want := `{"chats":[{"address":"-1000000007001","kind":"group","name":"Forum","picture_id":"78","admin":false,"announce":false,"muted":false,"archived":false,"last_activity":"` + at + `"},` +
+		`{"address":"-4001","kind":"group","name":"Team","picture_id":"","members":4,"admin":false,"announce":false,"muted":false,"archived":false},` +
 		`{"address":"5001","kind":"direct","name":"Bea Ruiz","admin":false,"muted":true,"archived":false,"last_activity":"` + at + `"}],"next_cursor":`
 	if code != 200 || !strings.HasPrefix(body, want) {
 		t.Fatalf("the list is %d\n%s\nnot\n%s", code, body, want)
@@ -310,8 +310,8 @@ func TestTheChatListIsEveryChat(t *testing.T) {
 		t.Errorf("the list was read in %d calls", n)
 	}
 	for chat, want := range map[string]string{
-		"-4001":          `{"address":"-4001","kind":"group","name":"Team","members":4,"admin":false,"picture_id":""}`,
-		"-1000000007001": `{"address":"-1000000007001","kind":"group","name":"Forum","members":300,"admin":false,"picture_id":"78"}`,
+		"-4001":          `{"address":"-4001","kind":"group","name":"Team","members":4,"admin":false,"announce":false,"picture_id":""}`,
+		"-1000000007001": `{"address":"-1000000007001","kind":"group","name":"Forum","members":300,"admin":false,"announce":false,"picture_id":"78"}`,
 		"-1000000008001": `{"address":"-1000000008001","kind":"channel","name":"News","members":300,"admin":false,"broadcast":true}`,
 		"5001":           `{"address":"5001","kind":"direct","name":"Bea Ruiz"}`,
 	} {
@@ -465,7 +465,7 @@ func TestAChatIsMadeOrJoined(t *testing.T) {
 		}, nil
 	})
 	code, body := b.writes("POST", "/chats", `{"name":" Plans ","members":["@bea","5002"]}`)
-	if code != 200 || !strings.HasPrefix(body, `{"address":"-4100","kind":"group","name":"Plans","members":2,"admin":true,"picture_id":"","not_added":[{"address":"5002","message":`) {
+	if code != 200 || !strings.HasPrefix(body, `{"address":"-4100","kind":"group","name":"Plans","members":2,"admin":true,"announce":false,"picture_id":"","not_added":[{"address":"5002","message":`) {
 		t.Errorf("a group made is %d %s", code, body)
 	}
 	if req := last[*tg.MessagesCreateChatRequest](f); req.Title != "Plans" || len(req.Users) != 2 {
@@ -518,8 +518,8 @@ func TestAChatIsMadeOrJoined(t *testing.T) {
 	})
 	when(f, func(*tg.ChannelsJoinChannelRequest) (bin.Encoder, error) { return in(chats[2]), nil })
 	for body, want := range map[string]string{
-		`{"link":"https://t.me/+new"}`:        `200 {"address":"-1000000007001","kind":"group","name":"Forum","admin":false,"picture_id":"78"}`,
-		`{"link":"t.me/joinchat/in"}`:         `200 {"address":"-4001","kind":"group","name":"Team","members":4,"admin":false,"picture_id":""}`,
+		`{"link":"https://t.me/+new"}`:        `200 {"address":"-1000000007001","kind":"group","name":"Forum","admin":false,"announce":false,"picture_id":"78"}`,
+		`{"link":"t.me/joinchat/in"}`:         `200 {"address":"-4001","kind":"group","name":"Team","members":4,"admin":false,"announce":false,"picture_id":""}`,
 		`{"link":"tg://join?invite=ask"}`:     `202 {"asked":true}`,
 		`{"handle":"@News"}`:                  `200 {"address":"-1000000008001","kind":"channel","name":"News","admin":true,"broadcast":true,"picture_id":""}`,
 		`{"link":"https://t.me/news"}`:        `200 {"address":"-1000000008001","kind":"channel","name":"News","admin":true,"broadcast":true,"picture_id":""}`,

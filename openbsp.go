@@ -70,7 +70,8 @@ type WebhookTyping struct {
 // the chat or lifts it: that line is the news of the silence, and a silenced
 // line would hide it. A line carries what the chat's messages say of it:
 // Members, how many are in it; Admin, the account an admin there; Community, the name
-// of the community it belongs to; Broadcast, a channel.
+// of the community it belongs to; Broadcast, a channel. Who may send, though, it says
+// only as the members' default rights move.
 type WebhookRoom struct {
 	Address      string        `json:"address"`
 	Name         string        `json:"name,omitempty"`
@@ -182,11 +183,13 @@ type WebhookMessage struct {
 	// without a read.
 	SenderPicture *senderPicture `json:"sender_picture,omitempty"`
 	// What a message says of its chat when it arrived: how many members it has,
-	// whether the account is its creator or an admin there, the name of the community
-	// it belongs to, and whether it is a broadcast channel, the fact a rule's
-	// watch_only.broadcast judges.
+	// whether the account is its creator or an admin there, whether only a group's
+	// admins may send (false says that everyone may, and absent says nothing), the name
+	// of the community it belongs to, and whether it is a broadcast channel, the fact a
+	// rule's watch_only.broadcast judges.
 	ConversationMembers   int    `json:"conversation_members,omitempty"`
 	ConversationAdmin     bool   `json:"conversation_admin,omitempty"`
+	ConversationAnnounce  *bool  `json:"conversation_announce,omitempty"`
 	ConversationCommunity string `json:"conversation_community,omitempty"`
 	ConversationBroadcast bool   `json:"conversation_broadcast,omitempty"`
 	// The chat's public @handle, which anybody opens it by; empty for a private one.
@@ -268,6 +271,7 @@ type WebhookEdit struct {
 	Archived              bool          `json:"archived,omitempty"`
 	ConversationMembers   int           `json:"conversation_members,omitempty"`
 	ConversationAdmin     bool          `json:"conversation_admin,omitempty"`
+	ConversationAnnounce  *bool         `json:"conversation_announce,omitempty"`
 	ConversationCommunity string        `json:"conversation_community,omitempty"`
 	ConversationBroadcast bool          `json:"conversation_broadcast,omitempty"`
 	ConversationUsername  string        `json:"conversation_username,omitempty"`

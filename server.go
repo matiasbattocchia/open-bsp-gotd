@@ -21,7 +21,7 @@ import (
 	"github.com/gotd/td/tgerr"
 )
 
-// Server answers the bridge's consumers: API.md, contract 2.4, bearer
+// Server answers the bridge's consumers: API.md, contract 2.5, bearer
 // BRIDGE_TOKEN on every call.
 type Server struct {
 	cfg *Config

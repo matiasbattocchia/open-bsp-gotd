@@ -293,7 +293,11 @@ func (r *run) chatChanged(ctx context.Context, update tg.UpdateClass, chat strin
 			return err
 		}
 	}
-	return r.readChat(ctx, chat, r.m.now(), true)
+	if err := r.readChat(ctx, chat, r.m.now(), true); err != nil {
+		return err
+	}
+	_, err = r.hear(ctx, chat) // what no line said is kept too: the next may not name the chat
+	return err
 }
 
 // adminMoved is somebody made an admin of a chat, or unmade.
@@ -327,13 +331,20 @@ func (r *run) unpinned(ctx context.Context, chat string, ids []int) error {
 	return nil
 }
 
-// rights is what a chat's members may do by default.
+// rights is what a group's members may do by default. The update says how things are, and
+// not which of them moved: its line says who may send whichever did.
 func (r *run) rights(ctx context.Context, chat string, banned tg.ChatBannedRights) error {
 	at := r.m.now()
 	if ok, err := r.admits(ctx, lineTraffic, chat, at, 0); !ok || err != nil {
 		return err
 	}
-	announce, locked := banned.SendMessages, banned.ChangeInfo
+	announce, locked := noText(banned), banned.ChangeInfo
+	state, err := r.chatState(ctx, chat)
+	if err != nil {
+		return err
+	}
+	state.Announce = &announce
+	r.change(chat, state)
 	return r.chatLine(ctx, WebhookRoom{Address: chat, Announce: &announce, Locked: &locked}, at)
 }
 

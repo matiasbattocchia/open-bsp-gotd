@@ -211,11 +211,11 @@ func TestAMessageSaysWhoWroteItAndWhere(t *testing.T) {
 		`{"external_id":"tgd.777000111.5001.1","conversation_address":"5001","sender_address":"5001","sender_name":"Bea Ruiz","sender_username":"bea","conversation_name":"Bea Ruiz",` + text("from her"),
 		`{"external_id":"tgd.777000111.5001.2","conversation_address":"5001","sender_address":"777000111","sender_name":"Ana Test","conversation_name":"Bea Ruiz",` + text("to her") + own,
 		`{"external_id":"tgd.777000111.777000111.3","conversation_address":"777000111","sender_address":"777000111","sender_name":"Ana Test","conversation_name":"Ana Test",` + text("to myself") + own,
-		`{"external_id":"tgd.777000111.-4001.4","conversation_address":"-4001","sender_address":"5002","sender_name":"Carl","conversation_name":"Team","sender_saved":true,"sender_picture":{"id":"99","visibility":{"personal":false,"min":false,"contact":true,"mutual":false}},"conversation_members":4,` + text("in the group"),
-		`{"external_id":"tgd.777000111.-4001.5","conversation_address":"-4001","sender_address":"777000111","sender_name":"Ana Test","conversation_name":"Team","conversation_members":4,` + text("mine") + own,
+		`{"external_id":"tgd.777000111.-4001.4","conversation_address":"-4001","sender_address":"5002","sender_name":"Carl","conversation_name":"Team","sender_saved":true,"sender_picture":{"id":"99","visibility":{"personal":false,"min":false,"contact":true,"mutual":false}},"conversation_members":4,"conversation_announce":false,` + text("in the group"),
+		`{"external_id":"tgd.777000111.-4001.5","conversation_address":"-4001","sender_address":"777000111","sender_name":"Ana Test","conversation_name":"Team","conversation_members":4,"conversation_announce":false,` + text("mine") + own,
 		`{"external_id":"tgd.777000111.-1000000008001.7","conversation_address":"-1000000008001","sender_address":"-1000000008001","sender_name":"The editor","conversation_name":"News","conversation_members":300,"conversation_admin":true,"conversation_broadcast":true,` + text("a post"),
-		`{"external_id":"tgd.777000111.-1000000007001.8","conversation_address":"-1000000007001","sender_address":"-1000000007001","sender_name":"Forum","conversation_name":"Forum","conversation_members":300,` + text("an admin"),
-		`{"external_id":"tgd.777000111.-1000000007001.9","conversation_address":"-1000000007001","sender_address":"-1000000008001","sender_name":"News","conversation_name":"Forum","conversation_members":300,` + text("as a channel"),
+		`{"external_id":"tgd.777000111.-1000000007001.8","conversation_address":"-1000000007001","sender_address":"-1000000007001","sender_name":"Forum","conversation_name":"Forum","conversation_members":300,"conversation_announce":false,` + text("an admin"),
+		`{"external_id":"tgd.777000111.-1000000007001.9","conversation_address":"-1000000007001","sender_address":"-1000000008001","sender_name":"News","conversation_name":"Forum","conversation_members":300,"conversation_announce":false,` + text("as a channel"),
 	} {
 		want += `"timestamp":"` + at + `"}`
 		if i >= len(said.Messages) {

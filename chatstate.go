@@ -39,6 +39,8 @@ type chatState struct {
 	Members    int  `json:"members,omitempty"`
 	// The account is its creator, or an admin in it.
 	Admin bool `json:"admin,omitempty"`
+	// Only its admins may send, nil while nothing said, and for a channel.
+	Announce *bool `json:"announce,omitempty"`
 	// The community it belongs to, by Telegram's id, whose name is kept under a key of
 	// its own (communityKey).
 	Community int64 `json:"community,omitempty"`
@@ -238,8 +240,27 @@ func pictureID(class tg.ChatClass) *string {
 	return &picture
 }
 
+// adminsOnly is whether only a group's admins may send there, as what Telegram answers of
+// it says, nil when that says nothing of it: a glimpse of the group, or a channel, which
+// has no such setting.
+func adminsOnly(class tg.ChatClass) *bool {
+	switch chat := class.(type) {
+	case *tg.Chat:
+		return new(noText(chat.DefaultBannedRights))
+	case *tg.Channel:
+		if !chat.Min && !chat.Broadcast {
+			return new(noText(chat.DefaultBannedRights))
+		}
+	}
+	return nil
+}
+
+// noText is whether a group's default rights keep its members from writing: with the flag
+// for every message, or with the one for text, which is what Telegram's apps now set.
+func noText(banned tg.ChatBannedRights) bool { return banned.SendMessages || banned.SendPlain }
+
 // hear takes in what an update says of a chat by naming it: how many are in it, its
-// picture, and the account's place there.
+// picture, who may send there, and the account's place there.
 func (r *run) hear(ctx context.Context, chat string) (chatState, error) {
 	state, err := r.chatState(ctx, chat)
 	if err != nil {
@@ -253,6 +274,9 @@ func (r *run) hear(ctx context.Context, chat string) (chatState, error) {
 	}
 	if picture := pictureID(r.chats[chat]); picture != nil && (state.Picture == nil || *state.Picture != *picture) {
 		next.Picture, moved = picture, true
+	}
+	if only := adminsOnly(r.chats[chat]); only != nil && (state.Announce == nil || *state.Announce != *only) {
+		next.Announce, moved = only, true
 	}
 	switch said := r.chats[chat].(type) {
 	case *tg.Chat:
@@ -358,6 +382,7 @@ type facts struct {
 	community        string
 	members          int
 	admin, broadcast bool
+	announce         *bool
 	muted, archived  bool
 }
 
@@ -383,7 +408,7 @@ func (r *run) factsOf(ctx context.Context, chat string, at time.Time) (facts, er
 		return facts{}, err
 	}
 	if kind != chatDirect {
-		f.members, f.admin = state.Members, state.Admin
+		f.members, f.admin, f.announce = state.Members, state.Admin, state.Announce
 		if f.community, err = r.community(ctx, state.Community); err != nil {
 			return facts{}, err
 		}

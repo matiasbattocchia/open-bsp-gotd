@@ -2,7 +2,7 @@
 
 What the bridge delivers to its consumers, and what each Telegram update
 becomes on the way. What the bridge takes from them (`/sessions`, the filter,
-`/pull`, the reads, `/dispatch`) is [API.md](API.md), bridge contract 2.4,
+`/pull`, the reads, `/dispatch`) is [API.md](API.md), bridge contract 2.5,
 shared with open-bsp-whatsmeow; this document is Telegram's own part of it.
 
 The tables below are the reference. A change to what the bridge sends changes
@@ -164,6 +164,7 @@ The bridge sends each field when it knows it.
 | `conversation_name` | the chat's title; a direct chat's peer's name |
 | `conversation_members` | a basic group's `participants_count`, always on the update; a `-100` chat's when the update carries it, else one read of the chat (`channels.getFullChannel`) at most daily |
 | `conversation_admin` | the account is the chat's creator or one of its admins |
+| `conversation_announce` | whether a group's default rights (`default_banned_rights`) keep its members from writing text, with `send_messages` or with `send_plain`, as Telegram last named the group whole or said that they changed; a ban of photos, files or links alone is `false`. Absent on a channel, and while nothing said it |
 | `conversation_broadcast` | a broadcast channel |
 | `conversation_community` | the title of the community a group belongs to (`linked_community_id`), as an update names it; one no update names is read from the account's own (`communities.getJoinedCommunities`), and a community the account is not in stays unnamed |
 | `conversation_username` | a group's or a channel's public `@handle`, without `@`; a direct chat's peer has `sender_username` |
@@ -307,7 +308,7 @@ the same.
 | `messageActionPinMessage` | `pinned: true`, `message`, `by` |
 | A pin lifted (`updatePinnedMessages`, `updatePinnedChannelMessages`, not `pinned`) | `pinned: false`, `message`; the pin itself drops here: no content, its service message says it |
 | `messageActionSetMessagesTTL` | `disappearing`, seconds, 0 off |
-| The chat's default rights (`updateChatDefaultBannedRights`) | `announce` (members may not send), `locked` (members may not change its info) |
+| The chat's default rights (`updateChatDefaultBannedRights`) | `announce` (members may not write text: `send_messages` or `send_plain`), `locked` (members may not change its info), both as they now are, whichever right moved |
 | `messageActionPhoneCall`, `messageActionConferenceCall` | `call: {state, kind, seconds}`: `ended`, `missed` or `rejected` (`started` for a conference still on); `audio` or `video` |
 | `messageActionGroupCall`, `messageActionGroupCallScheduled` | `call: {state}`: `started`, `scheduled`, `ended` with `seconds` |
 | `messageActionChatMigrateTo`, on the old id; `messageActionChannelMigrateFrom`, on the new | `moved: {to}`, `moved: {from}`: the group's upgrade. Both always pass the filter, and the new id takes the old one's verdict (API.md) |
@@ -336,8 +337,9 @@ The account's own view of a chat, as `view`:
 | `updatePinnedDialogs`, `updateDialogFilterOrder` | drops: no content, an order |
 
 Every live line carries its chat's `muted` and `archived` marks, as a message does,
-and a chat's line its `members`, `admin`, `broadcast` and `username`. One read from
-history carries no marks: they are today's, and not of when it was said.
+and a chat's line its `members`, `admin`, `broadcast` and `username`; who may send, a
+room line says only as above. One read from history carries no marks: they are today's,
+and not of when it was said.
 
 ## Other feeds
 

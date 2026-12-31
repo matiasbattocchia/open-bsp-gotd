@@ -26,7 +26,8 @@ import (
 // chat's own room line, which comes with the write's answer (heard).
 
 // chatListing is one chat of the list. A chat on ignore has no last activity: the
-// bridge keeps none for it. Picture is a group's or a channel's (chatState).
+// bridge keeps none for it. Picture is a group's or a channel's, and Announce a group's
+// (chatState).
 type chatListing struct {
 	Address      string  `json:"address"`
 	Kind         string  `json:"kind"`
@@ -35,6 +36,7 @@ type chatListing struct {
 	Picture      *string `json:"picture_id,omitempty"`
 	Members      int     `json:"members,omitempty"`
 	Admin        bool    `json:"admin"`
+	Announce     *bool   `json:"announce,omitempty"`
 	Muted        bool    `json:"muted"`
 	Archived     bool    `json:"archived"`
 	LastActivity string  `json:"last_activity,omitempty"`
@@ -197,7 +199,7 @@ func (r *run) listing(ctx context.Context, chat string) (chatListing, error) {
 		if one.Username, err = r.handleOf(ctx, chat); err != nil {
 			return one, err
 		}
-		one.Members, one.Admin, one.Picture = max(state.Members, 0), state.Admin, state.Picture
+		one.Members, one.Admin, one.Announce, one.Picture = max(state.Members, 0), state.Admin, state.Announce, state.Picture
 		if one.Members == 0 {
 			one.Members = known.members
 		}
@@ -222,6 +224,7 @@ type chatAnswer struct {
 	Name      string  `json:"name,omitempty"`
 	Members   int     `json:"members,omitempty"`
 	Admin     *bool   `json:"admin,omitempty"`
+	Announce  *bool   `json:"announce,omitempty"`
 	Broadcast bool    `json:"broadcast,omitempty"`
 	Community string  `json:"community,omitempty"`
 	Username  string  `json:"username,omitempty"`
@@ -245,7 +248,7 @@ func (m *Manager) factsAnswer(ctx context.Context, session *Session, chat string
 		return chatAnswer{}, err
 	}
 	if one.Kind != chatDirect.String() {
-		answer.Members, answer.Admin = one.Members, &one.Admin
+		answer.Members, answer.Admin, answer.Announce = one.Members, &one.Admin, one.Announce
 		if answer.Members == 0 {
 			answer.Members, _ = m.groupSize(ctx, session, chat)
 		}
@@ -426,7 +429,7 @@ func chatIn(answer tg.UpdatesClass) (address string, class tg.ChatClass) {
 // answerChat answers a chat a write made or joined, as the write's own answer names
 // it: what it changes in what the bridge knows comes with the updates.
 func answerChat(chat string, class tg.ChatClass) chatAnswer {
-	answer := chatAnswer{Address: chat, Kind: chatGroup.String(), Picture: pictureID(class)}
+	answer := chatAnswer{Address: chat, Kind: chatGroup.String(), Announce: adminsOnly(class), Picture: pictureID(class)}
 	admin := false
 	switch made := class.(type) {
 	case *tg.Chat:

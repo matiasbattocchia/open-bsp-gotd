@@ -170,7 +170,7 @@ func TestARequestForAnotherContractIsRefused(t *testing.T) {
 			t.Errorf("contract %s: the refusal says %q", asked, resp.Header.Get(contractHeader))
 		}
 	}
-	for _, asked := range []string{"2", "2.0", "2.1", "2.2", "2.3", "2.4", "2.9"} {
+	for _, asked := range []string{"2", "2.0", "2.1", "2.2", "2.3", "2.4", "2.5", "2.9"} {
 		if resp, data := call(t, server, http.MethodGet, "/capabilities", "t", asked); resp.StatusCode != http.StatusOK {
 			t.Errorf("contract %s: %d %s", asked, resp.StatusCode, data)
 		}

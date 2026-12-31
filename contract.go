@@ -8,14 +8,14 @@ import (
 	"strings"
 )
 
-// The bridge serves contract 2.4 (API.md), and only contract 2: a bridge born
+// The bridge serves contract 2.5 (API.md), and only contract 2: a bridge born
 // on contract 2 serves no contract 1. Every response says the contract served;
 // a request may name the major it speaks with the same header, and one naming
 // another is refused before anything reads it.
 const (
 	contractHeader = "Bridge-Contract"
 	// What every response says: the highest contract the bridge serves.
-	contractServed = "2.4"
+	contractServed = "2.5"
 	// What GET /capabilities' bridge says, the same in a binary, an image or a
 	// go build. A release's tag must name it (.github/workflows/release.yml).
 	bridgeVersion = "0.4.3"
